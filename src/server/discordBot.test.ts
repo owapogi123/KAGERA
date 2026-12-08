@@ -12,6 +12,7 @@ import {
   handleDailyCommand,
   handleDropCommand,
   handleInventoryCommand,
+  handleInventoryTabButton,
   handlePrefixMessage,
   handleViewCommand,
   parseClaimCustomId,
@@ -65,10 +66,18 @@ test("new Discord user starts cleanly with 0 items and 0 cards on /inventory and
 
   const invReply = handleInventoryCommand(db, userId, 1_700_000_000_000);
   const invJson = invReply.embed.toJSON();
-  assert.equal(invJson.title, "KAGERA Inventory");
-  assert.match(invJson.description ?? "", /Owned Cards: \*\*0\*\*/);
-  const currencyField = invJson.fields?.find((f) => f.name === "Currencies");
-  assert.equal(currencyField?.value, "Gold: **0** · Tickets: **0** · Gems: **0**");
+  assert.equal(invJson.title, "🎒 Inventory");
+  assert.match(invJson.description ?? "", /🃏 \*\*0\*\* Cards/);
+  assert.match(invJson.description ?? "", /🪙 \*\*Gold\*\* — `0`/);
+  assert.match(invJson.description ?? "", /🎟️ \*\*Tickets\*\* — `0`/);
+  assert.match(invJson.description ?? "", /💎 \*\*Gems\*\* — `0`/);
+  assert.equal(invJson.fields, undefined);
+  assert.equal(invReply.buttons?.length, 4);
+  assert.deepEqual(
+    invReply.buttons?.map((b) => b.label),
+    ["Wallet", "Materials", "Items", "Cosmetics"]
+  );
+  assert.equal(invReply.buttons?.[0].disabled, true);
 
   const colReply = handleCollectionCommand(db, userId, { now: 1_700_000_000_000 });
   assert.match(colReply.embed.toJSON().title ?? "", /0 Cards/);
@@ -233,12 +242,16 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   const cosField = viewJson.fields?.find((f) => f.name === "Cosmetics");
   assert.match(cosField?.value ?? "", /Shrine Seal/i);
 
-  // /inventory shows the physical Frame instance as Equipped on [cardCode1]
+  // /inventory Wallet stays clean & Cosmetics tab shows the physical Frame equipped on [cardCode1]
   const invReply = handleInventoryCommand(db, ownerId, t0 + 86_400_000 + 4500);
-  const physField = invReply.embed
-    .toJSON()
-    .fields?.find((f) => f.name.startsWith("Owned Physical Cosmetics"));
-  assert.match(physField?.value ?? "", new RegExp(`Equipped on \`\\[${cardCode1}\\]\``));
+  assert.match(invReply.embed.toJSON().description ?? "", /🖼️ 1 Cosmetic/);
+  const cosmeticsBtn = invReply.buttons!.find((b) => b.label === "Cosmetics")!;
+  const cosmeticsTab = handleInventoryTabButton(db, cosmeticsBtn.customId, t0 + 86_400_000 + 4500);
+  assert.ok(cosmeticsTab);
+  assert.match(
+    cosmeticsTab.embed.toJSON().description ?? "",
+    new RegExp(`Equipped on \`\\[${cardCode1}\\]\``)
+  );
 
   // /burn succeeds on unequipped card 2 (case-insensitive) and awards Star Dust, Gold & Ink
   const goldBefore = getFullState(db, ownerId, t0 + 86_400_000 + 5000).inventory.gold;
@@ -424,8 +437,10 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.deepEqual(parsePrefixCommand("K!view q9x"), { command: "view", code: "q9x" });
   assert.deepEqual(parsePrefixCommand("k!b k7m"), { command: "burn", code: "k7m" });
   assert.deepEqual(parsePrefixCommand("K!BURN b4r"), { command: "burn", code: "b4r" });
-  assert.deepEqual(parsePrefixCommand("k!i"), { command: "inventory" });
-  assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory" });
+  assert.deepEqual(parsePrefixCommand("k!i"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("k!i materials"), { command: "inventory", tab: "materials" });
+  assert.deepEqual(parsePrefixCommand("k!i cosmetics"), { command: "inventory", tab: "cosmetics" });
   assert.deepEqual(parsePrefixCommand("K!DAILY"), { command: "daily" });
 
   assert.equal(parsePrefixCommand("hello world"), null);
@@ -445,11 +460,18 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   const dailySlash = handleDailyCommand(db, userId, t0 + 1000);
   assert.equal(dailySlash.ephemeral, true);
 
-  // k!i displays real earned balance
+  // k!i displays clean Wallet balance (Gold, Tickets, Gems) and Materials tab shows Ink Essence
   const invPrefix = await handlePrefixMessage(db, userId, "k!i", { now: t0 + 1000 });
   assert.ok(invPrefix);
-  const currencyField = invPrefix.embed.toJSON().fields?.find((f) => f.name === "Currencies");
-  assert.equal(currencyField?.value, "Gold: **250** · Tickets: **3** · Gems: **0**");
+  const invDesc = invPrefix.embed.toJSON().description ?? "";
+  assert.match(invDesc, /🪙 \*\*Gold\*\* — `250`/);
+  assert.match(invDesc, /🎟️ \*\*Tickets\*\* — `3`/);
+  assert.match(invDesc, /💎 \*\*Gems\*\* — `0`/);
+  assert.equal(invPrefix.buttons?.length, 4);
+
+  const matTab = await handlePrefixMessage(db, userId, "k!i materials", { now: t0 + 1000 });
+  assert.ok(matTab);
+  assert.match(matTab.embed.toJSON().description ?? "", /🖋️ \*\*Ink Essence\*\* — `15`/);
 
   // k!d drops 3 cards with Claim buttons and spread PNG
   const dropPrefix = await handlePrefixMessage(db, userId, "k!d", {

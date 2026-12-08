@@ -13,6 +13,8 @@ import { getSharedKageraDatabase } from "./server/db";
 import {
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
+  INVENTORY_TAB_PREFIX,
+  type InventoryTab,
   SLASH_COMMANDS,
   buildDiscordActionRow,
   handleBurnCommand,
@@ -21,6 +23,7 @@ import {
   handleDailyCommand,
   handleDropCommand,
   handleInventoryCommand,
+  handleInventoryTabButton,
   handlePrefixMessage,
   handleViewCommand,
   parsePrefixCommand,
@@ -52,6 +55,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   const db = getSharedKageraDatabase();
 
   if (interaction.isButton()) {
+    if (interaction.customId.startsWith(`${INVENTORY_TAB_PREFIX}:`)) {
+      const invReply = handleInventoryTabButton(db, interaction.customId);
+      if (!invReply) {
+        await interaction.reply({
+          content: "Invalid inventory tab.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [invReply.embed],
+        components: invReply.buttons ? [buildDiscordActionRow(invReply.buttons)] : [],
+      });
+      return;
+    }
+
     if (!interaction.customId.startsWith(`${CLAIM_BUTTON_PREFIX}:`)) return;
 
     const result = handleClaimButton(db, interaction.user.id, interaction.customId);
@@ -128,9 +147,15 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (cmd === "inventory") {
-    const reply = handleInventoryCommand(db, userId);
+    const rawTab = interaction.options.getString("tab");
+    const tab: InventoryTab =
+      rawTab === "materials" || rawTab === "items" || rawTab === "cosmetics"
+        ? rawTab
+        : "wallet";
+    const reply = handleInventoryCommand(db, userId, Date.now(), tab);
     await interaction.reply({
       embeds: [reply.embed],
+      components: reply.buttons ? [buildDiscordActionRow(reply.buttons)] : [],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;

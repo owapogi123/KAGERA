@@ -41,6 +41,9 @@ import {
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
+export const INVENTORY_TAB_PREFIX = "kagera_inv";
+
+export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
 
 const EMBED_COLOR_PRIMARY = 0xe04f5f;
 const EMBED_COLOR_GOLD = 0xf5c84c;
@@ -50,6 +53,7 @@ const EMBED_COLOR_ERROR = 0xd9485b;
 export interface DiscordButtonSpec {
   customId: string;
   label: string;
+  emoji?: string;
   disabled: boolean;
   style: "primary" | "secondary" | "success";
 }
@@ -122,7 +126,19 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("inventory")
-    .setDescription("View your Gold, Tickets, Gems, Star Dust, consumables & owned cosmetics"),
+    .setDescription("View your Gold, Tickets, Gems, and organized bag tabs")
+    .addStringOption((opt) =>
+      opt
+        .setName("tab")
+        .setDescription("Inventory section to open")
+        .setRequired(false)
+        .addChoices(
+          { name: "Wallet (Gold, Tickets, Gems)", value: "wallet" },
+          { name: "Materials (Star Dust & Ink)", value: "materials" },
+          { name: "Items & Boosters", value: "items" },
+          { name: "Owned Cosmetics", value: "cosmetics" }
+        )
+    ),
   new SlashCommandBuilder()
     .setName("daily")
     .setDescription("Claim your 24-hour Gold, Drop Tickets & Ink Essence stipend"),
@@ -195,6 +211,43 @@ export function buildClaimButtonSpecs(
   }));
 }
 
+export function buildInventoryCustomId(userId: string, tab: InventoryTab): string {
+  return `${INVENTORY_TAB_PREFIX}:${userId}:${tab}`;
+}
+
+export function parseInventoryCustomId(
+  customId: string
+): { userId: string; tab: InventoryTab } | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== INVENTORY_TAB_PREFIX) return null;
+  const [, userId, tab] = parts;
+  if (!userId || userId.length > 64) return null;
+  if (tab !== "wallet" && tab !== "materials" && tab !== "items" && tab !== "cosmetics") {
+    return null;
+  }
+  return { userId, tab };
+}
+
+export function buildInventoryTabButtons(
+  userId: string,
+  activeTab: InventoryTab
+): DiscordButtonSpec[] {
+  const tabs: { id: InventoryTab; label: string; emoji: string }[] = [
+    { id: "wallet", label: "Wallet", emoji: "🪙" },
+    { id: "materials", label: "Materials", emoji: "✨" },
+    { id: "items", label: "Items", emoji: "🧪" },
+    { id: "cosmetics", label: "Cosmetics", emoji: "🖼️" },
+  ];
+
+  return tabs.map((t) => ({
+    customId: buildInventoryCustomId(userId, t.id),
+    label: t.label,
+    emoji: t.emoji,
+    disabled: t.id === activeTab,
+    style: t.id === activeTab ? "primary" : "secondary",
+  }));
+}
+
 export function buildDiscordActionRow(
   buttons: readonly DiscordButtonSpec[]
 ): ActionRowBuilder<ButtonBuilder> {
@@ -206,13 +259,15 @@ export function buildDiscordActionRow(
         : spec.style === "secondary"
           ? ButtonStyle.Secondary
           : ButtonStyle.Primary;
-    row.addComponents(
-      new ButtonBuilder()
-        .setCustomId(spec.customId)
-        .setLabel(spec.label)
-        .setStyle(style)
-        .setDisabled(spec.disabled)
-    );
+    const btn = new ButtonBuilder()
+      .setCustomId(spec.customId)
+      .setLabel(spec.label)
+      .setStyle(style)
+      .setDisabled(spec.disabled);
+    if (spec.emoji) {
+      btn.setEmoji(spec.emoji);
+    }
+    row.addComponents(btn);
   }
   return row;
 }
@@ -603,56 +658,16 @@ export function handleBurnCommand(
 export function handleInventoryCommand(
   db: KageraDatabase,
   userId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  tab: InventoryTab = "wallet"
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
   const inv = state.inventory;
-
-  const dustLines = ([1, 2, 3, 4, 5] as const).map((tier) => {
-    const slug = `dust_${tier}` as ItemSlug;
-    return `${tier}★ Dust: **${inv[slug].toLocaleString()}**`;
-  });
 
   const charmRemainingMs =
     state.wishlistCharmUntil !== null && state.wishlistCharmUntil > now
       ? state.wishlistCharmUntil - now
       : 0;
-
-  const boosterLines = [
-    `Drop Passes: **${inv.drop_pass.toLocaleString()}**`,
-    `Wishlist Charms: **${inv.wishlist_charm.toLocaleString()}**${charmRemainingMs > 0 ? ` *(Active: ${formatDurationMs(charmRemainingMs)} left)*` : ""}`,
-  ];
-
-  const consumableLines = [
-    `Standard Morph Vials: **${inv.morph_vial_standard.toLocaleString()}**`,
-    `Mystic Morph Vials: **${inv.morph_vial_mystic.toLocaleString()}**`,
-    `Aura Scrolls: **${inv.aura_scroll.toLocaleString()}**`,
-    `Swap Orbs: **${inv.swap_orb.toLocaleString()}**`,
-  ];
-
-  const physicalCosmetics =
-    state.cosmeticInstances.length === 0
-      ? "None owned yet."
-      : state.cosmeticInstances
-          .slice(0, 12)
-          .map((inst) => {
-            const frameName =
-              FRAMES.find((f) => f.id === inst.presetId)?.name ?? inst.presetId;
-            const auraName =
-              AURAS.find((a) => a.id === inst.presetId)?.name ?? inst.presetId;
-            const label =
-              inst.type === "frame"
-                ? `Frame · **${frameName}**`
-                : `Aura · **${auraName}**`;
-            const status = inst.equippedCardCode
-              ? `Equipped on \`[${inst.equippedCardCode}]\``
-              : "Unequipped";
-            return `• ${label} — ${status}`;
-          })
-          .join("\n") +
-        (state.cosmeticInstances.length > 12
-          ? `\n*…and ${state.cosmeticInstances.length - 12} more*`
-          : "");
 
   const dailyReady =
     state.lastDailyAt === null || now - state.lastDailyAt >= DAILY_COOLDOWN_MS;
@@ -661,46 +676,173 @@ export function handleInventoryCommand(
       ? Math.max(0, state.lastDailyAt + DAILY_COOLDOWN_MS - now)
       : 0;
 
+  const totalDust = inv.dust_1 + inv.dust_2 + inv.dust_3 + inv.dust_4 + inv.dust_5;
+  const totalItems =
+    inv.morph_vial_standard +
+    inv.morph_vial_mystic +
+    inv.aura_scroll +
+    inv.swap_orb +
+    inv.drop_pass +
+    inv.wishlist_charm;
+  const totalCosmetics = state.cosmeticInstances.length;
+
+  const footerText = dailyReady
+    ? "🎁 Daily ready! Run k!daily or /daily to claim."
+    : `⏳ Next daily in ${formatDurationMs(dailyCountdown)}`;
+
+  const headerLine = `${formatOwnerDisplay(userId)} · 🃏 **${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
+  const buttons = buildInventoryTabButtons(userId, tab);
+
+  if (tab === "materials") {
+    const materialLines: string[] = [];
+    for (const tier of [1, 2, 3, 4, 5] as const) {
+      const qty = inv[`dust_${tier}` as ItemSlug];
+      if (qty > 0) {
+        materialLines.push(`⭐ **${tier}★ Star Dust** — \`${qty.toLocaleString()}\``);
+      }
+    }
+    if (inv.ink_essence > 0) {
+      materialLines.push(`🖋️ **Ink Essence** — \`${inv.ink_essence.toLocaleString()}\``);
+    }
+
+    const body =
+      materialLines.length > 0
+        ? materialLines.join("\n")
+        : "*No upgrade materials yet. Burn spare cards with `k!burn <code>` to earn Star Dust & Ink Essence.*";
+
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("✨ Inventory · Materials")
+        .setDescription(`${headerLine}\n\n${body}`)
+        .setFooter({ text: footerText }),
+      buttons,
+    };
+  }
+
+  if (tab === "items") {
+    const itemEntries: { emoji: string; label: string; qty: number; note?: string }[] = [
+      { emoji: "🧪", label: "Standard Morph Vial", qty: inv.morph_vial_standard },
+      { emoji: "🔮", label: "Mystic Morph Vial", qty: inv.morph_vial_mystic },
+      { emoji: "📜", label: "Aura Scroll", qty: inv.aura_scroll },
+      { emoji: "🔄", label: "Swap Orb", qty: inv.swap_orb },
+      { emoji: "⚡", label: "Drop Pass", qty: inv.drop_pass },
+      {
+        emoji: "🍀",
+        label: "Wishlist Charm",
+        qty: inv.wishlist_charm,
+        note: charmRemainingMs > 0 ? ` *(Active · ${formatDurationMs(charmRemainingMs)} left)*` : "",
+      },
+    ];
+
+    const lines = itemEntries
+      .filter((entry) => entry.qty > 0 || (entry.note && entry.note.length > 0))
+      .map(
+        (entry) =>
+          `${entry.emoji} **${entry.label}** — \`${entry.qty.toLocaleString()}\`${entry.note ?? ""}`
+      );
+
+    const body =
+      lines.length > 0 ? lines.join("\n") : "*No consumables or boosters in your bag yet.*";
+
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🧪 Inventory · Items & Boosters")
+        .setDescription(`${headerLine}\n\n${body}`)
+        .setFooter({ text: footerText }),
+      buttons,
+    };
+  }
+
+  if (tab === "cosmetics") {
+    const cosmeticLines =
+      state.cosmeticInstances.length === 0
+        ? "*No frames or auras owned yet.*"
+        : state.cosmeticInstances
+            .slice(0, 12)
+            .map((inst) => {
+              const frameName =
+                FRAMES.find((f) => f.id === inst.presetId)?.name ?? inst.presetId;
+              const auraName =
+                AURAS.find((a) => a.id === inst.presetId)?.name ?? inst.presetId;
+              const label =
+                inst.type === "frame"
+                  ? `🖼️ **${frameName}**`
+                  : `✨ **${auraName}**`;
+              const status = inst.equippedCardCode
+                ? `Equipped on \`[${inst.equippedCardCode}]\``
+                : "Unequipped";
+              return `${label} — ${status}`;
+            })
+            .join("\n") +
+          (state.cosmeticInstances.length > 12
+            ? `\n*…and ${state.cosmeticInstances.length - 12} more*`
+            : "");
+
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle(`🖼️ Inventory · Cosmetics (${totalCosmetics})`)
+        .setDescription(`${headerLine}\n\n${cosmeticLines}`)
+        .setFooter({ text: footerText }),
+      buttons,
+    };
+  }
+
+  // Default main view: clean, scannable Wallet highlighting Gold, Tickets, and Gems
+  const walletLines = [
+    `🪙 **Gold** — \`${inv.gold.toLocaleString()}\``,
+    `🎟️ **Tickets** — \`${inv.tickets.toLocaleString()}\``,
+    `💎 **Gems** — \`${inv.gems.toLocaleString()}\``,
+  ];
+
+  const bagSummaryParts: string[] = [];
+  if (totalDust > 0 || inv.ink_essence > 0) {
+    const matCount = totalDust + inv.ink_essence;
+    bagSummaryParts.push(`✨ ${matCount.toLocaleString()} Materials`);
+  }
+  if (totalItems > 0) {
+    bagSummaryParts.push(`🧪 ${totalItems.toLocaleString()} Item${totalItems === 1 ? "" : "s"}`);
+  }
+  if (totalCosmetics > 0) {
+    bagSummaryParts.push(
+      `🖼️ ${totalCosmetics.toLocaleString()} Cosmetic${totalCosmetics === 1 ? "" : "s"}`
+    );
+  }
+
+  const extraLines: string[] = [];
+  if (charmRemainingMs > 0) {
+    extraLines.push(`🍀 Wishlist Charm active — **${formatDurationMs(charmRemainingMs)}** left`);
+  }
+  if (bagSummaryParts.length > 0) {
+    extraLines.push(`🎒 **Bag:** ${bagSummaryParts.join(" · ")}`);
+  }
+
+  const description = [
+    headerLine,
+    "",
+    walletLines.join("\n"),
+    ...(extraLines.length > 0 ? ["", extraLines.join("\n")] : []),
+  ].join("\n");
+
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
-    .setTitle("KAGERA Inventory")
-    .setDescription(
-      `Collector: ${formatOwnerDisplay(userId)} · Owned Cards: **${state.cards.length}**`
-    )
-    .addFields(
-      {
-        name: "Currencies",
-        value: `Gold: **${inv.gold.toLocaleString()}** · Tickets: **${inv.tickets.toLocaleString()}** · Gems: **${inv.gems.toLocaleString()}**`,
-        inline: false,
-      },
-      {
-        name: "Upgrade Materials",
-        value: `${dustLines.join(" · ")}\nInk Essence: **${inv.ink_essence.toLocaleString()}**`,
-        inline: false,
-      },
-      {
-        name: "Cosmetic Consumables",
-        value: consumableLines.join("\n"),
-        inline: true,
-      },
-      {
-        name: "Boosters",
-        value: boosterLines.join("\n"),
-        inline: true,
-      },
-      {
-        name: `Owned Physical Cosmetics (${state.cosmeticInstances.length})`,
-        value: physicalCosmetics,
-        inline: false,
-      }
-    )
-    .setFooter({
-      text: dailyReady
-        ? "Daily stipend ready! Run /daily to claim."
-        : `Next /daily available in ${formatDurationMs(dailyCountdown)}`,
-    });
+    .setTitle("🎒 Inventory")
+    .setDescription(description)
+    .setFooter({ text: footerText });
 
-  return { embed };
+  return { embed, buttons };
+}
+
+export function handleInventoryTabButton(
+  db: KageraDatabase,
+  customId: string,
+  now: number = Date.now()
+): DiscordCommandReply | null {
+  const parsed = parseInventoryCustomId(customId);
+  if (!parsed) return null;
+  return handleInventoryCommand(db, parsed.userId, now, parsed.tab);
 }
 
 export function handleDailyCommand(
@@ -755,7 +897,7 @@ export type ParsedPrefixCommand =
   | { command: "collection"; sort: CollectionSortMode }
   | { command: "view"; code: string }
   | { command: "burn"; code: string }
-  | { command: "inventory" }
+  | { command: "inventory"; tab: InventoryTab }
   | { command: "daily" };
 
 export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | null {
@@ -794,8 +936,18 @@ export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | nu
     case "burn":
       return { command: "burn", code: firstArg.slice(0, 16) };
     case "i":
-    case "inventory":
-      return { command: "inventory" };
+    case "inventory": {
+      const argLower = firstArg.toLowerCase();
+      const tab: InventoryTab =
+        argLower === "materials" || argLower === "mat" || argLower === "dust"
+          ? "materials"
+          : argLower === "items" || argLower === "boosters" || argLower === "bag"
+            ? "items"
+            : argLower === "cosmetics" || argLower === "frames" || argLower === "auras"
+              ? "cosmetics"
+              : "wallet";
+      return { command: "inventory", tab };
+    }
     case "daily":
       return { command: "daily" };
     default:
@@ -836,7 +988,7 @@ export async function handlePrefixMessage(
     case "burn":
       return handleBurnCommand(db, userId, parsed.code, options.now);
     case "inventory":
-      return handleInventoryCommand(db, userId, options.now);
+      return handleInventoryCommand(db, userId, options.now, parsed.tab);
     case "daily":
       return handleDailyCommand(db, userId, options.now);
   }
