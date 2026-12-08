@@ -125,6 +125,7 @@ export function RemindersView({
           </h1>
           <p className="text-sm text-[#9AA3B5] tabular-nums">
             {enabledCount} of {ALL_REMINDER_KINDS.length} reminders enabled · Synced with Discord{" "}
+            <span className="font-mono text-[#D6DCE8]">k!cd</span>,{" "}
             <span className="font-mono text-[#D6DCE8]">k!rm</span>,{" "}
             <span className="font-mono text-[#D6DCE8]">k!work</span>, and{" "}
             <span className="font-mono text-[#D6DCE8]">k!mg</span>
@@ -179,12 +180,7 @@ export function RemindersView({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span aria-hidden="true" className="text-base">
-                        {meta.emoji}
-                      </span>
-                      <h3 className="text-sm font-semibold text-[#F5F7FB]">{meta.label}</h3>
-                    </div>
+                    <h3 className="text-sm font-semibold text-[#F5F7FB]">{meta.label}</h3>
                     <p className="text-xs text-[#8F99AC]">{meta.description}</p>
                   </div>
 

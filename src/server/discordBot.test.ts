@@ -50,11 +50,12 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 10 required KAGERA slash commands", () => {
+test("registers all 11 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
     "collection",
+    "cooldown",
     "daily",
     "drop",
     "inventory",
@@ -671,7 +672,10 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   const strangerId = "202020202020202020";
   const t0 = 1_700_000_000_000;
 
-  // Prefix parsing for k!rm, k!cd, k!w / k!work, k!mg / k!minigame
+  // Prefix parsing for k!cd / k!cooldown, k!rm, k!w / k!work, k!mg / k!minigame
+  assert.deepEqual(parsePrefixCommand("k!cd"), { command: "cooldown" });
+  assert.deepEqual(parsePrefixCommand("K!COOLDOWN"), { command: "cooldown" });
+  assert.deepEqual(parsePrefixCommand("k!cooldowns"), { command: "cooldown" });
   assert.deepEqual(parsePrefixCommand("k!rm"), { command: "reminders", target: "view" });
   assert.deepEqual(parsePrefixCommand("k!rm drop"), { command: "reminders", target: "drop" });
   assert.deepEqual(parsePrefixCommand("k!rm grab"), { command: "reminders", target: "grab" });
@@ -679,21 +683,38 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.deepEqual(parsePrefixCommand("k!rm mg"), { command: "reminders", target: "minigame" });
   assert.deepEqual(parsePrefixCommand("k!rm all"), { command: "reminders", target: "all_on" });
   assert.deepEqual(parsePrefixCommand("k!rm off"), { command: "reminders", target: "all_off" });
-  assert.deepEqual(parsePrefixCommand("k!cd"), { command: "reminders", target: "view" });
   assert.deepEqual(parsePrefixCommand("k!w"), { command: "work" });
   assert.deepEqual(parsePrefixCommand("k!work"), { command: "work" });
   assert.deepEqual(parsePrefixCommand("k!mg"), { command: "minigame" });
 
-  // k!rm opens panel with 5 toggle buttons + Enable/Disable All row
+  // k!cd shows text-only Cooldowns with Drop and Grab ready (zero icons/emojis)
+  const cdReady = await handlePrefixMessage(db, userId, "k!cd", { now: t0 });
+  assert.ok(cdReady);
+  assert.equal(cdReady.embed.toJSON().title, "Cooldowns");
+  assert.equal(cdReady.buttons, undefined);
+  assert.equal(cdReady.buttonRows, undefined);
+  const cdReadyDesc = cdReady.embed.toJSON().description ?? "";
+  assert.match(cdReadyDesc, /\*\*Drop\*\* — Ready/);
+  assert.match(cdReadyDesc, /\*\*Grab\*\* — Ready/);
+  assert.doesNotMatch(cdReadyDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
+
+  // k!rm opens icon-free text-only panel with 5 toggle buttons + Enable/Disable All row
   const rmPanel = await handlePrefixMessage(db, userId, "k!rm", {
     now: t0,
     channelId: "999000111",
   });
   assert.ok(rmPanel);
-  assert.equal(rmPanel.embed.toJSON().title, "⏰ Cooldowns & Reminders");
+  assert.equal(rmPanel.embed.toJSON().title, "Reminders");
+  assert.doesNotMatch(rmPanel.embed.toJSON().description ?? "", /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
   assert.equal(rmPanel.buttonRows?.length, 2);
   assert.equal(rmPanel.buttonRows?.[0].length, 5);
   assert.equal(rmPanel.buttonRows?.[1].length, 2);
+  for (const row of rmPanel.buttonRows!) {
+    for (const btn of row) {
+      assert.equal(btn.emoji, undefined);
+    }
+  }
+  assert.equal(rmPanel.buttonRows![0][0].label, "Drop: OFF");
 
   // Stranger cannot toggle another player's reminder panel
   const dropBtnId = rmPanel.buttonRows![0][0].customId;
@@ -710,19 +731,35 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   });
   assert.equal(toggled.ok, true);
   assert.equal(getFullState(db, userId, t0 + 200).reminders.drop, true);
+  assert.equal(toggled.reply?.buttonRows?.[0][0].label, "Drop: ON");
+  assert.doesNotMatch(toggled.reply?.embed.toJSON().description ?? "", /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
-  // Run k!d -> drop goes on 5m cooldown -> after 5m, due reminder triggers with clean ping text
-  await handlePrefixMessage(db, userId, "k!d", {
+  // Run k!d and claim card -> k!cd shows live minutes/seconds left on both Drop and Grab
+  const dropReply = await handlePrefixMessage(db, userId, "k!d", {
     now: t0 + 300,
     randomFn: () => 0.4,
     allowRemoteAutoFetch: false,
     channelId: "999000111",
   });
+  assert.ok(dropReply?.buttons?.[0]);
+  const grabRes = handleClaimButton(db, userId, dropReply.buttons[0].customId, t0 + 350);
+  assert.equal(grabRes.ok, true);
+
+  const cdActive = await handlePrefixMessage(db, userId, "k!cooldown", { now: t0 + 60_300 });
+  assert.ok(cdActive);
+  const cdActiveDesc = cdActive.embed.toJSON().description ?? "";
+  assert.match(cdActiveDesc, /\*\*Drop\*\* — `4m 0s`/);
+  assert.match(cdActiveDesc, /\*\*Grab\*\* — `2m 1s`/);
+  assert.doesNotMatch(cdActiveDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
+
+  // After 5m, due reminder triggers with clean icon-free ping text
   assert.equal(collectDueRemindersTx(db, t0 + 300 + 60_000).length, 0);
   const dueDrops = collectDueRemindersTx(db, t0 + 300 + 5 * 60_000);
   assert.equal(dueDrops.length, 1);
   assert.equal(dueDrops[0].kind, "drop");
-  assert.match(buildDueReminderMessage(dueDrops[0]), /<@101010101010101010>.*Drop.*ready/i);
+  const pingText = buildDueReminderMessage(dueDrops[0]);
+  assert.match(pingText, /<@101010101010101010>.*Drop.*ready/i);
+  assert.doesNotMatch(pingText, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
   // k!work pays real Gold + Ink and enters 1h cooldown
   const workOk = await handlePrefixMessage(db, userId, "k!work", { now: t0 + 400 });

@@ -26,6 +26,7 @@ import {
   handleBurnCommand,
   handleClaimButton,
   handleCollectionCommand,
+  handleCooldownCommand,
   handleDailyCommand,
   handleDropCommand,
   handleInventoryCommand,
@@ -299,6 +300,15 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
     const reply = handleWishlistListCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "cooldown") {
+    const reply = handleCooldownCommand(db, userId);
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,

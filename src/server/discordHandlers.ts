@@ -226,6 +226,9 @@ export const SLASH_COMMANDS = [
       sub.setName("list").setDescription("View all characters currently on your wishlist")
     ),
   new SlashCommandBuilder()
+    .setName("cooldown")
+    .setDescription("Check remaining time on your Drop, Grab, Work, Minigame, and Daily cooldowns"),
+  new SlashCommandBuilder()
     .setName("reminders")
     .setDescription("View cooldowns and toggle automatic reminders for Drop, Grab, Work, Minigame & Daily")
     .addStringOption((opt) =>
@@ -1421,6 +1424,50 @@ function getLastAtForReminder(
   }
 }
 
+function formatCooldownStatusLine(
+  state: ReturnType<typeof getFullState>,
+  kind: ReminderKind,
+  now: number
+): string {
+  const meta = REMINDER_CATALOG_MAP[kind];
+  const lastAt = getLastAtForReminder(state, kind);
+  const readyAt = lastAt !== null ? lastAt + meta.cooldownMs : 0;
+  const remainingMs = Math.max(0, readyAt - now);
+  if (remainingMs === 0) {
+    return `**${meta.label}** — Ready`;
+  }
+  return `**${meta.label}** — \`${formatDurationMs(remainingMs)}\` (<t:${Math.ceil(readyAt / 1000)}:R>)`;
+}
+
+export function handleCooldownCommand(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+  const primaryLines = [
+    formatCooldownStatusLine(state, "drop", now),
+    formatCooldownStatusLine(state, "grab", now),
+  ];
+  const secondaryLines = [
+    formatCooldownStatusLine(state, "work", now),
+    formatCooldownStatusLine(state, "minigame", now),
+    formatCooldownStatusLine(state, "daily", now),
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle("Cooldowns")
+    .setDescription(
+      `${formatOwnerDisplay(userId)}\n\n${primaryLines.join("\n")}\n\n${secondaryLines.join("\n")}`
+    )
+    .setFooter({
+      text: `Use ${PREFIX_COMMAND_TOKEN}rm to toggle cooldown reminders.`,
+    });
+
+  return { embed };
+}
+
 export function buildRemindersReply(
   db: KageraDatabase,
   userId: string,
@@ -1430,25 +1477,17 @@ export function buildRemindersReply(
   const state = getFullState(db, userId, now);
 
   const lines = REMINDER_CATALOG.map((meta) => {
-    const lastAt = getLastAtForReminder(state, meta.kind);
-    const readyAt = lastAt !== null ? lastAt + meta.cooldownMs : 0;
-    const remainingMs = Math.max(0, readyAt - now);
-    const readyText =
-      remainingMs === 0
-        ? "✅ **Ready now**"
-        : `⏳ \`${formatDurationMs(remainingMs)}\` (<t:${Math.ceil(readyAt / 1000)}:R>)`;
     const enabled = state.reminders[meta.kind];
-    const bellBadge = enabled ? "🔔 `ON`" : "🔕 `OFF`";
-    return `${meta.emoji} **${meta.label}** — ${readyText} · ${bellBadge}`;
+    return `${formatCooldownStatusLine(state, meta.kind, now)} · \`${enabled ? "ON" : "OFF"}\``;
   });
 
   const enabledCount = ALL_REMINDER_KINDS.filter((k) => state.reminders[k]).length;
-  const header = `${formatOwnerDisplay(userId)} · 🔔 **${enabledCount}/${ALL_REMINDER_KINDS.length}** Reminders Active`;
+  const header = `${formatOwnerDisplay(userId)} · **${enabledCount}/${ALL_REMINDER_KINDS.length}** active`;
   const bannerBlock = statusBanner ? `\n> ${statusBanner}` : "";
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
-    .setTitle("⏰ Cooldowns & Reminders")
+    .setTitle("Reminders")
     .setDescription(`${header}${bannerBlock}\n\n${lines.join("\n")}`)
     .setFooter({
       text: `Click a button below or run ${PREFIX_COMMAND_TOKEN}rm <drop|grab|work|mg|daily|all|off>`,
@@ -1458,8 +1497,7 @@ export function buildRemindersReply(
     const on = state.reminders[meta.kind];
     return {
       customId: buildReminderButtonCustomId(userId, meta.kind),
-      label: meta.label,
-      emoji: on ? "🔔" : "🔕",
+      label: `${meta.label}: ${on ? "ON" : "OFF"}`,
       disabled: false,
       style: on ? "success" : "secondary",
     };
@@ -1469,14 +1507,12 @@ export function buildRemindersReply(
     {
       customId: buildReminderButtonCustomId(userId, "all_on"),
       label: "Enable All",
-      emoji: "🔔",
       disabled: enabledCount === ALL_REMINDER_KINDS.length,
       style: "primary",
     },
     {
       customId: buildReminderButtonCustomId(userId, "all_off"),
       label: "Disable All",
-      emoji: "🔕",
       disabled: enabledCount === 0,
       style: "secondary",
     },
@@ -1517,7 +1553,7 @@ export function handleRemindersCommand(
       db,
       userId,
       now,
-      `${meta.emoji} **${meta.label}** reminder turned **${res.enabled ? "ON" : "OFF"}**.`
+      `**${meta.label}** reminder turned **${res.enabled ? "ON" : "OFF"}**.`
     );
   }
 
@@ -1695,7 +1731,7 @@ export function buildDueReminderMessage(due: DueReminder): string {
     due.kind === "grab"
       ? "You can claim a card from any drop now!"
       : `Run \`${PREFIX_COMMAND_TOKEN}${meta.commandHint}\` or \`/${due.kind === "minigame" ? "minigame" : due.kind}\`!`;
-  return `${formatOwnerDisplay(due.userId)} 🔔 ${meta.emoji} Your **${meta.label}** is ready! ${commandHint}`;
+  return `${formatOwnerDisplay(due.userId)} Your **${meta.label}** is ready! ${commandHint}`;
 }
 
 function escapeRegexLiteral(input: string): string {
@@ -1727,6 +1763,7 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
   | { command: "wishlist_list" }
+  | { command: "cooldown" }
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
   | { command: "minigame" };
@@ -1804,13 +1841,14 @@ export function parsePrefixCommand(
     case "wl":
     case "wishlist":
       return { command: "wishlist_list" };
+    case "cd":
+    case "cooldown":
+    case "cooldowns":
+      return { command: "cooldown" };
     case "rm":
     case "remind":
     case "reminder":
     case "reminders":
-    case "cd":
-    case "cooldown":
-    case "cooldowns":
       return { command: "reminders", target: parseReminderTargetArg(firstArg) };
     case "w":
     case "wk":
@@ -1870,6 +1908,8 @@ export async function handlePrefixMessage(
       return handleWishlistRemoveCommand(db, userId, parsed.query, options.now);
     case "wishlist_list":
       return handleWishlistListCommand(db, userId, options.now);
+    case "cooldown":
+      return handleCooldownCommand(db, userId, options.now);
     case "reminders":
       return handleRemindersCommand(db, userId, parsed.target, {
         now: options.now,
