@@ -4,7 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "start": "vite preview --host 0.0.0.0 --port 3000",
+    "build": "vite build",
+    "lint": "tsc --noEmit",
+    "bot": "tsx src/index.ts",
+    "test": "tsx --test src/web/engine/codes.test.ts src/web/engine/gacha.test.ts src/game.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -12,16 +17,21 @@
   "type": "commonjs",
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "discord.js": "^14.28.1",
-    "dotenv": "^18.0.10"
+    "dotenv": "^18.0.10",
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  },
-  "allowScripts": {
-    "better-sqlite3@13.2.0": true,
-    "esbuild@0.28.2": true
   }
 }

@@ -10,7 +10,27 @@ import {
   GatewayIntentBits,
 } from "discord.js";
 import db from "./db";
-import { DropCard, renderDropImage } from "./render";
+import {
+  DROP_TTL_MS,
+  addToWishlist,
+  claimDropCard,
+  createDrop,
+  formatCollectionLines,
+  formatWishlistLines,
+  getUserCollection,
+  getUserWishlist,
+  removeFromWishlist,
+} from "./game";
+import { renderDropImage } from "./render";
+import { createWebServer } from "./server";
+
+const PORT = 3000;
+const HOST = "0.0.0.0";
+
+const webServer = createWebServer(db);
+webServer.listen(PORT, HOST, () => {
+  console.log(`Kagera web console listening on http://${HOST}:${PORT}`);
+});
 
 const client = new Client({
   intents: [
@@ -20,26 +40,14 @@ const client = new Client({
   ],
 });
 
-function generateCode(): string {
-  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
-  let code = "";
-  for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return code;
-}
-
-function ensureUser(userId: string) {
-  db.prepare("INSERT OR IGNORE INTO users (user_id) VALUES (?)").run(userId);
-}
-
 client.once(Events.ClientReady, (readyClient) => {
   console.log(`Kagera is online as ${readyClient.user.tag}`);
 });
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
-  const cmd = message.content.trim().toLowerCase();
+  const raw = message.content.trim();
+  const cmd = raw.toLowerCase();
 
   if (cmd === "k!ping") {
     await message.reply("Kagera is online and ready.");
@@ -48,25 +56,7 @@ client.on(Events.MessageCreate, async (message) => {
 
   // 3-Card Drop
   if (cmd === "k!d") {
-    ensureUser(message.author.id);
-
-    const picked = db
-      .prepare("SELECT id, name, series, total_prints FROM characters ORDER BY RANDOM() LIMIT 3")
-      .all() as { id: number; name: string; series: string; total_prints: number }[];
-
-    const dropCards: DropCard[] = picked.map((char) => {
-      const nextPrint = char.total_prints + 1;
-      db.prepare("UPDATE characters SET total_prints = ? WHERE id = ?").run(nextPrint, char.id);
-      return {
-        characterId: char.id,
-        name: char.name,
-        series: char.series,
-        printNumber: nextPrint,
-        condition: Math.floor(Math.random() * 5),
-        code: generateCode(),
-      };
-    });
-
+    const dropCards = createDrop(db, message.author.id);
     const imageBuffer = await renderDropImage(dropCards);
     const attachment = new AttachmentBuilder(imageBuffer, { name: "kagera-drop.png" });
 
@@ -82,15 +72,19 @@ client.on(Events.MessageCreate, async (message) => {
         )
       );
 
+    const wishedNames = dropCards.filter((c) => c.isWishlisted).map((c) => `**${c.name}**`);
+    const wishNote =
+      wishedNames.length > 0 ? `\n♥ Wishlist drop: ${wishedNames.join(", ")}!` : "";
+
     const dropMsg = await message.reply({
-      content: `${message.author} is dropping 3 cards!`,
+      content: `${message.author} is dropping 3 cards!${wishNote}`,
       files: [attachment],
       components: [buildRow()],
     });
 
     const collector = dropMsg.createMessageComponentCollector({
       componentType: ComponentType.Button,
-      time: 60_000,
+      time: DROP_TTL_MS,
     });
 
     collector.on("collect", async (interaction) => {
@@ -101,16 +95,12 @@ client.on(Events.MessageCreate, async (message) => {
       }
 
       claimed.add(idx);
-      ensureUser(interaction.user.id);
       const card = dropCards[idx];
-
-      db.prepare(
-        "INSERT INTO cards (code, character_id, owner_id, print_number, condition, dropped_at) VALUES (?, ?, ?, ?, ?, ?)"
-      ).run(card.code, card.characterId, interaction.user.id, card.printNumber, card.condition, Date.now());
+      claimDropCard(db, interaction.user.id, card);
 
       await interaction.update({ components: [buildRow()] });
       await interaction.followUp(
-        `${interaction.user} took **${card.name}** (#${card.printNumber}) — \`${card.code}\``
+        `${interaction.user} took **${card.name}** (#${card.printNumber} · ♥ ${card.wishlistCount}) — \`${card.code}\``
       );
     });
 
@@ -122,33 +112,84 @@ client.on(Events.MessageCreate, async (message) => {
 
   // View Collection
   if (cmd === "k!c") {
-    const rows = db
-      .prepare(
-        `SELECT c.code, c.print_number, c.condition, ch.name, ch.series
-         FROM cards c
-         JOIN characters ch ON c.character_id = ch.id
-         WHERE c.owner_id = ?
-         ORDER BY c.dropped_at DESC
-         LIMIT 10`
-      )
-      .all(message.author.id) as {
-      code: string;
-      print_number: number;
-      condition: number;
-      name: string;
-      series: string;
-    }[];
+    const rows = getUserCollection(db, message.author.id, 10);
 
     if (rows.length === 0) {
       await message.reply("Your collection is empty. Use `k!d` to drop cards!");
       return;
     }
 
-    const lines = rows.map(
-      (r) => `\`${r.code}\` · **${r.name}** (#${r.print_number}) — *${r.series}*`
-    );
+    const lines = formatCollectionLines(rows);
     await message.reply(`**${message.author.username}'s Collection**\n${lines.join("\n")}`);
+    return;
+  }
+
+  // View Wishlist
+  if (cmd === "k!wl") {
+    const rows = getUserWishlist(db, message.author.id);
+    if (rows.length === 0) {
+      await message.reply("Your wishlist is empty. Use `k!wl add <character>` to add one!");
+      return;
+    }
+    const lines = formatWishlistLines(rows);
+    await message.reply(`**${message.author.username}'s Wishlist**\n${lines.join("\n")}`);
+    return;
+  }
+
+  // Add to Wishlist
+  if (cmd.startsWith("k!wl add ") || cmd.startsWith("k!wla ")) {
+    const query = raw.replace(/^k!(?:wl add|wla)\s+/i, "");
+    const result = addToWishlist(db, message.author.id, query);
+    if (!result.ok) {
+      await message.reply(
+        result.reason === "empty_query"
+          ? "Specify a character name, e.g. `k!wl add Satoru Gojo`."
+          : `No character matching \`${query}\` found.`
+      );
+      return;
+    }
+    await message.reply(
+      result.alreadyPresent
+        ? `**${result.character.name}** is already on your wishlist (♥ ${result.wishlistCount}).`
+        : `Added **${result.character.name}** to your wishlist (♥ ${result.wishlistCount} wishlists).`
+    );
+    return;
+  }
+
+  // Remove from Wishlist
+  if (cmd.startsWith("k!wl remove ") || cmd.startsWith("k!wlr ")) {
+    const query = raw.replace(/^k!(?:wl remove|wlr)\s+/i, "");
+    const result = removeFromWishlist(db, message.author.id, query);
+    if (!result.ok) {
+      await message.reply(
+        result.reason === "not_in_wishlist"
+          ? "That character is not on your wishlist."
+          : `No character matching \`${query}\` found.`
+      );
+      return;
+    }
+    await message.reply(
+      `Removed **${result.character.name}** from your wishlist (♥ ${result.wishlistCount} wishlists).`
+    );
   }
 });
 
-client.login(process.env.DISCORD_TOKEN);
+const discordToken = process.env.DISCORD_TOKEN?.trim();
+if (discordToken) {
+  client.login(discordToken).catch((err) => {
+    console.error("Discord login failed:", err instanceof Error ? err.message : err);
+  });
+} else {
+  console.log("DISCORD_TOKEN not set — running local web console without Discord gateway.");
+}
+
+function shutdown() {
+  webServer.close(() => {
+    client.destroy();
+    process.exit(0);
+  });
+  webServer.closeAllConnections();
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

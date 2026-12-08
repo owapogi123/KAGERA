@@ -1,0 +1,5 @@
+{
+  "name": "Kagera Bot",
+  "description": "Discord card-dropping and collection bot with rendered 3-card drops and local web console.",
+  "requestFramePermissions": []
+}
