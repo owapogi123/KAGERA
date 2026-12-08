@@ -3,13 +3,24 @@ import assert from "node:assert/strict";
 import {
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
+  DAILY_STREAK_GRACE_MS,
   DROP_COOLDOWN_MS,
   GRAB_COOLDOWN_MS,
   MINIGAME_COOLDOWN_MS,
+  MONTHLY_PRIZE_TIERS,
   WORK_COOLDOWN_MS,
   calculateBurnPayout,
   calculateWorkPayout,
+  computeEffectiveDailyStreak,
+  computeEffectiveMonthlyProgress,
+  computeNextDailyStreak,
+  formatMonthLabel,
+  getDailyStreakCycleProgress,
+  getDailyStreakWindowRemainingMs,
+  getNewlyUnlockedMonthlyTiers,
+  getNextMonthlyMilestone,
   getStarUpgradeCost,
+  getUtcMonthKey,
 } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
@@ -45,6 +56,8 @@ test("new account starts strictly at zero items, zero cards, and zero cosmetics"
     assert.equal(state.cosmeticInstances.length, 0);
     assert.equal(state.totalDropsIssued, 0);
     assert.equal(state.lastDailyAt, null);
+    assert.equal(state.dailyStreak, 0);
+    assert.equal(state.bestDailyStreak, 0);
     assert.equal(state.lastDropAt, null);
     for (const qty of Object.values(state.inventory)) {
       assert.equal(qty, 0);
@@ -57,7 +70,7 @@ test("new account starts strictly at zero items, zero cards, and zero cosmetics"
   }
 });
 
-test("daily claim grants real currencies and enforces real 24-hour cooldown", () => {
+test("daily claim grants real currencies, enforces 24h cooldown, and tracks persistent daily streak", () => {
   const db = openKageraDatabase(":memory:");
   try {
     const t0 = 1_700_000_000_000;
@@ -66,6 +79,8 @@ test("daily claim grants real currencies and enforces real 24-hour cooldown", ()
     assert.equal(first.state.inventory.tickets, DAILY_REWARD.tickets);
     assert.equal(first.state.inventory.ink_essence, DAILY_REWARD.ink_essence);
     assert.equal(first.state.lastDailyAt, t0);
+    assert.equal(first.state.dailyStreak, 1);
+    assert.equal(first.state.bestDailyStreak, 1);
 
     // Claiming again before 24h must fail
     assert.throws(
@@ -73,10 +88,145 @@ test("daily claim grants real currencies and enforces real 24-hour cooldown", ()
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
     );
 
-    // Claiming after 24h succeeds and increments real balances
-    const second = claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
+    // Claiming after 24h (within 48h grace window) succeeds and increments streak
+    const t1 = t0 + DAILY_COOLDOWN_MS;
+    const second = claimDailyReward(db, DEFAULT_PLAYER_ID, t1);
     assert.equal(second.state.inventory.gold, (DAILY_REWARD.gold ?? 0) * 2);
     assert.equal(second.state.inventory.tickets, (DAILY_REWARD.tickets ?? 0) * 2);
+    assert.equal(second.state.dailyStreak, 2);
+    assert.equal(second.state.bestDailyStreak, 2);
+
+    // Reading state after missing the 48h grace window truthfully shows effective streak 0 while keeping best
+    const tMissed = t1 + DAILY_STREAK_GRACE_MS + 60_000;
+    const expiredState = getFullState(db, DEFAULT_PLAYER_ID, tMissed);
+    assert.equal(expiredState.dailyStreak, 0);
+    assert.equal(expiredState.bestDailyStreak, 2);
+
+    // Claiming after missing the grace window resets active streak to 1 while preserving bestDailyStreak
+    const restarted = claimDailyReward(db, DEFAULT_PLAYER_ID, tMissed);
+    assert.equal(restarted.state.dailyStreak, 1);
+    assert.equal(restarted.state.bestDailyStreak, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test("pure daily streak helpers compute effective streak, grace window, and 7-day cycle progress", () => {
+  const t0 = 1_700_000_000_000;
+  assert.equal(computeEffectiveDailyStreak(0, null, t0), 0);
+  assert.equal(computeNextDailyStreak(0, null, t0), 1);
+  assert.equal(computeEffectiveDailyStreak(4, t0, t0 + DAILY_STREAK_GRACE_MS), 4);
+  assert.equal(computeNextDailyStreak(4, t0, t0 + DAILY_STREAK_GRACE_MS), 5);
+  assert.equal(computeEffectiveDailyStreak(4, t0, t0 + DAILY_STREAK_GRACE_MS + 1), 0);
+  assert.equal(computeNextDailyStreak(4, t0, t0 + DAILY_STREAK_GRACE_MS + 1), 1);
+
+  assert.equal(
+    getDailyStreakWindowRemainingMs(3, t0, t0 + DAILY_COOLDOWN_MS),
+    DAILY_STREAK_GRACE_MS - DAILY_COOLDOWN_MS
+  );
+  assert.equal(getDailyStreakWindowRemainingMs(3, t0, t0 + DAILY_STREAK_GRACE_MS + 5_000), 0);
+
+  assert.equal(getDailyStreakCycleProgress(0), 0);
+  assert.equal(getDailyStreakCycleProgress(1), 1);
+  assert.equal(getDailyStreakCycleProgress(7), 7);
+  assert.equal(getDailyStreakCycleProgress(8), 1);
+});
+
+test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supreme and reset on new month", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    // Start Dec 1, 2026 00:00:00 UTC (31-day month)
+    const dec1 = Date.UTC(2026, 11, 1, 0, 0, 0);
+    assert.equal(getUtcMonthKey(dec1), "2026-12");
+    assert.equal(formatMonthLabel("2026-12"), "December 2026");
+
+    const masterTier = MONTHLY_PRIZE_TIERS.find((t) => t.id === "master")!;
+    const supremeTier = MONTHLY_PRIZE_TIERS.find((t) => t.id === "supreme")!;
+    const extraTier = MONTHLY_PRIZE_TIERS.find((t) => t.id === "extra_supreme")!;
+
+    let lastRes = claimDailyReward(db, DEFAULT_PLAYER_ID, dec1);
+    assert.equal(lastRes.state.monthlyMonthKey, "2026-12");
+    assert.equal(lastRes.state.monthlyDailyCount, 1);
+    assert.deepEqual(lastRes.unlockedMonthlyTiers, []);
+
+    for (let day = 2; day <= 31; day++) {
+      const ts = dec1 + (day - 1) * DAILY_COOLDOWN_MS;
+      const res = claimDailyReward(db, DEFAULT_PLAYER_ID, ts);
+      assert.equal(res.state.monthlyDailyCount, day);
+      if (day === 10) {
+        assert.deepEqual(
+          res.unlockedMonthlyTiers.map((t) => t.id),
+          ["master"]
+        );
+        assert.deepEqual(res.state.monthlyClaimedTiers, ["master"]);
+        assert.equal(res.state.inventory.gems, masterTier.rewards.gems);
+        assert.equal(res.state.inventory.wishlist_charm, masterTier.rewards.wishlist_charm);
+      } else if (day === 20) {
+        assert.deepEqual(
+          res.unlockedMonthlyTiers.map((t) => t.id),
+          ["supreme"]
+        );
+        assert.deepEqual(res.state.monthlyClaimedTiers, ["master", "supreme"]);
+        assert.equal(
+          res.state.inventory.gems,
+          (masterTier.rewards.gems ?? 0) + (supremeTier.rewards.gems ?? 0)
+        );
+        assert.equal(res.state.inventory.aura_scroll, supremeTier.rewards.aura_scroll);
+        assert.equal(res.state.inventory.drop_pass, supremeTier.rewards.drop_pass);
+      } else if (day === 30) {
+        assert.deepEqual(
+          res.unlockedMonthlyTiers.map((t) => t.id),
+          ["extra_supreme"]
+        );
+        assert.deepEqual(res.state.monthlyClaimedTiers, ["master", "supreme", "extra_supreme"]);
+        assert.equal(
+          res.state.inventory.gems,
+          (masterTier.rewards.gems ?? 0) +
+            (supremeTier.rewards.gems ?? 0) +
+            (extraTier.rewards.gems ?? 0)
+        );
+        assert.equal(res.state.inventory.morph_vial_mystic, extraTier.rewards.morph_vial_mystic);
+      } else {
+        // Day 31 must NOT re-grant any monthly tier
+        assert.deepEqual(res.unlockedMonthlyTiers, []);
+      }
+      lastRes = res;
+    }
+
+    // Verify exact cumulative gold across 31 dailies + all 3 monthly prizes
+    const expectedTotalGold =
+      31 * (DAILY_REWARD.gold ?? 0) +
+      (masterTier.rewards.gold ?? 0) +
+      (supremeTier.rewards.gold ?? 0) +
+      (extraTier.rewards.gold ?? 0);
+    assert.equal(lastRes.state.inventory.gold, expectedTotalGold);
+
+    // Calendar rollover to January 2027 resets monthly count & claimed tiers cleanly
+    const jan1 = Date.UTC(2027, 0, 1, 0, 0, 0);
+    const janStateBeforeClaim = getFullState(db, DEFAULT_PLAYER_ID, jan1);
+    assert.equal(janStateBeforeClaim.monthlyMonthKey, "2027-01");
+    assert.equal(janStateBeforeClaim.monthlyDailyCount, 0);
+    assert.deepEqual(janStateBeforeClaim.monthlyClaimedTiers, []);
+
+    const janClaim = claimDailyReward(db, DEFAULT_PLAYER_ID, jan1);
+    assert.equal(janClaim.state.monthlyMonthKey, "2027-01");
+    assert.equal(janClaim.state.monthlyDailyCount, 1);
+    assert.deepEqual(janClaim.state.monthlyClaimedTiers, []);
+    assert.deepEqual(janClaim.unlockedMonthlyTiers, []);
+
+    // Pure helper sanity checks
+    assert.equal(getNextMonthlyMilestone(0)?.id, "master");
+    assert.equal(getNextMonthlyMilestone(10)?.id, "supreme");
+    assert.equal(getNextMonthlyMilestone(20)?.id, "extra_supreme");
+    assert.equal(getNextMonthlyMilestone(30), null);
+    assert.deepEqual(
+      getNewlyUnlockedMonthlyTiers(10, []).map((t) => t.id),
+      ["master"]
+    );
+    assert.deepEqual(
+      computeEffectiveMonthlyProgress("2026-12", 15, ["master"], jan1),
+      { monthKey: "2027-01", count: 0, claimedTiers: [] }
+    );
   } finally {
     db.close();
   }

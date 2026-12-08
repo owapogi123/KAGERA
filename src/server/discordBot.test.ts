@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CARD_H, CARD_W, renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
 import { CHARACTERS } from "../web/data/characters";
+import { DAILY_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
   GRAB_COOLDOWN_MS,
   SLASH_COMMANDS,
   buildClaimCustomId,
   buildDueReminderMessage,
+  formatGrabDelta,
   handleBurnCommand,
+  handleCharInfoCommand,
   handleClaimButton,
   handleCollectionCommand,
   handleDailyCommand,
@@ -51,10 +54,11 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 14 required KAGERA slash commands", () => {
+test("registers all 15 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
+    "charinfo",
     "collection",
     "cooldown",
     "daily",
@@ -1007,6 +1011,121 @@ test("k!lu / klu character lookup shows real series, wishlists, star-tier claime
   assert.ok(picked.attachment);
   assert.match(picked.embed?.toJSON().description ?? "", /Character: \*\*Toji Fushiguro\*\*/);
   assert.match(picked.embed?.toJSON().description ?? "", /Wishlists: \*\*0\*\*/);
+
+  db.close();
+});
+
+test("kdaily tracks monthly 10 -> 20 -> 30 progress and announces Master, Supreme, and Extra Supreme unlocks", async () => {
+  const db = openKageraDatabase(":memory:");
+  const player = "666777888999111222";
+  const dec1 = Date.UTC(2026, 11, 1, 0, 0, 0);
+
+  await handlePrefixMessage(db, player, "k!prefix k", { now: dec1 - 1000 });
+
+  const day1 = await handlePrefixMessage(db, player, "kdaily", { now: dec1 });
+  assert.ok(day1);
+  assert.equal(day1.embed.toJSON().title, "Daily Stipend Claimed");
+  const day1Fields = day1.embed.toJSON().fields ?? [];
+  const progressField1 = day1Fields.find((f) => f.name.includes("Monthly Prize Progress"));
+  assert.ok(progressField1);
+  assert.match(progressField1.value, /\*\*1 \/ 30\*\* days in December 2026/);
+  assert.match(progressField1.value, /Next: \*\*Master\*\* \(9d left\)/);
+
+  for (let day = 2; day <= 30; day++) {
+    const reply = await handlePrefixMessage(db, player, "kdaily", {
+      now: dec1 + (day - 1) * DAILY_COOLDOWN_MS,
+    });
+    assert.ok(reply);
+    const json = reply.embed.toJSON();
+    if (day === 10) {
+      assert.equal(json.title, "Daily Stipend + Master Monthly Prize");
+      const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
+      assert.ok(unlocked);
+      assert.match(unlocked.value, /\*\*Master\*\* \(10 Days\)/);
+    } else if (day === 20) {
+      assert.equal(json.title, "Daily Stipend + Supreme Monthly Prize");
+      const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
+      assert.ok(unlocked);
+      assert.match(unlocked.value, /\*\*Supreme\*\* \(20 Days\)/);
+    } else if (day === 30) {
+      assert.equal(json.title, "Daily Stipend + Extra Supreme Monthly Prize");
+      const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
+      assert.ok(unlocked);
+      assert.match(unlocked.value, /\*\*Extra Supreme\*\* \(30 Days\)/);
+    }
+  }
+
+  db.close();
+});
+
+test("k!ci / kci / /charinfo displays character name, series, drop time/dropper, grab time/grabber, and grab speed", async () => {
+  assert.deepEqual(parsePrefixCommand("k!ci"), { command: "charinfo", code: "" });
+  assert.deepEqual(parsePrefixCommand("k!ci k7m"), { command: "charinfo", code: "k7m" });
+  assert.deepEqual(parsePrefixCommand("K!CHARINFO ab3"), { command: "charinfo", code: "ab3" });
+  assert.deepEqual(parsePrefixCommand("k!cardinfo xy9"), { command: "charinfo", code: "xy9" });
+  assert.deepEqual(parsePrefixCommand("kci", "k"), { command: "charinfo", code: "" });
+  assert.deepEqual(parsePrefixCommand("kci k7m", "k"), { command: "charinfo", code: "k7m" });
+
+  assert.equal(formatGrabDelta(1000, 1000), "Instant");
+  assert.equal(formatGrabDelta(1000, 5200), "4.2s");
+  assert.equal(formatGrabDelta(1000, 76000), "1m 15s");
+
+  const db = openKageraDatabase(":memory:");
+  const dropperId = "101010101010101010";
+  const grabberId = "202020202020202020";
+  const tDrop = Date.UTC(2026, 11, 8, 12, 0, 0);
+  const tGrab = tDrop + 4200;
+
+  // Empty collection returns clean ephemeral guidance
+  const emptyReply = handleCharInfoCommand(db, grabberId, "");
+  assert.equal(emptyReply.ephemeral, true);
+  assert.equal(emptyReply.embed.toJSON().title, "No Cards Yet");
+
+  // Unknown card code returns clean ephemeral not-found error
+  const missingReply = handleCharInfoCommand(db, grabberId, "zzz");
+  assert.equal(missingReply.ephemeral, true);
+  assert.equal(missingReply.embed.toJSON().title, "Card Not Found");
+
+  // Dropper drops at tDrop (deterministic Gojo on slot 0) and Grabber sets custom prefix 'k' and grabs at tGrab
+  await handlePrefixMessage(db, grabberId, "k!prefix k", { now: tDrop - 1000 });
+  const dropReply = await handlePrefixMessage(db, dropperId, "k!d", {
+    now: tDrop,
+    randomFn: () => 0.0,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropReply?.buttons?.length === 3);
+
+  const claimRes = handleClaimButton(db, grabberId, dropReply.buttons[0].customId, tGrab);
+  assert.equal(claimRes.ok, true);
+  const code = claimRes.claimedCard!.code;
+
+  // Verify SQLite provenance fields
+  const lookup = getCardByCode(db, code);
+  assert.ok(lookup);
+  assert.equal(lookup.card.droppedAt, tDrop);
+  assert.equal(lookup.grabbedAt, tGrab);
+  assert.equal(lookup.droppedBy, dropperId);
+  assert.equal(lookup.grabbedBy, grabberId);
+
+  // Run 'kci <code>' via custom prefix 'k'
+  const ciByCode = await handlePrefixMessage(db, grabberId, `kci ${code.toUpperCase()}`, {
+    now: tGrab + 1000,
+  });
+  assert.ok(ciByCode);
+  assert.equal(ciByCode.embed.toJSON().title, "Character Info");
+  assert.ok(ciByCode.attachment);
+  const desc = ciByCode.embed.toJSON().description ?? "";
+  assert.match(desc, /Character: \*\*Satoru Gojo\*\*/);
+  assert.match(desc, /Series: \*\*Jujutsu Kaisen\*\*/);
+  assert.match(desc, new RegExp(`Dropped: <t:${Math.floor(tDrop / 1000)}:F> \\(<t:${Math.floor(tDrop / 1000)}:R>\\) · by <@${dropperId}>`));
+  assert.match(desc, new RegExp(`Grabbed: <t:${Math.floor(tGrab / 1000)}:F> \\(<t:${Math.floor(tGrab / 1000)}:R>\\) · by <@${grabberId}>`));
+  assert.match(desc, /Grab Time: \*\*4\.2s\*\*/);
+
+  // Blank 'kci' defaults to Grabber's most recently grabbed card
+  const ciLatest = await handlePrefixMessage(db, grabberId, "kci", { now: tGrab + 2000 });
+  assert.ok(ciLatest);
+  assert.equal(ciLatest.embed.toJSON().title, "Character Info");
+  assert.match(ciLatest.embed.toJSON().description ?? "", new RegExp(`\\[${code}\\]`));
 
   db.close();
 });

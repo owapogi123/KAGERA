@@ -26,6 +26,7 @@ import {
   buildReplyComponents,
   getEffectiveUserPrefix,
   handleBurnCommand,
+  handleCharInfoCommand,
   handleClaimButton,
   handleCollectionCommand,
   handleCooldownCommand,
@@ -367,6 +368,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handlePrefixCommand(db, userId, { set: setVal, reset });
     await interaction.reply({
       embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "charinfo") {
+    const code = interaction.options.getString("code") ?? "";
+    const reply = handleCharInfoCommand(db, userId, code);
+    await interaction.reply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;

@@ -28,6 +28,7 @@ import {
   MINIGAME_CONSOLATION_REWARD,
   MINIGAME_COOLDOWN_MS,
   MINIGAME_WIN_REWARD,
+  type MonthlyPrizeTierDef,
   REMINDER_CATALOG_MAP,
   type ReminderKind,
   type ReminderPreferences,
@@ -38,11 +39,16 @@ import {
   type WorkPayout,
   calculateMultiBurnPayout,
   calculateWorkPayout,
+  computeEffectiveDailyStreak,
+  computeEffectiveMonthlyProgress,
+  computeNextDailyStreak,
   createEmptyInventory,
   createEmptyReminderPreferences,
   formatCountdown,
+  getNewlyUnlockedMonthlyTiers,
   getRequiredMorphVial,
   getStarUpgradeCost,
+  parseStoredMonthlyTiers,
 } from "../web/engine/economy";
 import {
   type ActiveDropSlot,
@@ -106,6 +112,11 @@ export function validateSafeArtUrl(raw: string | null | undefined): string | nul
 interface UserRow {
   user_id: string;
   last_daily_at: number | null;
+  daily_streak: number;
+  best_daily_streak: number;
+  monthly_daily_month: string | null;
+  monthly_daily_count: number;
+  monthly_claimed_tiers: string;
   last_drop_at: number | null;
   last_grab_at: number | null;
   last_work_at: number | null;
@@ -151,6 +162,9 @@ interface CardRow {
   art_finish: string;
   custom_portrait_url: string | null;
   dropped_at: number;
+  dropped_by: string | null;
+  grabbed_by: string | null;
+  grabbed_at: number | null;
 }
 
 interface ActiveSlotRow {
@@ -173,7 +187,7 @@ function ensureUserExists(db: KageraDatabase, userId: string, now: number): User
 
   const row = db
     .prepare(
-      `SELECT user_id, last_daily_at, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until
+      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until
        FROM users WHERE user_id = ?`
     )
     .get(userId) as UserRow | undefined;
@@ -316,6 +330,9 @@ function mapCardRow(row: CardRow): OwnedCard {
     stars: row.stars as StarTier,
     isNaturalMint: row.is_natural_mint === 1,
     droppedAt: row.dropped_at,
+    grabbedAt: row.grabbed_at ?? row.dropped_at,
+    droppedBy: row.dropped_by ?? row.owner_id,
+    grabbedBy: row.grabbed_by ?? row.owner_id,
     frameInstanceId: row.frame_instance_id,
     auraInstanceId: row.aura_instance_id,
     cosmetics: {
@@ -387,12 +404,15 @@ export function getFullState(
          ca.preset_id AS aura_preset_id,
          c.art_finish,
          c.custom_portrait_url,
-         c.dropped_at
+         c.dropped_at,
+         c.dropped_by,
+         c.grabbed_by,
+         c.grabbed_at
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
        WHERE c.owner_id = ?
-       ORDER BY c.dropped_at DESC`
+       ORDER BY COALESCE(c.grabbed_at, c.dropped_at) DESC`
     )
     .all(userId) as CardRow[];
 
@@ -511,9 +531,21 @@ export function getFullState(
     }
   }
 
+  const monthly = computeEffectiveMonthlyProgress(
+    user.monthly_daily_month,
+    user.monthly_daily_count,
+    parseStoredMonthlyTiers(user.monthly_claimed_tiers),
+    now
+  );
+
   return {
     serverNow: now,
     lastDailyAt: user.last_daily_at,
+    dailyStreak: computeEffectiveDailyStreak(user.daily_streak, user.last_daily_at, now),
+    bestDailyStreak: user.best_daily_streak,
+    monthlyMonthKey: monthly.monthKey,
+    monthlyDailyCount: monthly.count,
+    monthlyClaimedTiers: monthly.claimedTiers,
     lastDropAt: user.last_drop_at,
     lastGrabAt: user.last_grab_at,
     lastWorkAt: user.last_work_at,
@@ -539,7 +571,11 @@ export function claimDailyReward(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   now: number = Date.now()
-): { state: GachaState; granted: Partial<Record<ItemSlug, number>> } {
+): {
+  state: GachaState;
+  granted: Partial<Record<ItemSlug, number>>;
+  unlockedMonthlyTiers: MonthlyPrizeTierDef[];
+} {
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
     if (user.last_daily_at !== null) {
@@ -553,17 +589,66 @@ export function claimDailyReward(
       }
     }
 
-    db.prepare(`UPDATE users SET last_daily_at = ? WHERE user_id = ?`).run(now, userId);
+    const nextStreak = computeNextDailyStreak(user.daily_streak, user.last_daily_at, now);
+    const nextBest = Math.max(user.best_daily_streak, nextStreak);
+
+    const effectiveMonthly = computeEffectiveMonthlyProgress(
+      user.monthly_daily_month,
+      user.monthly_daily_count,
+      parseStoredMonthlyTiers(user.monthly_claimed_tiers),
+      now
+    );
+    const nextMonthlyCount = effectiveMonthly.count + 1;
+    const unlockedMonthlyTiers = getNewlyUnlockedMonthlyTiers(
+      nextMonthlyCount,
+      effectiveMonthly.claimedTiers
+    );
+    const nextClaimedTiers = [
+      ...effectiveMonthly.claimedTiers,
+      ...unlockedMonthlyTiers.map((tier) => tier.id),
+    ];
+
+    db.prepare(
+      `UPDATE users
+       SET last_daily_at = ?,
+           daily_streak = ?,
+           best_daily_streak = ?,
+           monthly_daily_month = ?,
+           monthly_daily_count = ?,
+           monthly_claimed_tiers = ?
+       WHERE user_id = ?`
+    ).run(
+      now,
+      nextStreak,
+      nextBest,
+      effectiveMonthly.monthKey,
+      nextMonthlyCount,
+      JSON.stringify(nextClaimedTiers),
+      userId
+    );
+
+    const granted: Partial<Record<ItemSlug, number>> = {};
     for (const [slug, qty] of Object.entries(DAILY_REWARD)) {
       if (qty && qty > 0) {
         addItemQty(db, userId, slug as ItemSlug, qty);
+        granted[slug as ItemSlug] = (granted[slug as ItemSlug] ?? 0) + qty;
       }
     }
-    return { ...DAILY_REWARD };
+
+    for (const tier of unlockedMonthlyTiers) {
+      for (const [slug, qty] of Object.entries(tier.rewards)) {
+        if (qty && qty > 0) {
+          addItemQty(db, userId, slug as ItemSlug, qty);
+          granted[slug as ItemSlug] = (granted[slug as ItemSlug] ?? 0) + qty;
+        }
+      }
+    }
+
+    return { granted, unlockedMonthlyTiers };
   });
 
-  const granted = tx();
-  return { state: getFullState(db, userId, now), granted };
+  const { granted, unlockedMonthlyTiers } = tx();
+  return { state: getFullState(db, userId, now), granted, unlockedMonthlyTiers };
 }
 
 export function performThreeCardDropTx(
@@ -687,8 +772,8 @@ export function claimDropSlotTx(
 
     db.prepare(
       `INSERT INTO cards
-        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
     ).run(
       slot.code,
       userId,
@@ -697,7 +782,10 @@ export function claimDropSlotTx(
       slot.stars,
       slot.is_natural_mint,
       DEFAULT_ART_FINISH,
-      slot.dropped_at
+      slot.dropped_at,
+      userId,
+      userId,
+      now
     );
 
     db.prepare(
@@ -747,9 +835,21 @@ export function performSinglePullTx(
 
     db.prepare(
       `INSERT INTO cards
-        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
-    ).run(code, userId, character.id, nextPrint, stars, isNaturalMint, DEFAULT_ART_FINISH, now);
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
+    ).run(
+      code,
+      userId,
+      character.id,
+      nextPrint,
+      stars,
+      isNaturalMint,
+      DEFAULT_ART_FINISH,
+      now,
+      userId,
+      userId,
+      now
+    );
 
     db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
     db.prepare(
@@ -1351,6 +1451,9 @@ export function updateRosterCropTx(
 export interface GlobalCardLookup {
   card: OwnedCard;
   ownerId: string;
+  droppedBy: string;
+  grabbedBy: string;
+  grabbedAt: number;
   wishlistCount: number;
   isOwnerWishlisted: boolean;
 }
@@ -1388,7 +1491,10 @@ export function getCardByCode(
          ca.preset_id AS aura_preset_id,
          c.art_finish,
          c.custom_portrait_url,
-         c.dropped_at
+         c.dropped_at,
+         c.dropped_by,
+         c.grabbed_by,
+         c.grabbed_at
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
@@ -1407,9 +1513,30 @@ export function getCardByCode(
   return {
     card,
     ownerId: row.owner_id,
+    droppedBy: row.dropped_by ?? row.owner_id,
+    grabbedBy: row.grabbed_by ?? row.owner_id,
+    grabbedAt: row.grabbed_at ?? row.dropped_at,
     wishlistCount,
     isOwnerWishlisted: Boolean(ownerWish),
   };
+}
+
+export function getLatestCardForUser(
+  db: KageraDatabase,
+  userId: string
+): GlobalCardLookup | null {
+  const row = db
+    .prepare(
+      `SELECT code
+       FROM cards
+       WHERE owner_id = ?
+       ORDER BY COALESCE(grabbed_at, dropped_at) DESC, rowid DESC
+       LIMIT 1`
+    )
+    .get(userId) as { code: string } | undefined;
+
+  if (!row) return null;
+  return getCardByCode(db, row.code);
 }
 
 export function claimDiscordDropSlotTx(
@@ -1472,8 +1599,8 @@ export function claimDiscordDropSlotTx(
 
     db.prepare(
       `INSERT INTO cards
-        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
     ).run(
       slot.code,
       claimerUserId,
@@ -1482,7 +1609,10 @@ export function claimDiscordDropSlotTx(
       slot.stars,
       slot.is_natural_mint,
       DEFAULT_ART_FINISH,
-      slot.dropped_at
+      slot.dropped_at,
+      dropOwnerId,
+      claimerUserId,
+      now
     );
 
     const updateRes = db
@@ -1981,6 +2111,11 @@ export function collectDueRemindersTx(
         {
           user_id: row.user_id,
           last_daily_at: row.last_daily_at,
+          daily_streak: 0,
+          best_daily_streak: 0,
+          monthly_daily_month: null,
+          monthly_daily_count: 0,
+          monthly_claimed_tiers: "[]",
           last_drop_at: row.last_drop_at,
           last_grab_at: row.last_grab_at,
           last_work_at: row.last_work_at,

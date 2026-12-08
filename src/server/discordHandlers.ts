@@ -24,10 +24,14 @@ import {
   GRAB_COOLDOWN_MS,
   type ItemSlug,
   MINIGAME_COOLDOWN_MS,
+  MONTHLY_MAX_MILESTONE_DAYS,
   REMINDER_CATALOG,
   REMINDER_CATALOG_MAP,
   type ReminderKind,
   WORK_COOLDOWN_MS,
+  formatMonthLabel,
+  formatMonthlyRewardSummary,
+  getNextMonthlyMilestone,
 } from "../web/engine/economy";
 import {
   type ActiveDropSlot,
@@ -51,6 +55,7 @@ import {
   getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
   getFullState,
+  getLatestCardForUser,
   getUserCustomPrefix,
   getUserProfileSummary,
   performThreeCardDropTx,
@@ -282,6 +287,16 @@ export const SLASH_COMMANDS = [
         .setName("reset")
         .setDescription("Reset your personal prefix back to the default")
         .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("charinfo")
+    .setDescription("Show a card's character name, series, when it dropped, and when it was grabbed")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code (leave blank for your most recently grabbed card)")
+        .setRequired(false)
+        .setMaxLength(16)
     ),
   new SlashCommandBuilder()
     .setName("lookup")
@@ -1072,27 +1087,64 @@ export function handleDailyCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   try {
-    const { state } = claimDailyReward(db, userId, now);
+    const { state, unlockedMonthlyTiers } = claimDailyReward(db, userId, now);
     const goldReward = DAILY_REWARD.gold ?? 0;
     const ticketReward = DAILY_REWARD.tickets ?? 0;
     const inkReward = DAILY_REWARD.ink_essence ?? 0;
+    const monthLabel = formatMonthLabel(state.monthlyMonthKey);
+    const nextMilestone = getNextMonthlyMilestone(state.monthlyDailyCount);
+    const monthlyProgressLine = nextMilestone
+      ? `**${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** days in ${monthLabel} · Next: **${nextMilestone.name}** (${nextMilestone.requiredDays - state.monthlyDailyCount}d left)`
+      : `**${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** days in ${monthLabel} · All monthly tiers unlocked`;
+
+    const fields = [
+      { name: "Gold", value: `+${goldReward.toLocaleString()}`, inline: true },
+      { name: "Drop Tickets", value: `+${ticketReward}`, inline: true },
+      { name: "Ink Essence", value: `+${inkReward}`, inline: true },
+      {
+        name: "Daily Streak",
+        value: `**${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** (Best: ${state.bestDailyStreak}d)`,
+        inline: true,
+      },
+      {
+        name: "Monthly Prize Progress (10 → 20 → 30)",
+        value: monthlyProgressLine,
+        inline: false,
+      },
+    ];
+
+    if (unlockedMonthlyTiers.length > 0) {
+      const unlockedLines = unlockedMonthlyTiers.map(
+        (tier) =>
+          `**${tier.name}** (${tier.requiredDays} Days) — ${formatMonthlyRewardSummary(tier.rewards)}`
+      );
+      fields.push({
+        name: "Monthly Prize Unlocked",
+        value: unlockedLines.join("\n"),
+        inline: false,
+      });
+    }
+
+    fields.push({
+      name: "Current Balances",
+      value: `Gold: **${state.inventory.gold.toLocaleString()}** · Tickets: **${state.inventory.tickets.toLocaleString()}** · Gems: **${state.inventory.gems.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}**`,
+      inline: false,
+    });
+
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
-      .setTitle("Daily Stipend Claimed")
+      .setTitle(
+        unlockedMonthlyTiers.length > 0
+          ? `Daily Stipend + ${unlockedMonthlyTiers[unlockedMonthlyTiers.length - 1].name} Monthly Prize`
+          : "Daily Stipend Claimed"
+      )
       .setDescription(
         `${formatOwnerDisplay(userId)} claimed their 24-hour collector stipend!`
       )
-      .addFields(
-        { name: "Gold", value: `+${goldReward.toLocaleString()}`, inline: true },
-        { name: "Drop Tickets", value: `+${ticketReward}`, inline: true },
-        { name: "Ink Essence", value: `+${inkReward}`, inline: true },
-        {
-          name: "Current Balances",
-          value: `Gold: **${state.inventory.gold.toLocaleString()}** · Tickets: **${state.inventory.tickets.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}**`,
-          inline: false,
-        }
-      )
-      .setFooter({ text: "Next daily stipend unlocks in 24h 0m 0s." });
+      .addFields(fields)
+      .setFooter({
+        text: "Next daily stipend unlocks in 24h 0m 0s. Monthly prizes reset at month end (10 Master · 20 Supreme · 30 Extra Supreme).",
+      });
 
     return { embed };
   } catch (err) {
@@ -1102,9 +1154,14 @@ export function handleDailyCommand(
         state.lastDailyAt !== null
           ? Math.max(0, state.lastDailyAt + DAILY_COOLDOWN_MS - now)
           : 0;
+      const monthLabel = formatMonthLabel(state.monthlyMonthKey);
+      const nextMilestone = getNextMonthlyMilestone(state.monthlyDailyCount);
+      const monthlyHint = nextMilestone
+        ? `\nMonthly Progress (${monthLabel}): **${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** (Next: **${nextMilestone.name}** at ${nextMilestone.requiredDays} days)`
+        : `\nMonthly Progress (${monthLabel}): **${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** (Extra Supreme unlocked)`;
       return errorReply(
         "Daily On Cooldown",
-        `You have already claimed your daily stipend. Next claim available in **${formatDurationMs(remainingMs)}**.`
+        `You have already claimed your daily stipend. Next claim available in **${formatDurationMs(remainingMs)}**.${monthlyHint}`
       );
     }
     throw err;
@@ -1797,6 +1854,84 @@ function buildCharacterLookupReply(
   };
 }
 
+export function formatGrabDelta(droppedAt: number, grabbedAt: number): string {
+  const deltaMs = Math.max(0, grabbedAt - droppedAt);
+  if (deltaMs === 0) return "Instant";
+  if (deltaMs < 60_000) {
+    return `${(deltaMs / 1000).toFixed(1)}s`;
+  }
+  return formatDurationMs(deltaMs);
+}
+
+export function handleCharInfoCommand(
+  db: KageraDatabase,
+  viewerUserId: string,
+  rawCode: string = ""
+): DiscordCommandReply {
+  const cleaned = rawCode.trim();
+  const prefix = getEffectiveUserPrefix(db, viewerUserId);
+
+  const lookup = cleaned
+    ? getCardByCode(db, cleaned)
+    : getLatestCardForUser(db, viewerUserId);
+
+  if (!lookup) {
+    if (cleaned) {
+      return errorReply(
+        "Card Not Found",
+        `No card with code \`[${cleaned}]\` exists in the KAGERA vault.`
+      );
+    }
+    return errorReply(
+      "No Cards Yet",
+      `You don't own any claimed cards yet. Run \`${prefix}d\` to drop cards and claim one first, or pass a card code like \`${prefix}ci <code>\`.`
+    );
+  }
+
+  const { card, ownerId, droppedBy, grabbedBy, grabbedAt, wishlistCount } = lookup;
+  const character = getCharacterById(card.characterId);
+  const droppedSec = Math.floor(card.droppedAt / 1000);
+  const grabbedSec = Math.floor(grabbedAt / 1000);
+  const grabDelta = formatGrabDelta(card.droppedAt, grabbedAt);
+  const starNote =
+    card.stars === 5
+      ? card.isNaturalMint
+        ? " (Natural Mint)"
+        : " (Polished Mint)"
+      : "";
+
+  const lines = [
+    `Character: **${character.name}**`,
+    `Series: **${character.series}**`,
+    `Card: \`[${card.code}]\` · Print **#${card.printNumber}** · ${formatStars(card.stars)}${starNote}`,
+    `Owner: ${formatOwnerDisplay(ownerId)}`,
+    "",
+    `Dropped: <t:${droppedSec}:F> (<t:${droppedSec}:R>) · by ${formatOwnerDisplay(droppedBy)}`,
+    `Grabbed: <t:${grabbedSec}:F> (<t:${grabbedSec}:R>) · by ${formatOwnerDisplay(grabbedBy)}`,
+    `Grab Time: **${grabDelta}**`,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(
+      card.printNumber <= 9 || card.stars === 5 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY
+    )
+    .setTitle("Character Info")
+    .setDescription(lines.join("\n"))
+    .setFooter({
+      text: `Wishlists: ${wishlistCount.toLocaleString()} · Use ${prefix}v ${card.code} to view the full card.`,
+    });
+
+  const thumb = resolveLookupPortraitThumbnail(db, ownerId, character);
+  if (thumb.thumbnailUrl) {
+    embed.setThumbnail(thumb.thumbnailUrl);
+  }
+
+  return {
+    embed,
+    attachment: thumb.attachment,
+  };
+}
+
 export function handleLookupCommand(
   db: KageraDatabase,
   userId: string,
@@ -2190,6 +2325,7 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_list" }
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
+  | { command: "charinfo"; code: string }
   | { command: "lookup"; query: string }
   | { command: "prefix"; arg: string }
   | { command: "reminders"; target: ReminderTarget }
@@ -2278,11 +2414,15 @@ export function parsePrefixCommand(
     case "userinfo":
     case "profile":
       return { command: "userinfo", targetUserId: parseDiscordUserIdArg(firstArg) };
+    case "ci":
+    case "charinfo":
+    case "cardinfo":
+    case "info":
+      return { command: "charinfo", code: firstArg.slice(0, 16) };
     case "lu":
     case "lookup":
     case "char":
     case "character":
-    case "ci":
       return { command: "lookup", query: rest.slice(0, 64) };
     case "prefix":
       return { command: "prefix", arg: rest.slice(0, 32) };
@@ -2381,6 +2521,8 @@ export async function handlePrefixMessage(
         now: options.now,
       });
     }
+    case "charinfo":
+      return handleCharInfoCommand(db, userId, parsed.code);
     case "lookup":
       return handleLookupCommand(db, userId, parsed.query);
     case "prefix":

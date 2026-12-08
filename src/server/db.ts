@@ -29,6 +29,11 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       burns_count INTEGER NOT NULL DEFAULT 0,
       works_count INTEGER NOT NULL DEFAULT 0,
       minigames_won INTEGER NOT NULL DEFAULT 0,
+      daily_streak INTEGER NOT NULL DEFAULT 0,
+      best_daily_streak INTEGER NOT NULL DEFAULT 0,
+      monthly_daily_month TEXT,
+      monthly_daily_count INTEGER NOT NULL DEFAULT 0,
+      monthly_claimed_tiers TEXT NOT NULL DEFAULT '[]',
       custom_prefix TEXT,
       created_at INTEGER NOT NULL
     );
@@ -63,6 +68,9 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       art_finish TEXT NOT NULL DEFAULT 'painterly_matte',
       custom_portrait_url TEXT,
       dropped_at INTEGER NOT NULL,
+      dropped_by TEXT,
+      grabbed_by TEXT,
+      grabbed_at INTEGER,
       FOREIGN KEY (owner_id) REFERENCES users(user_id) ON DELETE CASCADE,
       FOREIGN KEY (frame_instance_id) REFERENCES cosmetic_instances(id) ON DELETE RESTRICT,
       FOREIGN KEY (aura_instance_id) REFERENCES cosmetic_instances(id) ON DELETE RESTRICT
@@ -164,6 +172,34 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!userCols.has("custom_prefix")) {
     db.exec(`ALTER TABLE users ADD COLUMN custom_prefix TEXT`);
+  }
+  if (!userCols.has("daily_streak")) {
+    db.exec(`ALTER TABLE users ADD COLUMN daily_streak INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("best_daily_streak")) {
+    db.exec(`ALTER TABLE users ADD COLUMN best_daily_streak INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("monthly_daily_month")) {
+    db.exec(`ALTER TABLE users ADD COLUMN monthly_daily_month TEXT`);
+  }
+  if (!userCols.has("monthly_daily_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN monthly_daily_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("monthly_claimed_tiers")) {
+    db.exec(`ALTER TABLE users ADD COLUMN monthly_claimed_tiers TEXT NOT NULL DEFAULT '[]'`);
+  }
+
+  const cardCols = new Set(
+    (db.prepare(`PRAGMA table_info(cards)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!cardCols.has("dropped_by")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN dropped_by TEXT`);
+  }
+  if (!cardCols.has("grabbed_by")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN grabbed_by TEXT`);
+  }
+  if (!cardCols.has("grabbed_at")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN grabbed_at INTEGER`);
   }
 
   return db;

@@ -1,6 +1,12 @@
 import type { AuraId, MorphId } from "../data/cosmetics";
 import type { ArtCropConfig } from "./cardLayout";
-import type { AggregatedBurnPayout, ItemSlug, ReminderKind, WorkPayout } from "./economy";
+import type {
+  AggregatedBurnPayout,
+  ItemSlug,
+  MonthlyPrizeTierDef,
+  ReminderKind,
+  WorkPayout,
+} from "./economy";
 import type { ActiveDropSlot, ActiveMinigameState, GachaState, OwnedCard } from "./gacha";
 import type { ArtFinishId } from "./painterlyPost";
 
@@ -27,6 +33,7 @@ export function fetchStateApi(): Promise<{ state: GachaState }> {
 export function claimDailyApi(): Promise<{
   state: GachaState;
   granted: Partial<Record<ItemSlug, number>>;
+  unlockedMonthlyTiers: MonthlyPrizeTierDef[];
 }> {
   return apiRequest("/api/daily", { method: "POST", body: JSON.stringify({}) });
 }

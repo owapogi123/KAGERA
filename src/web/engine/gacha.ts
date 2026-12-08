@@ -5,9 +5,11 @@ import { isOgCode } from "./codes";
 import {
   type CosmeticInstance,
   type InventoryQuantities,
+  type MonthlyPrizeTierId,
   type ReminderPreferences,
   createEmptyInventory,
   createEmptyReminderPreferences,
+  getUtcMonthKey,
 } from "./economy";
 import { type ArtFinishId, DEFAULT_ART_FINISH } from "./painterlyPost";
 
@@ -30,6 +32,9 @@ export interface OwnedCard {
   stars: StarTier;
   isNaturalMint: boolean;
   droppedAt: number;
+  grabbedAt?: number;
+  droppedBy?: string;
+  grabbedBy?: string;
   frameInstanceId: string | null;
   auraInstanceId: string | null;
   cosmetics: CardCosmetics;
@@ -52,6 +57,11 @@ export interface ActiveMinigameState {
 export interface GachaState {
   serverNow: number;
   lastDailyAt: number | null;
+  dailyStreak: number;
+  bestDailyStreak: number;
+  monthlyMonthKey: string;
+  monthlyDailyCount: number;
+  monthlyClaimedTiers: MonthlyPrizeTierId[];
   lastDropAt: number | null;
   lastGrabAt: number | null;
   lastWorkAt: number | null;
@@ -89,6 +99,11 @@ export function createEmptyState(now: number = Date.now()): GachaState {
   return {
     serverNow: now,
     lastDailyAt: null,
+    dailyStreak: 0,
+    bestDailyStreak: 0,
+    monthlyMonthKey: getUtcMonthKey(now),
+    monthlyDailyCount: 0,
+    monthlyClaimedTiers: [],
     lastDropAt: null,
     lastGrabAt: null,
     lastWorkAt: null,

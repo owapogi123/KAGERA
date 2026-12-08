@@ -210,6 +210,8 @@ export function createEmptyInventory(): InventoryQuantities {
 }
 
 export const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const DAILY_STREAK_GRACE_MS = 48 * 60 * 60 * 1000;
+export const DAILY_STREAK_CYCLE_DAYS = 7;
 export const DROP_COOLDOWN_MS = 5 * 60 * 1000;
 export const GRAB_COOLDOWN_MS = 3 * 60 * 1000;
 export const WORK_COOLDOWN_MS = 60 * 60 * 1000;
@@ -222,6 +224,267 @@ export const DAILY_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
   tickets: 3,
   ink_essence: 15,
 };
+
+export function computeEffectiveDailyStreak(
+  storedStreak: number,
+  lastDailyAt: number | null,
+  now: number
+): number {
+  if (lastDailyAt === null || !Number.isFinite(storedStreak) || storedStreak <= 0) {
+    return 0;
+  }
+  if (now - lastDailyAt > DAILY_STREAK_GRACE_MS) {
+    return 0;
+  }
+  return Math.floor(storedStreak);
+}
+
+export function computeNextDailyStreak(
+  storedStreak: number,
+  lastDailyAt: number | null,
+  now: number
+): number {
+  const effective = computeEffectiveDailyStreak(storedStreak, lastDailyAt, now);
+  return effective > 0 ? effective + 1 : 1;
+}
+
+export function getDailyStreakWindowRemainingMs(
+  storedStreak: number,
+  lastDailyAt: number | null,
+  now: number
+): number {
+  if (computeEffectiveDailyStreak(storedStreak, lastDailyAt, now) <= 0 || lastDailyAt === null) {
+    return 0;
+  }
+  return Math.max(0, lastDailyAt + DAILY_STREAK_GRACE_MS - now);
+}
+
+export function getDailyStreakCycleProgress(effectiveStreak: number): number {
+  if (!Number.isFinite(effectiveStreak) || effectiveStreak <= 0) {
+    return 0;
+  }
+  return ((Math.floor(effectiveStreak) - 1) % DAILY_STREAK_CYCLE_DAYS) + 1;
+}
+
+export type MonthlyPrizeTierId = "master" | "supreme" | "extra_supreme";
+
+export interface MonthlyBadgeSpriteCrop {
+  imagePath: string;
+  imageWidth: number;
+  imageHeight: number;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+}
+
+export interface MonthlyPrizeTierDef {
+  id: MonthlyPrizeTierId;
+  name: string;
+  requiredDays: 10 | 20 | 30;
+  accentHex: string;
+  borderHex: string;
+  bgTintHex: string;
+  rewards: Readonly<Partial<Record<ItemSlug, number>>>;
+  badgeSprite: MonthlyBadgeSpriteCrop;
+}
+
+export const MONTHLY_BADGE_SHEET_PATH = "/assets/aistudio/image_8565ff36.png";
+export const MONTHLY_MAX_MILESTONE_DAYS = 30;
+
+export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
+  {
+    id: "master",
+    name: "Master",
+    requiredDays: 10,
+    accentHex: "#C084FC",
+    borderHex: "#4B3572",
+    bgTintHex: "#1E1630",
+    rewards: {
+      gold: 1000,
+      tickets: 5,
+      gems: 5,
+      ink_essence: 30,
+      wishlist_charm: 1,
+    },
+    badgeSprite: {
+      imagePath: MONTHLY_BADGE_SHEET_PATH,
+      imageWidth: 1199,
+      imageHeight: 610,
+      cropX: 321,
+      cropY: 335,
+      cropW: 260,
+      cropH: 224,
+    },
+  },
+  {
+    id: "supreme",
+    name: "Supreme",
+    requiredDays: 20,
+    accentHex: "#F59E6C",
+    borderHex: "#6E3538",
+    bgTintHex: "#2A171B",
+    rewards: {
+      gold: 2500,
+      tickets: 10,
+      gems: 15,
+      ink_essence: 60,
+      aura_scroll: 1,
+      drop_pass: 1,
+    },
+    badgeSprite: {
+      imagePath: MONTHLY_BADGE_SHEET_PATH,
+      imageWidth: 1199,
+      imageHeight: 610,
+      cropX: 602,
+      cropY: 326,
+      cropW: 280,
+      cropH: 236,
+    },
+  },
+  {
+    id: "extra_supreme",
+    name: "Extra Supreme",
+    requiredDays: 30,
+    accentHex: "#F5D378",
+    borderHex: "#7A5B2C",
+    bgTintHex: "#2B1F16",
+    rewards: {
+      gold: 5000,
+      tickets: 20,
+      gems: 35,
+      ink_essence: 120,
+      morph_vial_mystic: 1,
+      aura_scroll: 1,
+      drop_pass: 2,
+    },
+    badgeSprite: {
+      imagePath: MONTHLY_BADGE_SHEET_PATH,
+      imageWidth: 1199,
+      imageHeight: 610,
+      cropX: 878,
+      cropY: 318,
+      cropW: 304,
+      cropH: 250,
+    },
+  },
+];
+
+export const VALID_MONTHLY_TIER_IDS = new Set<string>(
+  MONTHLY_PRIZE_TIERS.map((tier) => tier.id)
+);
+
+export function getUtcMonthKey(now: number): string {
+  const d = new Date(now);
+  const year = d.getUTCFullYear();
+  const month = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+export function getMonthEndTimestampMs(now: number): number {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 0, 0, 0);
+}
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+export function formatMonthLabel(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  const year = match[1];
+  const idx = Number(match[2]) - 1;
+  const monthName = MONTH_NAMES[idx] ?? match[2];
+  return `${monthName} ${year}`;
+}
+
+export function parseStoredMonthlyTiers(rawJson: string | null | undefined): MonthlyPrizeTierId[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const unique: MonthlyPrizeTierId[] = [];
+    for (const item of parsed) {
+      if (
+        typeof item === "string" &&
+        VALID_MONTHLY_TIER_IDS.has(item) &&
+        !unique.includes(item as MonthlyPrizeTierId)
+      ) {
+        unique.push(item as MonthlyPrizeTierId);
+      }
+    }
+    return unique;
+  } catch {
+    return [];
+  }
+}
+
+export function computeEffectiveMonthlyProgress(
+  storedMonthKey: string | null,
+  storedCount: number,
+  storedClaimedTiers: readonly MonthlyPrizeTierId[],
+  now: number
+): { monthKey: string; count: number; claimedTiers: MonthlyPrizeTierId[] } {
+  const currentMonthKey = getUtcMonthKey(now);
+  if (!storedMonthKey || storedMonthKey !== currentMonthKey) {
+    return { monthKey: currentMonthKey, count: 0, claimedTiers: [] };
+  }
+  const safeCount = Number.isFinite(storedCount) && storedCount > 0 ? Math.floor(storedCount) : 0;
+  return {
+    monthKey: currentMonthKey,
+    count: safeCount,
+    claimedTiers: [...storedClaimedTiers],
+  };
+}
+
+export function getNewlyUnlockedMonthlyTiers(
+  nextMonthlyCount: number,
+  alreadyClaimed: readonly MonthlyPrizeTierId[]
+): MonthlyPrizeTierDef[] {
+  return MONTHLY_PRIZE_TIERS.filter(
+    (tier) => nextMonthlyCount >= tier.requiredDays && !alreadyClaimed.includes(tier.id)
+  );
+}
+
+export function getNextMonthlyMilestone(monthlyCount: number): MonthlyPrizeTierDef | null {
+  return MONTHLY_PRIZE_TIERS.find((tier) => monthlyCount < tier.requiredDays) ?? null;
+}
+
+export function formatMonthlyRewardSummary(
+  rewards: Readonly<Partial<Record<ItemSlug, number>>>
+): string {
+  const parts: string[] = [];
+  for (const entry of ITEM_CATALOG) {
+    const qty = rewards[entry.slug];
+    if (qty && qty > 0) {
+      parts.push(`+${qty.toLocaleString()} ${entry.shortName}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+export function formatMonthResetCountdown(remainingMs: number): string {
+  const clamped = Math.max(0, Math.floor(remainingMs / 1000));
+  const days = Math.floor(clamped / 86400);
+  const hours = Math.floor((clamped % 86400) / 3600);
+  if (days > 0) {
+    return `${days}d ${hours}h`;
+  }
+  const minutes = Math.floor((clamped % 3600) / 60);
+  return `${hours}h ${minutes}m`;
+}
 
 export type ReminderKind = "drop" | "grab" | "work" | "minigame" | "daily";
 

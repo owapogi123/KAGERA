@@ -1,4 +1,5 @@
 import {
+  Check,
   Clock,
   Coins,
   Flame,
@@ -10,6 +11,7 @@ import {
   Sliders,
   Sparkles,
   Ticket,
+  Trophy,
   Wand2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -17,9 +19,23 @@ import { AURAS, FRAMES } from "../data/cosmetics";
 import {
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
+  DAILY_STREAK_CYCLE_DAYS,
   ITEM_CATALOG,
   type ItemCatalogEntry,
+  MONTHLY_BADGE_SHEET_PATH,
+  MONTHLY_MAX_MILESTONE_DAYS,
+  MONTHLY_PRIZE_TIERS,
+  type MonthlyPrizeTierId,
+  computeEffectiveDailyStreak,
+  computeEffectiveMonthlyProgress,
   formatCountdown,
+  formatMonthLabel,
+  formatMonthResetCountdown,
+  formatMonthlyRewardSummary,
+  getDailyStreakCycleProgress,
+  getDailyStreakWindowRemainingMs,
+  getMonthEndTimestampMs,
+  getNextMonthlyMilestone,
 } from "../engine/economy";
 import type { GachaState } from "../engine/gacha";
 
@@ -36,6 +52,33 @@ interface InventoryViewProps {
 
 const FRAME_NAME_MAP = Object.fromEntries(FRAMES.map((f) => [f.id, f.name]));
 const AURA_NAME_MAP = Object.fromEntries(AURAS.map((a) => [a.id, a.name]));
+
+const MONTHLY_BADGE_CROP_CLASS: Record<MonthlyPrizeTierId, string> = {
+  master: "w-[300px] h-[153px] -left-[81px] -top-[84px]",
+  supreme: "w-[280px] h-[142px] -left-[141px] -top-[76px]",
+  extra_supreme: "w-[252px] h-[128px] -left-[185px] -top-[64px]",
+};
+
+const MONTHLY_TIER_ACCENT_CLASS: Record<
+  MonthlyPrizeTierId,
+  { unlockedCard: string; unlockedText: string; badgeRing: string }
+> = {
+  master: {
+    unlockedCard: "border-[#5D4390] bg-[#19142A]",
+    unlockedText: "text-[#C99BFF]",
+    badgeRing: "border-[#5D4390]",
+  },
+  supreme: {
+    unlockedCard: "border-[#7F3D43] bg-[#21151B]",
+    unlockedText: "text-[#F8A377]",
+    badgeRing: "border-[#7F3D43]",
+  },
+  extra_supreme: {
+    unlockedCard: "border-[#8A6932] bg-[#231B14]",
+    unlockedText: "text-[#F5D378]",
+    badgeRing: "border-[#8A6932]",
+  },
+};
 
 export function InventoryView({
   state,
@@ -62,6 +105,38 @@ export function InventoryView({
       ? Math.max(0, state.lastDailyAt + DAILY_COOLDOWN_MS - tickNow)
       : 0;
   const dailyReady = dailyRemainingMs === 0;
+
+  const effectiveDailyStreak = computeEffectiveDailyStreak(
+    state.dailyStreak,
+    state.lastDailyAt,
+    tickNow
+  );
+  const streakWindowRemainingMs = getDailyStreakWindowRemainingMs(
+    state.dailyStreak,
+    state.lastDailyAt,
+    tickNow
+  );
+  const streakCycleProgress = getDailyStreakCycleProgress(effectiveDailyStreak);
+  const streakStatusCopy =
+    effectiveDailyStreak > 0 && dailyReady
+      ? `Claim within ${formatCountdown(streakWindowRemainingMs)} to reach Day ${effectiveDailyStreak + 1}`
+      : effectiveDailyStreak > 0
+        ? `Streak active · Come back in ${formatCountdown(dailyRemainingMs)} for Day ${effectiveDailyStreak + 1}`
+        : dailyReady
+          ? "Claim today's stipend to start your daily streak"
+          : `Next claim in ${formatCountdown(dailyRemainingMs)} starts Day 1`;
+
+  const effectiveMonthly = computeEffectiveMonthlyProgress(
+    state.monthlyMonthKey,
+    state.monthlyDailyCount,
+    state.monthlyClaimedTiers,
+    tickNow
+  );
+  const monthlyMonthLabel = formatMonthLabel(effectiveMonthly.monthKey);
+  const monthResetRemainingMs = Math.max(0, getMonthEndTimestampMs(tickNow) - tickNow);
+  const nextMonthlyMilestone = getNextMonthlyMilestone(effectiveMonthly.count);
+  const monthlyProgressRatio = Math.min(1, effectiveMonthly.count / MONTHLY_MAX_MILESTONE_DAYS);
+  const monthlyProgressSegments = Math.min(MONTHLY_MAX_MILESTONE_DAYS, effectiveMonthly.count);
 
   const charmRemainingMs =
     state.wishlistCharmUntil !== null
@@ -153,45 +228,253 @@ export function InventoryView({
           </h2>
         </div>
 
-        {/* Real 24-Hour Daily Claim Bar */}
-        <div className="flex flex-col gap-4 rounded-xl border border-[#282E40] bg-[#131722] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#3B2A30] bg-[#24151B]">
-              <Gift className="h-5 w-5 text-[#E04F5F]" aria-hidden="true" />
+        {/* Real 24-Hour Daily Claim & Daily Streak Card */}
+        <div className="flex flex-col gap-4 rounded-xl border border-[#282E40] bg-[#131722] p-4">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#3B2A30] bg-[#24151B]">
+                <Gift className="h-5 w-5 text-[#E04F5F]" aria-hidden="true" />
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-[#F5F7FB]">Daily Collector Stipend</h3>
+                <p className="text-xs text-[#9AA3B5] tabular-nums">
+                  Grants +{DAILY_REWARD.gold} Gold, +{DAILY_REWARD.tickets} Drop Tickets, and +
+                  {DAILY_REWARD.ink_essence} Ink Essence once every 24 hours.
+                </p>
+              </div>
             </div>
-            <div className="space-y-0.5">
-              <h3 className="text-sm font-semibold text-[#F5F7FB]">Daily Collector Stipend</h3>
-              <p className="text-xs text-[#9AA3B5] tabular-nums">
-                Grants +{DAILY_REWARD.gold} Gold, +{DAILY_REWARD.tickets} Drop Tickets, and +
-                {DAILY_REWARD.ink_essence} Ink Essence once every 24 hours.
-              </p>
+
+            <button
+              type="button"
+              disabled={!dailyReady || busyAction === "daily"}
+              onClick={() => void onClaimDaily()}
+              className={`inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                dailyReady
+                  ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
+                  : "border border-[#252B3B] bg-[#0F121A] text-[#8F99AC] cursor-not-allowed"
+              }`}
+            >
+              {dailyReady ? (
+                <>
+                  <Gift className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{busyAction === "daily" ? "Claiming..." : "Claim Daily Reward"}</span>
+                </>
+              ) : (
+                <>
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="font-mono tabular-nums">
+                    Next in {formatCountdown(dailyRemainingMs)}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Daily Streak Counter */}
+          <div
+            data-testid="daily-streak-counter"
+            className="flex flex-col gap-3 border-t border-[#1E2434] pt-3.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                  effectiveDailyStreak > 0
+                    ? "border-[#4A3A22] bg-[#231B11] text-[#E8C568]"
+                    : "border-[#23293A] bg-[#0F131D] text-[#667085]"
+                }`}
+              >
+                <Flame className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B5]">
+                    Daily Streak
+                  </span>
+                  <span
+                    data-testid="daily-streak-value"
+                    className={`font-mono text-base font-bold tabular-nums ${
+                      effectiveDailyStreak > 0 ? "text-[#F5D378]" : "text-[#F5F7FB]"
+                    }`}
+                  >
+                    {effectiveDailyStreak} {effectiveDailyStreak === 1 ? "Day" : "Days"}
+                  </span>
+                  {state.bestDailyStreak > 0 && (
+                    <span
+                      data-testid="daily-streak-best"
+                      className="font-mono text-xs text-[#7E889E] tabular-nums"
+                    >
+                      Best: {state.bestDailyStreak}d
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#8F99AC] tabular-nums">{streakStatusCopy}</p>
+              </div>
+            </div>
+
+            <div
+              className="flex items-center gap-2 shrink-0"
+              role="img"
+              aria-label={`Daily streak progress: ${streakCycleProgress} of ${DAILY_STREAK_CYCLE_DAYS} days`}
+            >
+              <div className="flex items-center gap-1">
+                {Array.from({ length: DAILY_STREAK_CYCLE_DAYS }, (_, idx) => {
+                  const filled = idx < streakCycleProgress;
+                  return (
+                    <span
+                      key={idx}
+                      className={`h-2 w-5 rounded-sm transition-colors ${
+                        filled ? "bg-[#E8C568]" : "bg-[#1D2333]"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span className="font-mono text-[11px] font-medium text-[#8F99AC] tabular-nums">
+                {streakCycleProgress}/{DAILY_STREAK_CYCLE_DAYS}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Monthly Daily Prize Milestones (10 Master -> 20 Supreme -> 30 Extra Supreme) */}
+        <div
+          data-testid="monthly-prizes-panel"
+          className="flex flex-col gap-4 rounded-xl border border-[#242B3D] bg-[#111520] p-4"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#3B3252] bg-[#1C162B] text-[#C99BFF]">
+                <Trophy className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <h3 className="text-sm font-semibold text-[#F5F7FB]">
+                    Monthly Daily Prizes
+                  </h3>
+                  <span className="font-mono text-xs text-[#9AA3B5]">{monthlyMonthLabel}</span>
+                </div>
+                <p className="text-xs text-[#8F99AC] tabular-nums">
+                  {nextMonthlyMilestone
+                    ? `Every daily claim counts toward ${monthlyMonthLabel} rewards · ${nextMonthlyMilestone.requiredDays - effectiveMonthly.count} more ${nextMonthlyMilestone.requiredDays - effectiveMonthly.count === 1 ? "day" : "days"} for ${nextMonthlyMilestone.name}`
+                    : `All monthly prize tiers unlocked for ${monthlyMonthLabel}!`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 sm:text-right">
+              <div>
+                <div
+                  data-testid="monthly-progress-count"
+                  className="font-mono text-sm font-bold text-[#F5F7FB] tabular-nums"
+                >
+                  {effectiveMonthly.count} / {MONTHLY_MAX_MILESTONE_DAYS} Days
+                </div>
+                <div className="font-mono text-[11px] text-[#7E889E] tabular-nums">
+                  Resets in {formatMonthResetCountdown(monthResetRemainingMs)}
+                </div>
+              </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={!dailyReady || busyAction === "daily"}
-            onClick={() => void onClaimDaily()}
-            className={`inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-              dailyReady
-                ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
-                : "border border-[#252B3B] bg-[#0F121A] text-[#8F99AC] cursor-not-allowed"
-            }`}
+          {/* 30-Day Segmented Progress Track (10 -> 20 -> 30) */}
+          <div
+            className="space-y-1.5"
+            role="img"
+            aria-label={`Monthly daily progress: ${effectiveMonthly.count} of ${MONTHLY_MAX_MILESTONE_DAYS} days (${Math.round(monthlyProgressRatio * 100)}%)`}
           >
-            {dailyReady ? (
-              <>
-                <Gift className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{busyAction === "daily" ? "Claiming..." : "Claim Daily Reward"}</span>
-              </>
-            ) : (
-              <>
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="font-mono tabular-nums">
-                  Next in {formatCountdown(dailyRemainingMs)}
-                </span>
-              </>
-            )}
-          </button>
+            <div className="grid grid-cols-[repeat(30,minmax(0,1fr))] gap-0.5">
+              {Array.from({ length: MONTHLY_MAX_MILESTONE_DAYS }, (_, idx) => {
+                const dayNum = idx + 1;
+                const filled = dayNum <= monthlyProgressSegments;
+                const toneClass = !filled
+                  ? "bg-[#1B2030]"
+                  : dayNum <= 10
+                    ? "bg-[#C084FC]"
+                    : dayNum <= 20
+                      ? "bg-[#F59E6C]"
+                      : "bg-[#F5D378]";
+                return <span key={dayNum} className={`h-2 rounded-[2px] ${toneClass}`} />;
+              })}
+            </div>
+            <div className="grid grid-cols-3 font-mono text-[11px] text-[#7E889E] tabular-nums">
+              <span className="text-right pr-1">10 · Master</span>
+              <span className="text-right pr-1">20 · Supreme</span>
+              <span className="text-right">30 · Extra Supreme</span>
+            </div>
+          </div>
+
+          {/* Three Monthly Prize Tier Cards */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {MONTHLY_PRIZE_TIERS.map((tier) => {
+              const unlocked = effectiveMonthly.claimedTiers.includes(tier.id);
+              const daysRemaining = Math.max(0, tier.requiredDays - effectiveMonthly.count);
+              const accents = MONTHLY_TIER_ACCENT_CLASS[tier.id];
+              const cropClass = MONTHLY_BADGE_CROP_CLASS[tier.id];
+              return (
+                <article
+                  key={tier.id}
+                  data-testid={`monthly-tier-${tier.id}`}
+                  className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+                    unlocked
+                      ? accents.unlockedCard
+                      : "border-[#1E2434] bg-[#0E121B]"
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border bg-[#1F1D32] ${
+                        unlocked ? accents.badgeRing : "border-[#252B3D]"
+                      }`}
+                    >
+                      <img
+                        src={MONTHLY_BADGE_SHEET_PATH}
+                        alt={`${tier.name} monthly tier badge`}
+                        className={`pointer-events-none absolute max-w-none select-none ${cropClass} ${
+                          unlocked ? "opacity-100" : "opacity-80 saturate-75"
+                        }`}
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4
+                          className={`truncate text-sm font-bold ${
+                            unlocked ? accents.unlockedText : "text-[#F5F7FB]"
+                          }`}
+                        >
+                          {tier.name}
+                        </h4>
+                        <span className="shrink-0 font-mono text-[11px] font-semibold text-[#9AA3B5] tabular-nums">
+                          {tier.requiredDays}d
+                        </span>
+                      </div>
+                      <p
+                        data-testid={`monthly-tier-status-${tier.id}`}
+                        className={`inline-flex items-center gap-1 font-mono text-xs tabular-nums ${
+                          unlocked ? "text-[#7CE0A6]" : "text-[#8F99AC]"
+                        }`}
+                      >
+                        {unlocked ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Unlocked &amp; Claimed</span>
+                          </>
+                        ) : (
+                          <span>
+                            {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="border-t border-[#1D2333] pt-2.5 text-xs leading-relaxed text-[#9AA3B5] tabular-nums">
+                    {formatMonthlyRewardSummary(tier.rewards)}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
