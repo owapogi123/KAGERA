@@ -72,7 +72,8 @@ export function CollectionView({
     state.cards,
     filter,
     sort,
-    state.wishlistedCharacterIds
+    state.wishlistedCharacterIds,
+    state.wishlistCounts
   );
 
   // Clean out any codes no longer in collection
@@ -258,7 +259,7 @@ export function CollectionView({
         <div className="grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {visibleCards.map((card) => {
             const char = getCharacterById(card.characterId);
-            const wlCount = getWishlistCount(char, state.wishlistedCharacterIds);
+            const wlCount = getWishlistCount(char.id, state.wishlistCounts);
             const isWishlisted = state.wishlistedCharacterIds.includes(char.id);
             const printTier = getPrintTier(card.printNumber);
             const og = isOgCode(card.code);

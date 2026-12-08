@@ -7,6 +7,7 @@ import {
   filterAndSortCards,
   getPrintTier,
   getStarLabel,
+  getWishlistCount,
   resolveCharacterArtCrop,
   resolveCharacterArtUrl,
   rollStarQuality,
@@ -44,6 +45,12 @@ test("createEmptyState starts cleanly with zero cards and zero inventory balance
   assert.equal(empty.inventory.gems, 0);
   assert.equal(empty.cosmeticInstances.length, 0);
   assert.equal(empty.totalDropsIssued, 0);
+  for (const count of Object.values(empty.wishlistCounts)) {
+    assert.equal(count, 0);
+  }
+  assert.equal(getWishlistCount("gojo"), 0);
+  assert.equal(getWishlistCount("gojo", empty.wishlistCounts), 0);
+  assert.equal(getWishlistCount("gojo", { gojo: 3 }), 3);
 });
 
 test("filterAndSortCards filters OG, low print, natural mint, and sorts deterministically", () => {
@@ -105,6 +112,16 @@ test("filterAndSortCards filters OG, low print, natural mint, and sorts determin
   assert.deepEqual(
     ogOnly.map((c) => c.code),
     ["f4r", "k7m"]
+  );
+
+  const byWishlist = filterAndSortCards(cards, "all", "wishlist_desc", [], {
+    levi: 4,
+    frieren: 2,
+    gojo: 0,
+  });
+  assert.deepEqual(
+    byWishlist.map((c) => c.code),
+    ["abcd", "f4r", "k7m"]
   );
 });
 

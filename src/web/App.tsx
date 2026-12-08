@@ -4,12 +4,15 @@ import { ArtRosterView } from "./components/ArtRosterView";
 import { CollectionView } from "./components/CollectionView";
 import { DropView } from "./components/DropView";
 import { InventoryView } from "./components/InventoryView";
+import { RemindersView } from "./components/RemindersView";
 import { ShopView } from "./components/ShopView";
 import { WishlistView } from "./components/WishlistView";
 import { WorkshopView } from "./components/WorkshopView";
 import {
   type ClientWorkshopAction,
+  type MinigameAnswerApiResponse,
   activateWishlistCharmApi,
+  answerMinigameApi,
   applyWorkshopCosmeticApi,
   batchUpdateRosterArtApi,
   burnCardsApi,
@@ -17,7 +20,11 @@ import {
   claimDailyApi,
   claimDropSlotApi,
   fetchStateApi,
+  runWorkApi,
+  setAllRemindersApi,
   singlePullApi,
+  startMinigameApi,
+  toggleReminderApi,
   toggleWishlistApi,
   tripleDropApi,
   updateCardPortraitApi,
@@ -26,11 +33,19 @@ import {
   upgradeCardStarApi,
 } from "./engine/apiClient";
 import type { ArtCropConfig } from "./engine/cardLayout";
-import type { AggregatedBurnPayout } from "./engine/economy";
+import type { AggregatedBurnPayout, ReminderKind, WorkPayout } from "./engine/economy";
 import { type GachaState, type OwnedCard, createEmptyState } from "./engine/gacha";
 import { playRetroSfx } from "./engine/sound";
 
-type TabId = "drop" | "collection" | "inventory" | "workshop" | "shop" | "roster" | "wishlist";
+type TabId =
+  | "drop"
+  | "collection"
+  | "inventory"
+  | "workshop"
+  | "shop"
+  | "roster"
+  | "wishlist"
+  | "reminders";
 
 const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "drop", label: "Drop" },
@@ -40,6 +55,7 @@ const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "shop", label: "Shop" },
   { id: "roster", label: "Art Roster" },
   { id: "wishlist", label: "Wishlist" },
+  { id: "reminders", label: "Reminders" },
 ];
 
 export function App() {
@@ -277,6 +293,82 @@ export function App() {
       });
   };
 
+  const handleToggleReminder = async (kind: ReminderKind) => {
+    setBusyAction(`reminder:${kind}`);
+    setErrorMessage(null);
+    try {
+      const res = await toggleReminderApi(kind);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to update reminder.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSetAllReminders = async (enabled: boolean) => {
+    setBusyAction("reminders_all");
+    setErrorMessage(null);
+    try {
+      const res = await setAllRemindersApi(enabled);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to update reminders.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunWork = async (): Promise<WorkPayout | null> => {
+    setBusyAction("work");
+    setErrorMessage(null);
+    try {
+      const res = await runWorkApi();
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+      return res.payout;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not complete work shift.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStartMinigame = async () => {
+    setBusyAction("minigame_start");
+    setErrorMessage(null);
+    try {
+      const res = await startMinigameApi();
+      syncState(res.state);
+      playRetroSfx("drop", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not start minigame.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAnswerMinigame = async (
+    choiceIndex: number
+  ): Promise<MinigameAnswerApiResponse | null> => {
+    setBusyAction("minigame_answer");
+    setErrorMessage(null);
+    try {
+      const res = await answerMinigameApi(choiceIndex);
+      syncState(res.state);
+      playRetroSfx(res.correct ? "mint" : "equip", soundEnabled);
+      return res;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not submit answer.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleOpenWorkshop = (cardCode: string) => {
     setSelectedCardCode(cardCode);
     setActiveTab("workshop");
@@ -448,6 +540,21 @@ export function App() {
 
             {activeTab === "wishlist" && (
               <WishlistView state={state} onToggleWishlist={handleToggleWishlist} />
+            )}
+
+            {activeTab === "reminders" && (
+              <RemindersView
+                state={state}
+                serverTimeOffsetMs={serverTimeOffsetMs}
+                busyAction={busyAction}
+                onToggleReminder={handleToggleReminder}
+                onSetAllReminders={handleSetAllReminders}
+                onRunWork={handleRunWork}
+                onStartMinigame={handleStartMinigame}
+                onAnswerMinigame={handleAnswerMinigame}
+                onGoToDrop={() => setActiveTab("drop")}
+                onGoToInventory={() => setActiveTab("inventory")}
+              />
             )}
           </>
         )}

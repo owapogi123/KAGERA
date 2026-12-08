@@ -4,7 +4,11 @@ import {
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
   DROP_COOLDOWN_MS,
+  GRAB_COOLDOWN_MS,
+  MINIGAME_COOLDOWN_MS,
+  WORK_COOLDOWN_MS,
   calculateBurnPayout,
+  calculateWorkPayout,
   getStarUpgradeCost,
 } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
@@ -12,14 +16,21 @@ import {
   DEFAULT_PLAYER_ID,
   EconomyError,
   activateWishlistCharmTx,
+  answerMinigameTx,
   applyWorkshopActionTx,
   burnCardsTx,
   claimDailyReward,
   claimDropSlotTx,
+  collectDueRemindersTx,
   getFullState,
   performSinglePullTx,
   performThreeCardDropTx,
+  performWorkTx,
   purchaseShopItemTx,
+  recordReminderChannel,
+  setAllRemindersTx,
+  startMinigameTx,
+  toggleReminderTx,
   toggleWishlistTx,
   updateRosterArtTx,
   upgradeCardStarTx,
@@ -37,6 +48,9 @@ test("new account starts strictly at zero items, zero cards, and zero cosmetics"
     assert.equal(state.lastDropAt, null);
     for (const qty of Object.values(state.inventory)) {
       assert.equal(qty, 0);
+    }
+    for (const count of Object.values(state.wishlistCounts)) {
+      assert.equal(count, 0);
     }
   } finally {
     db.close();
@@ -86,16 +100,23 @@ test("triple drop enforces real cooldown, Drop Pass bypass, and card burning awa
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
     );
 
-    // Claim slot 0 and slot 1
+    // Claim slot 0; immediate second grab is blocked by Grab cooldown
     const claim0 = claimDropSlotTx(db, DEFAULT_PLAYER_ID, 0, t0 + 100);
-    const claim1 = claimDropSlotTx(db, DEFAULT_PLAYER_ID, 1, t0 + 200);
+    assert.throws(
+      () => claimDropSlotTx(db, DEFAULT_PLAYER_ID, 1, t0 + 200),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // After Grab cooldown elapses, claiming slot 1 succeeds
+    const afterGrabCooldown = t0 + 100 + GRAB_COOLDOWN_MS;
+    const claim1 = claimDropSlotTx(db, DEFAULT_PLAYER_ID, 1, afterGrabCooldown);
     assert.equal(claim1.state.cards.length, 2);
     assert.equal(claim0.claimedCard.stars, 1);
     assert.equal(claim0.claimedCard.isNaturalMint, false);
 
-    // Double claim fails
+    // Double claim fails after grab cooldown too
     assert.throws(
-      () => claimDropSlotTx(db, DEFAULT_PLAYER_ID, 0, t0 + 300),
+      () => claimDropSlotTx(db, DEFAULT_PLAYER_ID, 0, afterGrabCooldown + GRAB_COOLDOWN_MS),
       (err: unknown) => err instanceof EconomyError && err.statusCode === 409
     );
 
@@ -104,19 +125,29 @@ test("triple drop enforces real cooldown, Drop Pass bypass, and card burning awa
       claim0.claimedCard.stars,
       claim0.claimedCard.printNumber
     );
-    const burned = burnCardsTx(db, DEFAULT_PLAYER_ID, [claim0.claimedCard.code], t0 + 400);
+    const burned = burnCardsTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      [claim0.claimedCard.code],
+      afterGrabCooldown + 400
+    );
     assert.equal(burned.state.cards.length, 1);
     assert.equal(burned.state.inventory.gold, expectedPayout.gold);
     assert.equal(burned.state.inventory.dust_1, expectedPayout.dustQty);
     assert.equal(burned.state.inventory.ink_essence, expectedPayout.inkEssence);
 
     // Buy a Drop Pass using earned burn Gold (155 Gold >= 100 Gold) and bypass cooldown
-    const boughtPass = purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_drop_pass", t0 + 500);
+    const boughtPass = purchaseShopItemTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      "buy_drop_pass",
+      afterGrabCooldown + 500
+    );
     assert.equal(boughtPass.state.inventory.drop_pass, 1);
 
     const drop2 = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, {
       useDropPass: true,
-      now: t0 + 600,
+      now: afterGrabCooldown + 600,
       randomFn: () => 0.99, // deterministic 5★ Natural Mint cards
     });
     assert.equal(drop2.usedDropPass, true);
@@ -126,7 +157,7 @@ test("triple drop enforces real cooldown, Drop Pass bypass, and card burning awa
 
     // After full cooldown, drop works without pass
     const drop3 = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, {
-      now: t0 + 600 + DROP_COOLDOWN_MS,
+      now: afterGrabCooldown + 600 + DROP_COOLDOWN_MS,
       randomFn: () => 0.5,
     });
     assert.equal(drop3.usedDropPass, false);
@@ -281,6 +312,13 @@ test("wishlist charm, wishlist toggle, and safe art URL validation work as expec
 
     const wished = toggleWishlistTx(db, DEFAULT_PLAYER_ID, "guts", t0 + 30);
     assert.deepEqual(wished.wishlistedCharacterIds, ["guts"]);
+    assert.equal(wished.wishlistCounts.guts, 1);
+
+    const secondUserWished = toggleWishlistTx(db, "second_collector", "guts", t0 + 35);
+    assert.equal(secondUserWished.wishlistCounts.guts, 2);
+
+    const unwishedBySecond = toggleWishlistTx(db, "second_collector", "guts", t0 + 36);
+    assert.equal(unwishedBySecond.wishlistCounts.guts, 1);
 
     const updatedArt = updateRosterArtTx(
       db,
@@ -301,3 +339,90 @@ test("wishlist charm, wishlist toggle, and safe art URL validation work as expec
     db.close();
   }
 });
+
+test("work shift scales with owned cards, minigame awards real rewards, and reminders fire exactly once per cooldown", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    const userId = "collector_rm_1";
+
+    // Work with 0 cards gives base payout (60 Gold + 4 Ink) and enforces 1h cooldown
+    const w1 = performWorkTx(db, userId, t0);
+    assert.deepEqual(w1.payout, calculateWorkPayout(0, 0));
+    assert.equal(w1.state.inventory.gold, 60);
+    assert.equal(w1.state.inventory.ink_essence, 4);
+    assert.throws(
+      () => performWorkTx(db, userId, t0 + WORK_COOLDOWN_MS - 1_000),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Enable drop & work reminders on channel "chan_1"
+    const toggledWork = toggleReminderTx(db, userId, "work", {
+      enabled: true,
+      channelId: "chan_1",
+      now: t0 + 1_000,
+    });
+    assert.equal(toggledWork.enabled, true);
+    assert.equal(toggledWork.state.reminders.work, true);
+
+    // Not due yet before 1h finishes
+    assert.equal(collectDueRemindersTx(db, t0 + WORK_COOLDOWN_MS - 1_000).length, 0);
+
+    // Fires exactly once when 1h expires
+    const due1 = collectDueRemindersTx(db, t0 + WORK_COOLDOWN_MS);
+    assert.equal(due1.length, 1);
+    assert.equal(due1[0].kind, "work");
+    assert.equal(due1[0].channelId, "chan_1");
+
+    // Polling again must NOT re-notify for the same cooldown
+    assert.equal(collectDueRemindersTx(db, t0 + WORK_COOLDOWN_MS + 30_000).length, 0);
+
+    // Update channel when user interacts elsewhere; run work again -> re-arms reminder
+    recordReminderChannel(db, userId, "chan_2");
+    performWorkTx(db, userId, t0 + WORK_COOLDOWN_MS + 60_000);
+    const due2 = collectDueRemindersTx(db, t0 + WORK_COOLDOWN_MS * 2 + 60_000);
+    assert.equal(due2.length, 1);
+    assert.equal(due2[0].channelId, "chan_2");
+
+    // Bulk enable/disable all 5 reminders
+    const allOn = setAllRemindersTx(db, userId, true, { channelId: "chan_2", now: t0 + 2_000 });
+    assert.deepEqual(allOn.state.reminders, {
+      drop: true,
+      grab: true,
+      work: true,
+      minigame: true,
+      daily: true,
+    });
+    const allOff = setAllRemindersTx(db, userId, false, { now: t0 + 2_100 });
+    assert.deepEqual(allOff.state.reminders, {
+      drop: false,
+      grab: false,
+      work: false,
+      minigame: false,
+      daily: false,
+    });
+
+    // Minigame start -> resume -> answer -> real rewards + 10m cooldown
+    const started = startMinigameTx(db, userId, { now: t0 + 5_000, randomFn: () => 0.1 });
+    assert.equal(started.resumed, false);
+    assert.equal(started.challenge.options.length, 4);
+
+    const resumed = startMinigameTx(db, userId, { now: t0 + 6_000, randomFn: () => 0.9 });
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.challenge.prompt, started.challenge.prompt);
+
+    const goldBeforeMg = resumed.state.inventory.gold;
+    const answered = answerMinigameTx(db, userId, 0, t0 + 7_000);
+    assert.equal(answered.state.activeMinigame, null);
+    assert.ok(answered.state.inventory.gold > goldBeforeMg);
+
+    // Cooldown enforced immediately after answering
+    assert.throws(
+      () => startMinigameTx(db, userId, { now: t0 + 7_000 + MINIGAME_COOLDOWN_MS - 1_000 }),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+  } finally {
+    db.close();
+  }
+});
+

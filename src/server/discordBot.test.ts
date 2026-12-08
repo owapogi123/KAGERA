@@ -4,8 +4,10 @@ import { CARD_H, CARD_W, renderSingleCardPng, renderTripleDropSpreadPng } from "
 import { CHARACTERS } from "../web/data/characters";
 import { openKageraDatabase } from "./db";
 import {
+  GRAB_COOLDOWN_MS,
   SLASH_COMMANDS,
   buildClaimCustomId,
+  buildDueReminderMessage,
   handleBurnCommand,
   handleClaimButton,
   handleCollectionCommand,
@@ -13,7 +15,9 @@ import {
   handleDropCommand,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleMinigameButton,
   handlePrefixMessage,
+  handleReminderButton,
   handleViewCommand,
   handleWishlistSelectMenu,
   parseClaimCustomId,
@@ -22,7 +26,9 @@ import {
 import {
   DEFAULT_PLAYER_ID,
   applyWorkshopActionTx,
+  collectDueRemindersTx,
   getCardByCode,
+  getCharacterWishlistCountFromDb,
   getFullState,
   purchaseShopItemTx,
   updateRosterArtTx,
@@ -44,9 +50,20 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 7 required KAGERA slash commands", () => {
+test("registers all 10 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
-  assert.deepEqual(names, ["burn", "collection", "daily", "drop", "inventory", "view", "wishlist"]);
+  assert.deepEqual(names, [
+    "burn",
+    "collection",
+    "daily",
+    "drop",
+    "inventory",
+    "minigame",
+    "reminders",
+    "view",
+    "wishlist",
+    "work",
+  ]);
 });
 
 test("parseClaimCustomId validates strict button format and rejects tampered payloads", () => {
@@ -194,14 +211,19 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   const strangerId = "555666777888999000";
   const t0 = 1_700_000_000_000;
 
-  // Drop and claim 2 cards for ownerId
+  // Drop and claim 2 cards for ownerId (spaced past Grab cooldown)
   const drop = await handleDropCommand(db, ownerId, {
     now: t0,
     randomFn: () => 0.1,
     allowRemoteAutoFetch: false,
   });
   const c1 = handleClaimButton(db, ownerId, drop.buttons![0].customId, t0 + 100);
-  const c2 = handleClaimButton(db, ownerId, drop.buttons![1].customId, t0 + 200);
+  const c2 = handleClaimButton(
+    db,
+    ownerId,
+    drop.buttons![1].customId,
+    t0 + 100 + GRAB_COOLDOWN_MS
+  );
   assert.equal(c1.ok, true);
   assert.equal(c2.ok, true);
   const cardCode1 = c1.claimedCard!.code;
@@ -459,6 +481,11 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.equal(parsePrefixCommand("hello world"), null);
   assert.equal(parsePrefixCommand("k!"), null);
   assert.equal(parsePrefixCommand("k!unknown"), null);
+
+  // Custom configurable prefix
+  assert.deepEqual(parsePrefixCommand("!inv", "!"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("?wa gojo", "?"), { command: "wishlist_add", query: "gojo" });
+  assert.equal(parsePrefixCommand("k!d", "!"), null);
 });
 
 test("k! prefix commands share exact SQLite state and 600x840 renderer with slash commands", async () => {
@@ -560,12 +587,17 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
     query: "toji",
   });
 
-  // Exact full name -> adds immediately without picker
+  // Fresh DB starts strictly at 0 wishlists for every character (no fake base counts)
+  assert.equal(getCharacterWishlistCountFromDb(db, "toji"), 0);
+  assert.equal(getCharacterWishlistCountFromDb(db, "gojo"), 0);
+
+  // Exact full name -> adds immediately without picker and increments live DB count to 1
   const exactReply = await handlePrefixMessage(db, userId, "k!wa toji fushiguro", { now: t0 });
   assert.ok(exactReply);
   assert.equal(exactReply.embed.toJSON().title, "💖 Added to Wishlist");
   assert.equal(exactReply.selectMenu, undefined);
   assert.deepEqual(getFullState(db, userId, t0).wishlistedCharacterIds, ["toji"]);
+  assert.equal(getCharacterWishlistCountFromDb(db, "toji"), 1);
 
   // Partial name ("gojo" is not full name "Satoru Gojo") -> shows list & interactive select menu
   const partialReply = await handlePrefixMessage(db, userId, "k!wa gojo", { now: t0 + 100 });
@@ -632,6 +664,92 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
 
   db.close();
 });
+
+test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-ping delivery", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "101010101010101010";
+  const strangerId = "202020202020202020";
+  const t0 = 1_700_000_000_000;
+
+  // Prefix parsing for k!rm, k!cd, k!w / k!work, k!mg / k!minigame
+  assert.deepEqual(parsePrefixCommand("k!rm"), { command: "reminders", target: "view" });
+  assert.deepEqual(parsePrefixCommand("k!rm drop"), { command: "reminders", target: "drop" });
+  assert.deepEqual(parsePrefixCommand("k!rm grab"), { command: "reminders", target: "grab" });
+  assert.deepEqual(parsePrefixCommand("k!rm work"), { command: "reminders", target: "work" });
+  assert.deepEqual(parsePrefixCommand("k!rm mg"), { command: "reminders", target: "minigame" });
+  assert.deepEqual(parsePrefixCommand("k!rm all"), { command: "reminders", target: "all_on" });
+  assert.deepEqual(parsePrefixCommand("k!rm off"), { command: "reminders", target: "all_off" });
+  assert.deepEqual(parsePrefixCommand("k!cd"), { command: "reminders", target: "view" });
+  assert.deepEqual(parsePrefixCommand("k!w"), { command: "work" });
+  assert.deepEqual(parsePrefixCommand("k!work"), { command: "work" });
+  assert.deepEqual(parsePrefixCommand("k!mg"), { command: "minigame" });
+
+  // k!rm opens panel with 5 toggle buttons + Enable/Disable All row
+  const rmPanel = await handlePrefixMessage(db, userId, "k!rm", {
+    now: t0,
+    channelId: "999000111",
+  });
+  assert.ok(rmPanel);
+  assert.equal(rmPanel.embed.toJSON().title, "⏰ Cooldowns & Reminders");
+  assert.equal(rmPanel.buttonRows?.length, 2);
+  assert.equal(rmPanel.buttonRows?.[0].length, 5);
+  assert.equal(rmPanel.buttonRows?.[1].length, 2);
+
+  // Stranger cannot toggle another player's reminder panel
+  const dropBtnId = rmPanel.buttonRows![0][0].customId;
+  const blockedToggle = handleReminderButton(db, strangerId, dropBtnId, {
+    now: t0 + 100,
+    channelId: "999000111",
+  });
+  assert.equal(blockedToggle.ok, false);
+
+  // Owner toggles Drop reminder ON via button
+  const toggled = handleReminderButton(db, userId, dropBtnId, {
+    now: t0 + 200,
+    channelId: "999000111",
+  });
+  assert.equal(toggled.ok, true);
+  assert.equal(getFullState(db, userId, t0 + 200).reminders.drop, true);
+
+  // Run k!d -> drop goes on 5m cooldown -> after 5m, due reminder triggers with clean ping text
+  await handlePrefixMessage(db, userId, "k!d", {
+    now: t0 + 300,
+    randomFn: () => 0.4,
+    allowRemoteAutoFetch: false,
+    channelId: "999000111",
+  });
+  assert.equal(collectDueRemindersTx(db, t0 + 300 + 60_000).length, 0);
+  const dueDrops = collectDueRemindersTx(db, t0 + 300 + 5 * 60_000);
+  assert.equal(dueDrops.length, 1);
+  assert.equal(dueDrops[0].kind, "drop");
+  assert.match(buildDueReminderMessage(dueDrops[0]), /<@101010101010101010>.*Drop.*ready/i);
+
+  // k!work pays real Gold + Ink and enters 1h cooldown
+  const workOk = await handlePrefixMessage(db, userId, "k!work", { now: t0 + 400 });
+  assert.ok(workOk);
+  assert.equal(workOk.embed.toJSON().title, "💼 Collector Shift Complete");
+  const workCd = await handlePrefixMessage(db, userId, "k!w", { now: t0 + 500 });
+  assert.equal(workCd?.ephemeral, true);
+  assert.equal(workCd?.embed.toJSON().title, "⏳ Work Shift On Cooldown");
+
+  // k!mg starts 4-option trivia; stranger blocked; owner answers and receives real reward
+  const mgStart = await handlePrefixMessage(db, userId, "k!mg", {
+    now: t0 + 600,
+    randomFn: () => 0.25,
+  });
+  assert.ok(mgStart);
+  assert.equal(mgStart.buttons?.length, 4);
+
+  const mgBtnId = mgStart.buttons![0].customId;
+  assert.equal(handleMinigameButton(db, strangerId, mgBtnId, t0 + 700).ok, false);
+
+  const mgAnswer = handleMinigameButton(db, userId, mgBtnId, t0 + 800);
+  assert.equal(mgAnswer.ok, true);
+  assert.ok(mgAnswer.reply?.embed);
+
+  db.close();
+});
+
 
 
 

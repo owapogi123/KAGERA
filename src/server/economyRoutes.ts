@@ -1,10 +1,12 @@
 import { Router, type Request, type Response } from "express";
+import { ALL_REMINDER_KINDS, type ReminderKind } from "../web/engine/economy";
 import type { KageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
   type WorkshopCosmeticAction,
   activateWishlistCharmTx,
+  answerMinigameTx,
   applyWorkshopActionTx,
   batchUpdateRosterArtTx,
   burnCardsTx,
@@ -13,7 +15,11 @@ import {
   getFullState,
   performSinglePullTx,
   performThreeCardDropTx,
+  performWorkTx,
   purchaseShopItemTx,
+  setAllRemindersTx,
+  startMinigameTx,
+  toggleReminderTx,
   toggleWishlistTx,
   updateCardPortraitTx,
   updateRosterArtTx,
@@ -202,5 +208,59 @@ export function createEconomyRouter(db: KageraDatabase): Router {
     }
   });
 
+  router.post("/work", (_req, res) => {
+    try {
+      const result = performWorkTx(db, DEFAULT_PLAYER_ID);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/minigame/start", (_req, res) => {
+    try {
+      const result = startMinigameTx(db, DEFAULT_PLAYER_ID);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/minigame/answer", (req, res) => {
+    try {
+      const choiceIndex = Number(req.body?.choiceIndex);
+      const result = answerMinigameTx(db, DEFAULT_PLAYER_ID, choiceIndex);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/reminders/toggle", (req, res) => {
+    try {
+      const kind = typeof req.body?.kind === "string" ? req.body.kind : "";
+      if (!ALL_REMINDER_KINDS.includes(kind as ReminderKind)) {
+        throw new EconomyError(400, "Invalid reminder kind.");
+      }
+      const enabled =
+        typeof req.body?.enabled === "boolean" ? (req.body.enabled as boolean) : undefined;
+      const result = toggleReminderTx(db, DEFAULT_PLAYER_ID, kind as ReminderKind, { enabled });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/reminders/all", (req, res) => {
+    try {
+      const enabled = Boolean(req.body?.enabled);
+      const result = setAllRemindersTx(db, DEFAULT_PLAYER_ID, enabled);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
   return router;
 }
+

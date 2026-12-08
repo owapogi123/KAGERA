@@ -15,9 +15,13 @@ import {
   type CollectionSortMode,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
+  MINIGAME_BUTTON_PREFIX,
+  REMINDER_BUTTON_PREFIX,
+  type ReminderTarget,
   SLASH_COMMANDS,
   WISHLIST_SELECT_PREFIX,
   buildDiscordActionRow,
+  buildDueReminderMessage,
   buildReplyComponents,
   handleBurnCommand,
   handleClaimButton,
@@ -26,18 +30,27 @@ import {
   handleDropCommand,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleMinigameButton,
+  handleMinigameCommand,
   handlePrefixMessage,
+  handleReminderButton,
+  handleRemindersCommand,
   handleViewCommand,
   handleWishlistAddCommand,
   handleWishlistListCommand,
   handleWishlistRemoveCommand,
   handleWishlistSelectMenu,
+  handleWorkCommand,
   matchCharactersForWishlist,
   parsePrefixCommand,
   toDiscordAttachment,
 } from "./server/discordHandlers";
 import { CHARACTERS } from "./web/data/characters";
-import { getFullState } from "./server/economyService";
+import {
+  collectDueRemindersTx,
+  getFullState,
+  recordReminderChannel,
+} from "./server/economyService";
 
 async function registerSlashCommands(
   token: string,
@@ -111,6 +124,41 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isButton()) {
+    if (interaction.customId.startsWith(`${REMINDER_BUTTON_PREFIX}:`)) {
+      const result = handleReminderButton(db, interaction.user.id, interaction.customId, {
+        channelId: interaction.channelId,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to toggle reminder.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${MINIGAME_BUTTON_PREFIX}:`)) {
+      recordReminderChannel(db, interaction.user.id, interaction.channelId);
+      const result = handleMinigameButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to submit answer.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${INVENTORY_TAB_PREFIX}:`)) {
       const invReply = handleInventoryTabButton(db, interaction.customId);
       if (!invReply) {
@@ -138,6 +186,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    recordReminderChannel(db, interaction.user.id, interaction.channelId);
     const components = result.updatedButtons
       ? [buildDiscordActionRow(result.updatedButtons)]
       : undefined;
@@ -154,6 +203,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   const userId = interaction.user.id;
   const cmd = interaction.commandName;
+  recordReminderChannel(db, userId, interaction.channelId);
 
   if (cmd === "drop") {
     await interaction.deferReply();
@@ -253,6 +303,39 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
+    return;
+  }
+
+  if (cmd === "reminders") {
+    const rawAction = interaction.options.getString("action") ?? "view";
+    const target = rawAction as ReminderTarget;
+    const reply = handleRemindersCommand(db, userId, target, {
+      channelId: interaction.channelId,
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "work") {
+    const reply = handleWorkCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "minigame") {
+    const reply = handleMinigameCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
   }
 }
 
@@ -270,7 +353,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
 
   const db = getSharedKageraDatabase();
-  const reply = await handlePrefixMessage(db, message.author.id, message.content);
+  recordReminderChannel(db, message.author.id, message.channelId);
+  const reply = await handlePrefixMessage(db, message.author.id, message.content, {
+    channelId: message.channelId,
+  });
   if (!reply) return;
 
   await message.reply({
@@ -305,6 +391,44 @@ async function main(): Promise<void> {
     ],
   });
 
+  let reminderTimer: NodeJS.Timeout | null = null;
+  let pollingReminders = false;
+
+  const dispatchDueReminders = async () => {
+    if (pollingReminders) return;
+    pollingReminders = true;
+    try {
+      const dueList = collectDueRemindersTx(db, Date.now());
+      for (const due of dueList) {
+        const text = buildDueReminderMessage(due);
+        let delivered = false;
+        if (due.channelId) {
+          try {
+            const channel = await client.channels.fetch(due.channelId);
+            if (channel && channel.isTextBased() && "send" in channel) {
+              await channel.send({ content: text });
+              delivered = true;
+            }
+          } catch {
+            // Fall back to DM below if channel is inaccessible
+          }
+        }
+        if (!delivered && /^\d{15,22}$/.test(due.userId)) {
+          try {
+            const user = await client.users.fetch(due.userId);
+            await user.send({ content: text });
+          } catch {
+            // User has DMs disabled or is unreachable; skip silently
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Error dispatching KAGERA cooldown reminders:", err);
+    } finally {
+      pollingReminders = false;
+    }
+  };
+
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`KAGERA Discord bot online as ${readyClient.user.tag}`);
     try {
@@ -312,6 +436,10 @@ async function main(): Promise<void> {
     } catch (err) {
       console.error("Failed to register KAGERA slash commands:", err);
     }
+    reminderTimer = setInterval(() => {
+      void dispatchDueReminders();
+    }, 10_000);
+    void dispatchDueReminders();
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -345,6 +473,10 @@ async function main(): Promise<void> {
   });
 
   const shutdown = () => {
+    if (reminderTimer) {
+      clearInterval(reminderTimer);
+      reminderTimer = null;
+    }
     client.destroy();
     try {
       db.close();

@@ -3,7 +3,9 @@ import path from "node:path";
 
 export type KageraDatabase = Database.Database;
 
-const DEFAULT_DB_PATH = path.resolve(process.cwd(), "kagera.db");
+const DEFAULT_DB_PATH = process.env.KAGERA_DB_PATH?.trim()
+  ? path.resolve(process.cwd(), process.env.KAGERA_DB_PATH.trim())
+  : path.resolve(process.cwd(), "kagera.db");
 
 export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraDatabase {
   const db = new Database(dbPath);
@@ -18,6 +20,9 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       user_id TEXT PRIMARY KEY,
       last_daily_at INTEGER,
       last_drop_at INTEGER,
+      last_grab_at INTEGER,
+      last_work_at INTEGER,
+      last_minigame_at INTEGER,
       wishlist_charm_until INTEGER,
       created_at INTEGER NOT NULL
     );
@@ -98,9 +103,44 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS user_reminders (
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('drop', 'grab', 'work', 'minigame', 'daily')),
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      channel_id TEXT,
+      last_notified_for INTEGER,
+      PRIMARY KEY (user_id, kind),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS active_minigames (
+      user_id TEXT PRIMARY KEY,
+      prompt TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      correct_index INTEGER NOT NULL CHECK (correct_index >= 0 AND correct_index <= 3),
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
+    CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
   `);
+
+  // Safe migrations for existing kagera.db files created before grab/work/minigame timers
+  const userCols = new Set(
+    (db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!userCols.has("last_grab_at")) {
+    db.exec(`ALTER TABLE users ADD COLUMN last_grab_at INTEGER`);
+  }
+  if (!userCols.has("last_work_at")) {
+    db.exec(`ALTER TABLE users ADD COLUMN last_work_at INTEGER`);
+  }
+  if (!userCols.has("last_minigame_at")) {
+    db.exec(`ALTER TABLE users ADD COLUMN last_minigame_at INTEGER`);
+  }
 
   return db;
 }

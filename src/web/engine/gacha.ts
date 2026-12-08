@@ -1,14 +1,15 @@
-import { CHARACTERS, type CharacterDef, getCharacterById } from "../data/characters";
+import { CHARACTERS, getCharacterById } from "../data/characters";
 import type { AuraId, FrameId, MorphId } from "../data/cosmetics";
 import { type ArtCropConfig, DEFAULT_ART_CROP, normalizeArtCrop } from "./cardLayout";
 import { isOgCode } from "./codes";
 import {
   type CosmeticInstance,
   type InventoryQuantities,
+  type ReminderPreferences,
   createEmptyInventory,
+  createEmptyReminderPreferences,
 } from "./economy";
 import { type ArtFinishId, DEFAULT_ART_FINISH } from "./painterlyPost";
-import { DEFAULT_PIXELIZER, type PixelizerConfig } from "./pixelizer";
 
 export type StarTier = 1 | 2 | 3 | 4 | 5;
 export type PrintTier = "gold" | "silver" | "standard";
@@ -20,7 +21,6 @@ export interface CardCosmetics {
   morph: MorphId;
   aura: AuraId;
   artFinish?: ArtFinishId;
-  pixelizer?: PixelizerConfig;
 }
 
 export interface OwnedCard {
@@ -42,11 +42,23 @@ export interface ActiveDropSlot {
   claimed: boolean;
 }
 
+export interface ActiveMinigameState {
+  prompt: string;
+  characterId: string;
+  options: string[];
+  createdAt: number;
+}
+
 export interface GachaState {
   serverNow: number;
   lastDailyAt: number | null;
   lastDropAt: number | null;
+  lastGrabAt: number | null;
+  lastWorkAt: number | null;
+  lastMinigameAt: number | null;
   wishlistCharmUntil: number | null;
+  reminders: ReminderPreferences;
+  activeMinigame: ActiveMinigameState | null;
   inventory: InventoryQuantities;
   cosmeticInstances: CosmeticInstance[];
   gems: number;
@@ -54,6 +66,7 @@ export interface GachaState {
   printCounters: Record<string, number>;
   cards: OwnedCard[];
   wishlistedCharacterIds: string[];
+  wishlistCounts: Record<string, number>;
   activeDrop: ActiveDropSlot[] | null;
   rosterArtUrls: Record<string, string>;
   rosterArtCrops: Record<string, ArtCropConfig>;
@@ -64,19 +77,25 @@ export const DEFAULT_COSMETICS: CardCosmetics = {
   morph: "default_silver",
   aura: "none",
   artFinish: DEFAULT_ART_FINISH,
-  pixelizer: { ...DEFAULT_PIXELIZER },
 };
 
 export function createEmptyState(now: number = Date.now()): GachaState {
   const printCounters: Record<string, number> = {};
+  const wishlistCounts: Record<string, number> = {};
   for (const ch of CHARACTERS) {
     printCounters[ch.id] = 0;
+    wishlistCounts[ch.id] = 0;
   }
   return {
     serverNow: now,
     lastDailyAt: null,
     lastDropAt: null,
+    lastGrabAt: null,
+    lastWorkAt: null,
+    lastMinigameAt: null,
     wishlistCharmUntil: null,
+    reminders: createEmptyReminderPreferences(),
+    activeMinigame: null,
     inventory: createEmptyInventory(),
     cosmeticInstances: [],
     gems: 0,
@@ -84,6 +103,7 @@ export function createEmptyState(now: number = Date.now()): GachaState {
     printCounters,
     cards: [],
     wishlistedCharacterIds: [],
+    wishlistCounts,
     activeDrop: null,
     rosterArtUrls: {},
     rosterArtCrops: {},
@@ -146,17 +166,19 @@ export function rollStarQuality(randomFn: () => number = Math.random): StarTier 
 }
 
 export function getWishlistCount(
-  character: CharacterDef,
-  wishlistedIds: readonly string[]
+  characterId: string,
+  wishlistCounts?: Readonly<Record<string, number>>
 ): number {
-  return character.baseWishlists + (wishlistedIds.includes(character.id) ? 1 : 0);
+  const count = wishlistCounts?.[characterId];
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
 }
 
 export function filterAndSortCards(
   cards: readonly OwnedCard[],
   filter: CollectionFilter,
   sort: SortMode,
-  wishlistedIds: readonly string[]
+  wishlistedIds: readonly string[],
+  wishlistCounts?: Readonly<Record<string, number>>
 ): OwnedCard[] {
   const filtered = cards.filter((card) => {
     if (filter === "og") return isOgCode(card.code);
@@ -180,8 +202,8 @@ export function filterAndSortCards(
       case "code_asc":
         return a.code.length - b.code.length || a.code.localeCompare(b.code);
       case "wishlist_desc": {
-        const wlA = getWishlistCount(getCharacterById(a.characterId), wishlistedIds);
-        const wlB = getWishlistCount(getCharacterById(b.characterId), wishlistedIds);
+        const wlA = getWishlistCount(a.characterId, wishlistCounts);
+        const wlB = getWishlistCount(b.characterId, wishlistCounts);
         return wlB - wlA || a.printNumber - b.printNumber;
       }
       case "newest":

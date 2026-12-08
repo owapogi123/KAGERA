@@ -10,9 +10,9 @@ interface WishlistViewProps {
 
 export function WishlistView({ state, onToggleWishlist }: WishlistViewProps) {
   const sortedChars = [...CHARACTERS].sort((a, b) => {
-    const wlB = getWishlistCount(b, state.wishlistedCharacterIds);
-    const wlA = getWishlistCount(a, state.wishlistedCharacterIds);
-    return wlB - wlA;
+    const wlB = getWishlistCount(b.id, state.wishlistCounts);
+    const wlA = getWishlistCount(a.id, state.wishlistCounts);
+    return wlB - wlA || a.name.localeCompare(b.name);
   });
 
   return (
@@ -30,7 +30,7 @@ export function WishlistView({ state, onToggleWishlist }: WishlistViewProps) {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {sortedChars.map((char) => {
           const isWished = state.wishlistedCharacterIds.includes(char.id);
-          const wlCount = getWishlistCount(char, state.wishlistedCharacterIds);
+          const wlCount = getWishlistCount(char.id, state.wishlistCounts);
           const printed = state.printCounters[char.id] ?? 0;
           const nextPrint = printed + 1;
           const nextTier = getPrintTier(nextPrint);

@@ -16,23 +16,37 @@ import {
 import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
 import {
   ALL_ITEM_SLUGS,
+  ALL_REMINDER_KINDS,
   type AggregatedBurnPayout,
   type CosmeticInstance,
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
   DROP_COOLDOWN_MS,
+  GRAB_COOLDOWN_MS,
   type InventoryQuantities,
   type ItemSlug,
+  MINIGAME_CONSOLATION_REWARD,
+  MINIGAME_COOLDOWN_MS,
+  MINIGAME_WIN_REWARD,
+  REMINDER_CATALOG_MAP,
+  type ReminderKind,
+  type ReminderPreferences,
   SHOP_CATALOG_MAP,
   SINGLE_PULL_TICKET_COST,
   WISHLIST_CHARM_DURATION_MS,
+  WORK_COOLDOWN_MS,
+  type WorkPayout,
   calculateMultiBurnPayout,
+  calculateWorkPayout,
   createEmptyInventory,
+  createEmptyReminderPreferences,
+  formatCountdown,
   getRequiredMorphVial,
   getStarUpgradeCost,
 } from "../web/engine/economy";
 import {
   type ActiveDropSlot,
+  type ActiveMinigameState,
   DEFAULT_COSMETICS,
   type GachaState,
   type OwnedCard,
@@ -42,7 +56,8 @@ import {
 import { ART_FINISHES, type ArtFinishId, DEFAULT_ART_FINISH } from "../web/engine/painterlyPost";
 import type { KageraDatabase } from "./db";
 
-export const DEFAULT_PLAYER_ID = "player_main";
+export const DEFAULT_PLAYER_ID =
+  process.env.KAGERA_STUDIO_USER_ID?.trim() || "player_main";
 
 const VALID_CHARACTER_IDS = new Set(CHARACTERS.map((c) => c.id));
 const VALID_FRAME_IDS = new Set<string>(FRAMES.map((f) => f.id));
@@ -92,7 +107,19 @@ interface UserRow {
   user_id: string;
   last_daily_at: number | null;
   last_drop_at: number | null;
+  last_grab_at: number | null;
+  last_work_at: number | null;
+  last_minigame_at: number | null;
   wishlist_charm_until: number | null;
+}
+
+interface ActiveMinigameRow {
+  user_id: string;
+  prompt: string;
+  character_id: string;
+  options_json: string;
+  correct_index: number;
+  created_at: number;
 }
 
 interface InventoryRow {
@@ -139,13 +166,14 @@ interface ActiveSlotRow {
 
 function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
   db.prepare(
-    `INSERT OR IGNORE INTO users (user_id, last_daily_at, last_drop_at, wishlist_charm_until, created_at)
-     VALUES (?, NULL, NULL, NULL, ?)`
+    `INSERT OR IGNORE INTO users
+       (user_id, last_daily_at, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until, created_at)
+     VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, ?)`
   ).run(userId, now);
 
   const row = db
     .prepare(
-      `SELECT user_id, last_daily_at, last_drop_at, wishlist_charm_until
+      `SELECT user_id, last_daily_at, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until
        FROM users WHERE user_id = ?`
     )
     .get(userId) as UserRow | undefined;
@@ -295,7 +323,6 @@ function mapCardRow(row: CardRow): OwnedCard {
       morph,
       aura,
       artFinish,
-      pixelizer: { ...DEFAULT_COSMETICS.pixelizer! },
     },
     customPortraitUrl: row.custom_portrait_url ?? undefined,
   };
@@ -387,6 +414,17 @@ export function getFullState(
     .all(userId) as { character_id: string }[];
   const wishlistedCharacterIds = wishRows.map((r) => r.character_id);
 
+  const wishlistCounts: Record<string, number> = {};
+  for (const ch of CHARACTERS) {
+    wishlistCounts[ch.id] = 0;
+  }
+  const wishCountRows = db
+    .prepare(`SELECT character_id, COUNT(*) AS cnt FROM user_wishlists GROUP BY character_id`)
+    .all() as { character_id: string; cnt: number }[];
+  for (const row of wishCountRows) {
+    wishlistCounts[row.character_id] = row.cnt;
+  }
+
   const slotRows = db
     .prepare(
       `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
@@ -440,11 +478,49 @@ export function getFullState(
     }
   }
 
+  const reminders: ReminderPreferences = createEmptyReminderPreferences();
+  const reminderRows = db
+    .prepare(`SELECT kind, enabled FROM user_reminders WHERE user_id = ?`)
+    .all(userId) as { kind: string; enabled: number }[];
+  for (const row of reminderRows) {
+    if (ALL_REMINDER_KINDS.includes(row.kind as ReminderKind)) {
+      reminders[row.kind as ReminderKind] = row.enabled === 1;
+    }
+  }
+
+  const mgRow = db
+    .prepare(
+      `SELECT user_id, prompt, character_id, options_json, correct_index, created_at
+       FROM active_minigames WHERE user_id = ?`
+    )
+    .get(userId) as ActiveMinigameRow | undefined;
+  let activeMinigame: ActiveMinigameState | null = null;
+  if (mgRow) {
+    try {
+      const parsedOptions = JSON.parse(mgRow.options_json);
+      if (Array.isArray(parsedOptions) && parsedOptions.every((o) => typeof o === "string")) {
+        activeMinigame = {
+          prompt: mgRow.prompt,
+          characterId: mgRow.character_id,
+          options: parsedOptions,
+          createdAt: mgRow.created_at,
+        };
+      }
+    } catch {
+      activeMinigame = null;
+    }
+  }
+
   return {
     serverNow: now,
     lastDailyAt: user.last_daily_at,
     lastDropAt: user.last_drop_at,
+    lastGrabAt: user.last_grab_at,
+    lastWorkAt: user.last_work_at,
+    lastMinigameAt: user.last_minigame_at,
     wishlistCharmUntil: user.wishlist_charm_until,
+    reminders,
+    activeMinigame,
     inventory,
     cosmeticInstances,
     gems: inventory.gems,
@@ -452,6 +528,7 @@ export function getFullState(
     printCounters,
     cards,
     wishlistedCharacterIds,
+    wishlistCounts,
     activeDrop,
     rosterArtUrls,
     rosterArtCrops,
@@ -578,7 +655,8 @@ export function claimDropSlotTx(
   }
 
   const tx = db.transaction(() => {
-    ensureUserExists(db, userId, now);
+    const user = ensureUserExists(db, userId, now);
+
     const slot = db
       .prepare(
         `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
@@ -592,6 +670,17 @@ export function claimDropSlotTx(
     }
     if (slot.claimed === 1) {
       throw new EconomyError(409, "This card has already been claimed.");
+    }
+
+    if (user.last_grab_at !== null) {
+      const elapsed = now - user.last_grab_at;
+      if (elapsed < GRAB_COOLDOWN_MS) {
+        const remainingMs = GRAB_COOLDOWN_MS - elapsed;
+        throw new EconomyError(
+          400,
+          `Grab is on cooldown (${formatCountdown(remainingMs)} left). Wait before claiming another card.`
+        );
+      }
     }
 
     db.prepare(
@@ -612,6 +701,8 @@ export function claimDropSlotTx(
     db.prepare(
       `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ?`
     ).run(userId, slotIndex);
+
+    db.prepare(`UPDATE users SET last_grab_at = ? WHERE user_id = ?`).run(now, userId);
 
     return slot.code;
   });
@@ -1259,12 +1350,10 @@ export function getCharacterWishlistCountFromDb(
   db: KageraDatabase,
   characterId: string
 ): number {
-  const character = CHARACTERS.find((c) => c.id === characterId);
-  const base = character ? character.baseWishlists : 0;
   const row = db
     .prepare(`SELECT COUNT(*) AS cnt FROM user_wishlists WHERE character_id = ?`)
     .get(characterId) as { cnt: number } | undefined;
-  return base + (row ? row.cnt : 0);
+  return row ? row.cnt : 0;
 }
 
 export function getCardByCode(
@@ -1337,7 +1426,7 @@ export function claimDiscordDropSlotTx(
 
   const tx = db.transaction(() => {
     ensureUserExists(db, dropOwnerId, now);
-    ensureUserExists(db, claimerUserId, now);
+    const claimer = ensureUserExists(db, claimerUserId, now);
 
     const slot = db
       .prepare(
@@ -1359,6 +1448,17 @@ export function claimDiscordDropSlotTx(
       .get(slot.code) as { code: string } | undefined;
     if (existingCard) {
       throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+    }
+
+    if (claimer.last_grab_at !== null) {
+      const elapsed = now - claimer.last_grab_at;
+      if (elapsed < GRAB_COOLDOWN_MS) {
+        const remainingMs = GRAB_COOLDOWN_MS - elapsed;
+        throw new EconomyError(
+          400,
+          `Your Grab is on cooldown (${formatCountdown(remainingMs)} left). Wait until your grab resets!`
+        );
+      }
     }
 
     db.prepare(
@@ -1385,6 +1485,8 @@ export function claimDiscordDropSlotTx(
     if (updateRes.changes !== 1) {
       throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
     }
+
+    db.prepare(`UPDATE users SET last_grab_at = ? WHERE user_id = ?`).run(now, claimerUserId);
 
     const updatedRows = db
       .prepare(
@@ -1467,4 +1569,427 @@ export function getEffectiveRosterConfig(
 
   return { rosterArtUrls, rosterArtCrops };
 }
+
+// ---------------------------------------------------------------------------
+// Work Shift, Anime Trivia Minigame & Cooldown Reminders (k!work, k!mg, k!rm)
+// ---------------------------------------------------------------------------
+
+export function performWorkTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): { state: GachaState; payout: WorkPayout; ownedCardCount: number; fiveStarCount: number } {
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    if (user.last_work_at !== null) {
+      const elapsed = now - user.last_work_at;
+      if (elapsed < WORK_COOLDOWN_MS) {
+        const remainingMs = WORK_COOLDOWN_MS - elapsed;
+        throw new EconomyError(
+          400,
+          `Work shift is on cooldown (${formatCountdown(remainingMs)} left).`
+        );
+      }
+    }
+
+    const counts = db
+      .prepare(
+        `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN stars = 5 THEN 1 ELSE 0 END), 0) AS five_stars
+         FROM cards WHERE owner_id = ?`
+      )
+      .get(userId) as { total: number; five_stars: number };
+
+    const payout = calculateWorkPayout(counts.total, counts.five_stars);
+    addItemQty(db, userId, "gold", payout.gold);
+    addItemQty(db, userId, "ink_essence", payout.inkEssence);
+    db.prepare(`UPDATE users SET last_work_at = ? WHERE user_id = ?`).run(now, userId);
+
+    return { payout, ownedCardCount: counts.total, fiveStarCount: counts.five_stars };
+  });
+
+  const { payout, ownedCardCount, fiveStarCount } = tx();
+  return {
+    state: getFullState(db, userId, now),
+    payout,
+    ownedCardCount,
+    fiveStarCount,
+  };
+}
+
+function buildMinigameChallenge(randomFn: () => number): {
+  prompt: string;
+  characterId: string;
+  options: string[];
+  correctIndex: number;
+} {
+  const target = CHARACTERS[Math.floor(randomFn() * CHARACTERS.length) % CHARACTERS.length];
+  const uniqueSeries = Array.from(new Set(CHARACTERS.map((c) => c.series)));
+  const askSeries = randomFn() < 0.5 && uniqueSeries.length >= 4;
+
+  if (askSeries) {
+    const distractors = uniqueSeries.filter((s) => s !== target.series);
+    const chosen: string[] = [target.series];
+    while (chosen.length < 4 && distractors.length > 0) {
+      const idx = Math.floor(randomFn() * distractors.length) % distractors.length;
+      chosen.push(distractors.splice(idx, 1)[0]);
+    }
+    // Fisher-Yates shuffle
+    for (let i = chosen.length - 1; i > 0; i--) {
+      const j = Math.floor(randomFn() * (i + 1)) % (i + 1);
+      [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+    }
+    return {
+      prompt: `Which anime series is **${target.name}** from?`,
+      characterId: target.id,
+      options: chosen,
+      correctIndex: chosen.indexOf(target.series),
+    };
+  }
+
+  const distractors = CHARACTERS.filter((c) => c.series !== target.series).map((c) => c.name);
+  const chosen: string[] = [target.name];
+  while (chosen.length < 4 && distractors.length > 0) {
+    const idx = Math.floor(randomFn() * distractors.length) % distractors.length;
+    chosen.push(distractors.splice(idx, 1)[0]);
+  }
+  for (let i = chosen.length - 1; i > 0; i--) {
+    const j = Math.floor(randomFn() * (i + 1)) % (i + 1);
+    [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+  }
+  return {
+    prompt: `Which KAGERA character belongs to **${target.series}**?`,
+    characterId: target.id,
+    options: chosen,
+    correctIndex: chosen.indexOf(target.name),
+  };
+}
+
+export function startMinigameTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  options: { now?: number; randomFn?: () => number } = {}
+): { state: GachaState; challenge: ActiveMinigameState; resumed: boolean } {
+  const now = options.now ?? Date.now();
+  const randomFn = options.randomFn ?? Math.random;
+
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+
+    const existing = db
+      .prepare(
+        `SELECT user_id, prompt, character_id, options_json, correct_index, created_at
+         FROM active_minigames WHERE user_id = ?`
+      )
+      .get(userId) as ActiveMinigameRow | undefined;
+
+    if (existing) {
+      return {
+        resumed: true,
+        challenge: {
+          prompt: existing.prompt,
+          characterId: existing.character_id,
+          options: JSON.parse(existing.options_json) as string[],
+          createdAt: existing.created_at,
+        },
+      };
+    }
+
+    if (user.last_minigame_at !== null) {
+      const elapsed = now - user.last_minigame_at;
+      if (elapsed < MINIGAME_COOLDOWN_MS) {
+        const remainingMs = MINIGAME_COOLDOWN_MS - elapsed;
+        throw new EconomyError(
+          400,
+          `Minigame is on cooldown (${formatCountdown(remainingMs)} left).`
+        );
+      }
+    }
+
+    const built = buildMinigameChallenge(randomFn);
+    db.prepare(
+      `INSERT INTO active_minigames (user_id, prompt, character_id, options_json, correct_index, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      userId,
+      built.prompt,
+      built.characterId,
+      JSON.stringify(built.options),
+      built.correctIndex,
+      now
+    );
+
+    return {
+      resumed: false,
+      challenge: {
+        prompt: built.prompt,
+        characterId: built.characterId,
+        options: built.options,
+        createdAt: now,
+      },
+    };
+  });
+
+  const { challenge, resumed } = tx();
+  return { state: getFullState(db, userId, now), challenge, resumed };
+}
+
+export interface MinigameAnswerResult {
+  state: GachaState;
+  correct: boolean;
+  selectedOption: string;
+  correctOption: string;
+  prompt: string;
+  granted: Partial<Record<ItemSlug, number>>;
+}
+
+export function answerMinigameTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  choiceIndex: number,
+  now: number = Date.now()
+): MinigameAnswerResult {
+  if (!Number.isInteger(choiceIndex) || choiceIndex < 0 || choiceIndex > 3) {
+    throw new EconomyError(400, "Invalid minigame answer option.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const active = db
+      .prepare(
+        `SELECT user_id, prompt, character_id, options_json, correct_index, created_at
+         FROM active_minigames WHERE user_id = ?`
+      )
+      .get(userId) as ActiveMinigameRow | undefined;
+
+    if (!active) {
+      throw new EconomyError(404, "No active minigame found. Start a new minigame first!");
+    }
+
+    const options = JSON.parse(active.options_json) as string[];
+    const selectedOption = options[choiceIndex] ?? "";
+    const correctOption = options[active.correct_index] ?? "";
+    const correct = choiceIndex === active.correct_index;
+
+    const rewardMap = correct ? MINIGAME_WIN_REWARD : MINIGAME_CONSOLATION_REWARD;
+    const granted: Partial<Record<ItemSlug, number>> = {};
+    for (const [slug, qty] of Object.entries(rewardMap)) {
+      if (qty && qty > 0) {
+        addItemQty(db, userId, slug as ItemSlug, qty);
+        granted[slug as ItemSlug] = qty;
+      }
+    }
+
+    db.prepare(`DELETE FROM active_minigames WHERE user_id = ?`).run(userId);
+    db.prepare(`UPDATE users SET last_minigame_at = ? WHERE user_id = ?`).run(now, userId);
+
+    return {
+      correct,
+      selectedOption,
+      correctOption,
+      prompt: active.prompt,
+      granted,
+    };
+  });
+
+  const result = tx();
+  return {
+    state: getFullState(db, userId, now),
+    ...result,
+  };
+}
+
+function getLastTimestampForKind(user: UserRow, kind: ReminderKind): number | null {
+  switch (kind) {
+    case "drop":
+      return user.last_drop_at;
+    case "grab":
+      return user.last_grab_at;
+    case "work":
+      return user.last_work_at;
+    case "minigame":
+      return user.last_minigame_at;
+    case "daily":
+      return user.last_daily_at;
+  }
+}
+
+export function toggleReminderTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  kind: ReminderKind,
+  options: { enabled?: boolean; channelId?: string | null; now?: number } = {}
+): { state: GachaState; kind: ReminderKind; enabled: boolean } {
+  if (!ALL_REMINDER_KINDS.includes(kind)) {
+    throw new EconomyError(400, "Unknown reminder category.");
+  }
+  const now = options.now ?? Date.now();
+
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    const existing = db
+      .prepare(`SELECT enabled, channel_id, last_notified_for FROM user_reminders WHERE user_id = ? AND kind = ?`)
+      .get(userId, kind) as
+      | { enabled: number; channel_id: string | null; last_notified_for: number | null }
+      | undefined;
+
+    const nextEnabled =
+      typeof options.enabled === "boolean" ? options.enabled : !(existing?.enabled === 1);
+    const nextChannel =
+      options.channelId !== undefined ? options.channelId : (existing?.channel_id ?? null);
+
+    // If enabling when the timer is already ready (cooldown already elapsed), mark this past timestamp as notified
+    // so the scheduler waits for the next active cooldown instead of pinging retroactively.
+    let nextNotified = existing?.last_notified_for ?? null;
+    if (nextEnabled) {
+      const lastAt = getLastTimestampForKind(user, kind);
+      const cooldownMs = REMINDER_CATALOG_MAP[kind].cooldownMs;
+      if (lastAt !== null && lastAt + cooldownMs <= now) {
+        nextNotified = lastAt;
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO user_reminders (user_id, kind, enabled, channel_id, last_notified_for)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, kind)
+       DO UPDATE SET enabled = excluded.enabled, channel_id = excluded.channel_id, last_notified_for = excluded.last_notified_for`
+    ).run(userId, kind, nextEnabled ? 1 : 0, nextChannel, nextNotified);
+
+    return nextEnabled;
+  });
+
+  const enabled = tx();
+  return { state: getFullState(db, userId, now), kind, enabled };
+}
+
+export function setAllRemindersTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  enabled: boolean,
+  options: { channelId?: string | null; now?: number } = {}
+): { state: GachaState; enabled: boolean } {
+  const now = options.now ?? Date.now();
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    for (const kind of ALL_REMINDER_KINDS) {
+      const existing = db
+        .prepare(`SELECT channel_id, last_notified_for FROM user_reminders WHERE user_id = ? AND kind = ?`)
+        .get(userId, kind) as
+        | { channel_id: string | null; last_notified_for: number | null }
+        | undefined;
+      const nextChannel =
+        options.channelId !== undefined ? options.channelId : (existing?.channel_id ?? null);
+      let nextNotified = existing?.last_notified_for ?? null;
+      if (enabled) {
+        const lastAt = getLastTimestampForKind(user, kind);
+        const cooldownMs = REMINDER_CATALOG_MAP[kind].cooldownMs;
+        if (lastAt !== null && lastAt + cooldownMs <= now) {
+          nextNotified = lastAt;
+        }
+      }
+      db.prepare(
+        `INSERT INTO user_reminders (user_id, kind, enabled, channel_id, last_notified_for)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, kind)
+         DO UPDATE SET enabled = excluded.enabled, channel_id = excluded.channel_id, last_notified_for = excluded.last_notified_for`
+      ).run(userId, kind, enabled ? 1 : 0, nextChannel, nextNotified);
+    }
+  });
+
+  tx();
+  return { state: getFullState(db, userId, now), enabled };
+}
+
+export function recordReminderChannel(
+  db: KageraDatabase,
+  userId: string,
+  channelId: string | null | undefined
+): void {
+  if (!channelId || !channelId.trim()) return;
+  db.prepare(`UPDATE user_reminders SET channel_id = ? WHERE user_id = ? AND enabled = 1`).run(
+    channelId.trim(),
+    userId
+  );
+}
+
+export interface DueReminder {
+  userId: string;
+  kind: ReminderKind;
+  channelId: string | null;
+  readyAt: number;
+}
+
+export function collectDueRemindersTx(
+  db: KageraDatabase,
+  now: number = Date.now()
+): DueReminder[] {
+  const tx = db.transaction(() => {
+    const rows = db
+      .prepare(
+        `SELECT
+           r.user_id,
+           r.kind,
+           r.channel_id,
+           r.last_notified_for,
+           u.last_drop_at,
+           u.last_grab_at,
+           u.last_work_at,
+           u.last_minigame_at,
+           u.last_daily_at
+         FROM user_reminders r
+         JOIN users u ON u.user_id = r.user_id
+         WHERE r.enabled = 1`
+      )
+      .all() as {
+      user_id: string;
+      kind: ReminderKind;
+      channel_id: string | null;
+      last_notified_for: number | null;
+      last_drop_at: number | null;
+      last_grab_at: number | null;
+      last_work_at: number | null;
+      last_minigame_at: number | null;
+      last_daily_at: number | null;
+    }[];
+
+    const due: DueReminder[] = [];
+    const markNotified = db.prepare(
+      `UPDATE user_reminders SET last_notified_for = ? WHERE user_id = ? AND kind = ?`
+    );
+
+    for (const row of rows) {
+      if (!ALL_REMINDER_KINDS.includes(row.kind)) continue;
+      const lastAt = getLastTimestampForKind(
+        {
+          user_id: row.user_id,
+          last_daily_at: row.last_daily_at,
+          last_drop_at: row.last_drop_at,
+          last_grab_at: row.last_grab_at,
+          last_work_at: row.last_work_at,
+          last_minigame_at: row.last_minigame_at,
+          wishlist_charm_until: null,
+        },
+        row.kind
+      );
+      if (lastAt === null) continue;
+
+      const cooldownMs = REMINDER_CATALOG_MAP[row.kind].cooldownMs;
+      const readyAt = lastAt + cooldownMs;
+      if (readyAt <= now && (row.last_notified_for === null || row.last_notified_for < lastAt)) {
+        markNotified.run(lastAt, row.user_id, row.kind);
+        due.push({
+          userId: row.user_id,
+          kind: row.kind,
+          channelId: row.channel_id,
+          readyAt,
+        });
+      }
+    }
+
+    return due;
+  });
+
+  return tx();
+}
+
 

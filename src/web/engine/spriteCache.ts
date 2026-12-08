@@ -1,5 +1,19 @@
 import { isAllowlistedProxyUrl, toCorsSafeImageUrl } from "./animeArtFinder";
-import { detectTransparencyInRgba } from "./pixelizer";
+
+const ALPHA_THRESHOLD = 128;
+
+export function detectTransparencyInRgba(rgba: Uint8ClampedArray): boolean {
+  let transparentCount = 0;
+  const totalPixels = rgba.length / 4;
+  if (totalPixels === 0) return false;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] < ALPHA_THRESHOLD) {
+      transparentCount += 1;
+      if (transparentCount / totalPixels > 0.02) return true;
+    }
+  }
+  return false;
+}
 
 export interface LoadedArtworkEntry {
   status: "loading" | "loaded" | "error";

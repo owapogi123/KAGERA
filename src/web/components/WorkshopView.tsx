@@ -170,7 +170,7 @@ export function WorkshopView({
   }
 
   const char = getCharacterById(activeCard.characterId);
-  const wlCount = getWishlistCount(char, state.wishlistedCharacterIds);
+  const wlCount = getWishlistCount(char.id, state.wishlistCounts);
   const isWishlisted = state.wishlistedCharacterIds.includes(char.id);
   const printTier = getPrintTier(activeCard.printNumber);
   const og = isOgCode(activeCard.code);

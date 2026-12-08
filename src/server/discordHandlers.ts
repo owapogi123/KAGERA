@@ -13,12 +13,19 @@ import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/cha
 import { AURAS, FRAMES, getMorphById } from "../web/data/cosmetics";
 import { isOgCode } from "../web/engine/codes";
 import {
+  ALL_REMINDER_KINDS,
   type AggregatedBurnPayout,
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
   DROP_COOLDOWN_MS,
   type DustSlug,
+  GRAB_COOLDOWN_MS,
   type ItemSlug,
+  MINIGAME_COOLDOWN_MS,
+  REMINDER_CATALOG,
+  REMINDER_CATALOG_MAP,
+  type ReminderKind,
+  WORK_COOLDOWN_MS,
 } from "../web/engine/economy";
 import {
   type ActiveDropSlot,
@@ -30,8 +37,10 @@ import { ART_FINISHES } from "../web/engine/painterlyPost";
 import type { KageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
+  type DueReminder,
   EconomyError,
   addWishlistTx,
+  answerMinigameTx,
   burnCardsTx,
   claimDailyReward,
   claimDiscordDropSlotTx,
@@ -40,16 +49,25 @@ import {
   getEffectiveRosterConfig,
   getFullState,
   performThreeCardDropTx,
+  performWorkTx,
   removeWishlistTx,
+  setAllRemindersTx,
+  startMinigameTx,
+  toggleReminderTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
 export const INVENTORY_TAB_PREFIX = "kagera_inv";
 export const WISHLIST_SELECT_PREFIX = "kagera_wish";
+export const REMINDER_BUTTON_PREFIX = "kagera_rm";
+export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
 export type WishlistAction = "add" | "remove";
+export type ReminderTarget = ReminderKind | "all_on" | "all_off" | "view";
+
+export const PREFIX_COMMAND_TOKEN = process.env.DISCORD_PREFIX?.trim() || "k!";
 
 const EMBED_COLOR_PRIMARY = 0xe04f5f;
 const EMBED_COLOR_GOLD = 0xf5c84c;
@@ -85,6 +103,7 @@ export interface DiscordCommandReply {
     filename: string;
   };
   buttons?: DiscordButtonSpec[];
+  buttonRows?: DiscordButtonSpec[][];
   selectMenu?: DiscordSelectMenuSpec;
   ephemeral?: boolean;
 }
@@ -93,6 +112,12 @@ export interface DiscordSelectMenuResult {
   ok: boolean;
   ephemeralMessage?: string;
   embed?: EmbedBuilder;
+}
+
+export interface DiscordInteractiveButtonResult {
+  ok: boolean;
+  ephemeralMessage?: string;
+  reply?: DiscordCommandReply;
 }
 
 export interface DiscordClaimButtonResult {
@@ -200,6 +225,31 @@ export const SLASH_COMMANDS = [
     .addSubcommand((sub) =>
       sub.setName("list").setDescription("View all characters currently on your wishlist")
     ),
+  new SlashCommandBuilder()
+    .setName("reminders")
+    .setDescription("View cooldowns and toggle automatic reminders for Drop, Grab, Work, Minigame & Daily")
+    .addStringOption((opt) =>
+      opt
+        .setName("action")
+        .setDescription("Optional reminder to toggle right away")
+        .setRequired(false)
+        .addChoices(
+          { name: "View Cooldowns & Reminders", value: "view" },
+          { name: "Toggle Drop Reminder", value: "drop" },
+          { name: "Toggle Grab Reminder", value: "grab" },
+          { name: "Toggle Work Reminder", value: "work" },
+          { name: "Toggle Minigame Reminder", value: "minigame" },
+          { name: "Toggle Daily Reminder", value: "daily" },
+          { name: "Enable All Reminders", value: "all_on" },
+          { name: "Disable All Reminders", value: "all_off" }
+        )
+    ),
+  new SlashCommandBuilder()
+    .setName("work")
+    .setDescription("Complete a collector shift to earn Gold & Ink Essence (1h cooldown)"),
+  new SlashCommandBuilder()
+    .setName("minigame")
+    .setDescription("Play an anime trivia minigame to win Gold, Ink Essence & a Drop Ticket (10m cooldown)"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -357,8 +407,14 @@ export function buildReplyComponents(
   if (reply.selectMenu && reply.selectMenu.options.length > 0) {
     rows.push(buildDiscordSelectRow(reply.selectMenu));
   }
-  if (reply.buttons && reply.buttons.length > 0) {
-    rows.push(buildDiscordActionRow(reply.buttons));
+  if (reply.buttonRows && reply.buttonRows.length > 0) {
+    for (const rowButtons of reply.buttonRows) {
+      if (rowButtons.length > 0) {
+        rows.push(buildDiscordActionRow(rowButtons.slice(0, 5)));
+      }
+    }
+  } else if (reply.buttons && reply.buttons.length > 0) {
+    rows.push(buildDiscordActionRow(reply.buttons.slice(0, 5)));
   }
   return rows;
 }
@@ -802,7 +858,7 @@ export function handleInventoryCommand(
   const totalCosmetics = state.cosmeticInstances.length;
 
   const footerText = dailyReady
-    ? "🎁 Daily ready! Run k!daily or /daily to claim."
+    ? `🎁 Daily ready! Run ${PREFIX_COMMAND_TOKEN}daily or /daily to claim.`
     : `⏳ Next daily in ${formatDurationMs(dailyCountdown)}`;
 
   const headerLine = `${formatOwnerDisplay(userId)} · 🃏 **${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
@@ -823,7 +879,7 @@ export function handleInventoryCommand(
     const body =
       materialLines.length > 0
         ? materialLines.join("\n")
-        : "*No upgrade materials yet. Burn spare cards with `k!burn <code>` to earn Star Dust & Ink Essence.*";
+        : `*No upgrade materials yet. Burn spare cards with \`${PREFIX_COMMAND_TOKEN}burn <code>\` to earn Star Dust & Ink Essence.*`;
 
     return {
       embed: new EmbedBuilder()
@@ -1033,7 +1089,7 @@ export function matchCharactersForWishlist(
       return null;
     })
     .filter((entry): entry is { ch: CharacterDef; rank: number } => entry !== null)
-    .sort((a, b) => a.rank - b.rank || b.ch.baseWishlists - a.ch.baseWishlists);
+    .sort((a, b) => a.rank - b.rank || a.ch.name.localeCompare(b.ch.name));
 
   return {
     exact: null,
@@ -1057,7 +1113,9 @@ function buildWishlistAddedEmbed(
         ? `${formatOwnerDisplay(userId)} added **${character.name}** *(${character.series})* to their wishlist!\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
         : `**${character.name}** *(${character.series})* is already on your wishlist.\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
     )
-    .setFooter({ text: "Use k!wl to view your wishlist · Activate a Wishlist Charm for 3× drop weight!" });
+    .setFooter({
+      text: `Use ${PREFIX_COMMAND_TOKEN}wl to view your wishlist · Activate a Wishlist Charm for 3× drop weight!`,
+    });
 }
 
 function buildWishlistRemovedEmbed(
@@ -1123,7 +1181,9 @@ export function handleWishlistAddCommand(
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle("💖 Select a Character to Wishlist")
     .setDescription(`${intro}\n\n${lines.join("\n")}`)
-    .setFooter({ text: "Tip: Type a character's full name (e.g. k!wa toji fushiguro) to add instantly." });
+    .setFooter({
+      text: `Tip: Type a character's full name (e.g. ${PREFIX_COMMAND_TOKEN}wa toji fushiguro) to add instantly.`,
+    });
 
   const selectMenu: DiscordSelectMenuSpec = {
     customId: buildWishlistSelectCustomId("add", userId),
@@ -1156,7 +1216,7 @@ export function handleWishlistRemoveCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("💔 Wishlist Empty")
         .setDescription(
-          `${formatOwnerDisplay(userId)}, you don't have any characters on your wishlist yet.\nRun \`k!wa <name>\` or \`/wishlist add\` to add one.`
+          `${formatOwnerDisplay(userId)}, you don't have any characters on your wishlist yet.\nRun \`${PREFIX_COMMAND_TOKEN}wa <name>\` or \`/wishlist add\` to add one.`
         ),
     };
   }
@@ -1226,7 +1286,7 @@ export function handleWishlistListCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("💖 Wishlist · 0 Characters")
         .setDescription(
-          `${formatOwnerDisplay(userId)}, your wishlist is empty.\nRun \`k!wa <name>\` (or just \`k!wa\`) to choose characters to wishlist.`
+          `${formatOwnerDisplay(userId)}, your wishlist is empty.\nRun \`${PREFIX_COMMAND_TOKEN}wa <name>\` (or just \`${PREFIX_COMMAND_TOKEN}wa\`) to choose characters to wishlist.`
         ),
     };
   }
@@ -1248,7 +1308,9 @@ export function handleWishlistListCommand(
         `💖 Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
       )
       .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`)
-      .setFooter({ text: "Use k!wa <name> to add · k!wr <name> to remove" }),
+      .setFooter({
+        text: `Use ${PREFIX_COMMAND_TOKEN}wa <name> to add · ${PREFIX_COMMAND_TOKEN}wr <name> to remove`,
+      }),
   };
 }
 
@@ -1302,7 +1364,358 @@ export function handleWishlistSelectMenu(
   };
 }
 
-export const PREFIX_COMMAND_TOKEN = "k!";
+export function buildReminderButtonCustomId(
+  userId: string,
+  action: ReminderKind | "all_on" | "all_off"
+): string {
+  return `${REMINDER_BUTTON_PREFIX}:${userId}:${action}`;
+}
+
+export function parseReminderButtonCustomId(
+  customId: string
+): { userId: string; action: ReminderKind | "all_on" | "all_off" } | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== REMINDER_BUTTON_PREFIX) return null;
+  const [, userId, action] = parts;
+  if (!userId || userId.length > 64) return null;
+  if (
+    action !== "all_on" &&
+    action !== "all_off" &&
+    !ALL_REMINDER_KINDS.includes(action as ReminderKind)
+  ) {
+    return null;
+  }
+  return { userId, action: action as ReminderKind | "all_on" | "all_off" };
+}
+
+export function buildMinigameButtonCustomId(userId: string, choiceIndex: number): string {
+  return `${MINIGAME_BUTTON_PREFIX}:${userId}:${choiceIndex}`;
+}
+
+export function parseMinigameButtonCustomId(
+  customId: string
+): { userId: string; choiceIndex: number } | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== MINIGAME_BUTTON_PREFIX) return null;
+  const [, userId, indexRaw] = parts;
+  if (!userId || userId.length > 64) return null;
+  if (!/^[0-3]$/.test(indexRaw)) return null;
+  return { userId, choiceIndex: Number(indexRaw) };
+}
+
+function getLastAtForReminder(
+  state: ReturnType<typeof getFullState>,
+  kind: ReminderKind
+): number | null {
+  switch (kind) {
+    case "drop":
+      return state.lastDropAt;
+    case "grab":
+      return state.lastGrabAt;
+    case "work":
+      return state.lastWorkAt;
+    case "minigame":
+      return state.lastMinigameAt;
+    case "daily":
+      return state.lastDailyAt;
+  }
+}
+
+export function buildRemindersReply(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now(),
+  statusBanner?: string
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+
+  const lines = REMINDER_CATALOG.map((meta) => {
+    const lastAt = getLastAtForReminder(state, meta.kind);
+    const readyAt = lastAt !== null ? lastAt + meta.cooldownMs : 0;
+    const remainingMs = Math.max(0, readyAt - now);
+    const readyText =
+      remainingMs === 0
+        ? "✅ **Ready now**"
+        : `⏳ \`${formatDurationMs(remainingMs)}\` (<t:${Math.ceil(readyAt / 1000)}:R>)`;
+    const enabled = state.reminders[meta.kind];
+    const bellBadge = enabled ? "🔔 `ON`" : "🔕 `OFF`";
+    return `${meta.emoji} **${meta.label}** — ${readyText} · ${bellBadge}`;
+  });
+
+  const enabledCount = ALL_REMINDER_KINDS.filter((k) => state.reminders[k]).length;
+  const header = `${formatOwnerDisplay(userId)} · 🔔 **${enabledCount}/${ALL_REMINDER_KINDS.length}** Reminders Active`;
+  const bannerBlock = statusBanner ? `\n> ${statusBanner}` : "";
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle("⏰ Cooldowns & Reminders")
+    .setDescription(`${header}${bannerBlock}\n\n${lines.join("\n")}`)
+    .setFooter({
+      text: `Click a button below or run ${PREFIX_COMMAND_TOKEN}rm <drop|grab|work|mg|daily|all|off>`,
+    });
+
+  const toggleRow: DiscordButtonSpec[] = REMINDER_CATALOG.map((meta) => {
+    const on = state.reminders[meta.kind];
+    return {
+      customId: buildReminderButtonCustomId(userId, meta.kind),
+      label: meta.label,
+      emoji: on ? "🔔" : "🔕",
+      disabled: false,
+      style: on ? "success" : "secondary",
+    };
+  });
+
+  const bulkRow: DiscordButtonSpec[] = [
+    {
+      customId: buildReminderButtonCustomId(userId, "all_on"),
+      label: "Enable All",
+      emoji: "🔔",
+      disabled: enabledCount === ALL_REMINDER_KINDS.length,
+      style: "primary",
+    },
+    {
+      customId: buildReminderButtonCustomId(userId, "all_off"),
+      label: "Disable All",
+      emoji: "🔕",
+      disabled: enabledCount === 0,
+      style: "secondary",
+    },
+  ];
+
+  return {
+    embed,
+    buttonRows: [toggleRow, bulkRow],
+  };
+}
+
+export function handleRemindersCommand(
+  db: KageraDatabase,
+  userId: string,
+  target: ReminderTarget = "view",
+  options: { now?: number; channelId?: string | null } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  const channelId = options.channelId;
+
+  if (target === "all_on") {
+    setAllRemindersTx(db, userId, true, { channelId, now });
+    return buildRemindersReply(
+      db,
+      userId,
+      now,
+      "All 5 cooldown reminders are now **ON**. You will be pinged as soon as each timer finishes."
+    );
+  }
+  if (target === "all_off") {
+    setAllRemindersTx(db, userId, false, { channelId, now });
+    return buildRemindersReply(db, userId, now, "All cooldown reminders are now **OFF**.");
+  }
+  if (target !== "view") {
+    const res = toggleReminderTx(db, userId, target, { channelId, now });
+    const meta = REMINDER_CATALOG_MAP[target];
+    return buildRemindersReply(
+      db,
+      userId,
+      now,
+      `${meta.emoji} **${meta.label}** reminder turned **${res.enabled ? "ON" : "OFF"}**.`
+    );
+  }
+
+  return buildRemindersReply(db, userId, now);
+}
+
+export function handleReminderButton(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  options: { now?: number; channelId?: string | null } = {}
+): DiscordInteractiveButtonResult {
+  const parsed = parseReminderButtonCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid reminder button." };
+  }
+  if (actorUserId !== parsed.userId) {
+    return {
+      ok: false,
+      ephemeralMessage: `Only the collector who opened this panel can toggle these reminders. Run \`${PREFIX_COMMAND_TOKEN}rm\` for your own!`,
+    };
+  }
+
+  const reply = handleRemindersCommand(db, actorUserId, parsed.action, options);
+  return { ok: true, reply };
+}
+
+export function handleWorkCommand(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  try {
+    const res = performWorkTx(db, userId, now);
+    const bonusBits: string[] = [];
+    if (res.payout.cardBonusGold > 0) {
+      bonusBits.push(`+${res.payout.cardBonusGold} Gold from ${res.ownedCardCount} cards`);
+    }
+    if (res.payout.mintBonusInk > 0) {
+      bonusBits.push(`+${res.payout.mintBonusInk} Ink from ${res.fiveStarCount}× 5★ Mint`);
+    }
+    const bonusLine =
+      bonusBits.length > 0 ? `\n✨ **Collection Bonus:** ${bonusBits.join(" · ")}` : "";
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_GOLD)
+      .setTitle("💼 Collector Shift Complete")
+      .setDescription(
+        `${formatOwnerDisplay(userId)} completed a collector shift!\n\n` +
+          `🪙 **+${res.payout.gold.toLocaleString()} Gold** · 🖋️ **+${res.payout.inkEssence} Ink Essence**${bonusLine}`
+      )
+      .setFooter({
+        text: `Next shift ready in ${formatDurationMs(WORK_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm work for a ping`,
+      });
+    return { embed };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      const state = getFullState(db, userId, now);
+      const remaining =
+        state.lastWorkAt !== null
+          ? Math.max(0, state.lastWorkAt + WORK_COOLDOWN_MS - now)
+          : 0;
+      return {
+        ephemeral: true,
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_ERROR)
+          .setTitle("⏳ Work Shift On Cooldown")
+          .setDescription(
+            `${err.message}\nNext shift ready in **${formatDurationMs(remaining)}**.\nTip: Run \`${PREFIX_COMMAND_TOKEN}rm work\` to get pinged when ready.`
+          ),
+      };
+    }
+    throw err;
+  }
+}
+
+export function handleMinigameCommand(
+  db: KageraDatabase,
+  userId: string,
+  options: { now?: number; randomFn?: () => number } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  try {
+    const res = startMinigameTx(db, userId, { now, randomFn: options.randomFn });
+    const letters = ["A", "B", "C", "D"];
+    const optionLines = res.challenge.options.map((opt, idx) => `**${letters[idx]}.** ${opt}`);
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle(res.resumed ? "🎮 Minigame (Active Challenge)" : "🎮 KAGERA Anime Trivia")
+      .setDescription(
+        `${formatOwnerDisplay(userId)}\n\n${res.challenge.prompt}\n\n${optionLines.join("\n")}`
+      )
+      .setFooter({
+        text: "Win: +90 Gold, +6 Ink Essence & +1 Drop Ticket · Participation: +20 Gold",
+      });
+
+    const buttons: DiscordButtonSpec[] = res.challenge.options.map((opt, idx) => ({
+      customId: buildMinigameButtonCustomId(userId, idx),
+      label: `${letters[idx]}. ${opt}`.slice(0, 80),
+      disabled: false,
+      style: "primary",
+    }));
+
+    return { embed, buttons };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      const state = getFullState(db, userId, now);
+      const remaining =
+        state.lastMinigameAt !== null
+          ? Math.max(0, state.lastMinigameAt + MINIGAME_COOLDOWN_MS - now)
+          : 0;
+      return {
+        ephemeral: true,
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_ERROR)
+          .setTitle("⏳ Minigame On Cooldown")
+          .setDescription(
+            `${err.message}\nNext minigame ready in **${formatDurationMs(remaining)}**.\nTip: Run \`${PREFIX_COMMAND_TOKEN}rm mg\` to get pinged when ready.`
+          ),
+      };
+    }
+    throw err;
+  }
+}
+
+export function handleMinigameButton(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parsed = parseMinigameButtonCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid minigame answer button." };
+  }
+  if (actorUserId !== parsed.userId) {
+    return {
+      ok: false,
+      ephemeralMessage: `Only the player who started this minigame can answer! Run \`${PREFIX_COMMAND_TOKEN}mg\` to play your own.`,
+    };
+  }
+
+  try {
+    const res = answerMinigameTx(db, actorUserId, parsed.choiceIndex, now);
+    const rewardParts: string[] = [];
+    if (res.granted.gold) rewardParts.push(`🪙 **+${res.granted.gold} Gold**`);
+    if (res.granted.ink_essence) rewardParts.push(`🖋️ **+${res.granted.ink_essence} Ink Essence**`);
+    if (res.granted.tickets) rewardParts.push(`🎟️ **+${res.granted.tickets} Drop Ticket**`);
+
+    const embed = new EmbedBuilder()
+      .setColor(res.correct ? EMBED_COLOR_SUCCESS : EMBED_COLOR_ERROR)
+      .setTitle(res.correct ? "🎉 Correct Answer!" : "❌ Not Quite!")
+      .setDescription(
+        `${formatOwnerDisplay(actorUserId)}\n\n` +
+          `${res.prompt}\n` +
+          `Your pick: **${res.selectedOption}**${res.correct ? "" : `\nCorrect answer: **${res.correctOption}**`}\n\n` +
+          `Rewards: ${rewardParts.join(" · ")}`
+      )
+      .setFooter({
+        text: `Next minigame ready in ${formatDurationMs(MINIGAME_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm mg for a ping`,
+      });
+
+    return { ok: true, reply: { embed } };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+export function buildDueReminderMessage(due: DueReminder): string {
+  const meta = REMINDER_CATALOG_MAP[due.kind];
+  const commandHint =
+    due.kind === "grab"
+      ? "You can claim a card from any drop now!"
+      : `Run \`${PREFIX_COMMAND_TOKEN}${meta.commandHint}\` or \`/${due.kind === "minigame" ? "minigame" : due.kind}\`!`;
+  return `${formatOwnerDisplay(due.userId)} 🔔 ${meta.emoji} Your **${meta.label}** is ready! ${commandHint}`;
+}
+
+function escapeRegexLiteral(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseReminderTargetArg(rawArg: string): ReminderTarget {
+  const arg = rawArg.trim().toLowerCase();
+  if (!arg || arg === "list" || arg === "view" || arg === "status") return "view";
+  if (arg === "all" || arg === "on" || arg === "enable" || arg === "all_on") return "all_on";
+  if (arg === "off" || arg === "none" || arg === "disable" || arg === "all_off") return "all_off";
+  if (arg === "d" || arg === "drop" || arg === "drops") return "drop";
+  if (arg === "g" || arg === "grab" || arg === "claim" || arg === "grabs") return "grab";
+  if (arg === "w" || arg === "wk" || arg === "work" || arg === "shift") return "work";
+  if (arg === "mg" || arg === "m" || arg === "minigame" || arg === "minigames" || arg === "game" || arg === "trivia") {
+    return "minigame";
+  }
+  if (arg === "daily" || arg === "day") return "daily";
+  return "view";
+}
 
 export type ParsedPrefixCommand =
   | { command: "drop"; useDropPass: boolean }
@@ -1313,14 +1726,23 @@ export type ParsedPrefixCommand =
   | { command: "daily" }
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
-  | { command: "wishlist_list" };
+  | { command: "wishlist_list" }
+  | { command: "reminders"; target: ReminderTarget }
+  | { command: "work" }
+  | { command: "minigame" };
 
-export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | null {
+export function parsePrefixCommand(
+  rawContent: string,
+  prefix: string = PREFIX_COMMAND_TOKEN
+): ParsedPrefixCommand | null {
   if (typeof rawContent !== "string") return null;
+  const normalizedPrefix = prefix.trim();
+  if (!normalizedPrefix) return null;
   const trimmed = rawContent.trim();
-  if (trimmed.length < 3 || trimmed.length > 256) return null;
+  if (trimmed.length < normalizedPrefix.length + 1 || trimmed.length > 256) return null;
 
-  const match = /^k!([a-z]+)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  const pattern = new RegExp(`^${escapeRegexLiteral(normalizedPrefix)}([a-z]+)(?:\\s+([\\s\\S]*))?$`, "i");
+  const match = pattern.exec(trimmed);
   if (!match) return null;
 
   const alias = match[1].toLowerCase();
@@ -1380,9 +1802,26 @@ export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | nu
     case "unwish":
       return { command: "wishlist_remove", query: rest.slice(0, 64) };
     case "wl":
-    case "w":
     case "wishlist":
       return { command: "wishlist_list" };
+    case "rm":
+    case "remind":
+    case "reminder":
+    case "reminders":
+    case "cd":
+    case "cooldown":
+    case "cooldowns":
+      return { command: "reminders", target: parseReminderTargetArg(firstArg) };
+    case "w":
+    case "wk":
+    case "work":
+    case "shift":
+      return { command: "work" };
+    case "mg":
+    case "minigame":
+    case "game":
+    case "trivia":
+      return { command: "minigame" };
     default:
       return null;
   }
@@ -1396,6 +1835,7 @@ export async function handlePrefixMessage(
     now?: number;
     randomFn?: () => number;
     allowRemoteAutoFetch?: boolean;
+    channelId?: string | null;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommand(rawContent);
@@ -1430,6 +1870,21 @@ export async function handlePrefixMessage(
       return handleWishlistRemoveCommand(db, userId, parsed.query, options.now);
     case "wishlist_list":
       return handleWishlistListCommand(db, userId, options.now);
+    case "reminders":
+      return handleRemindersCommand(db, userId, parsed.target, {
+        now: options.now,
+        channelId: options.channelId,
+      });
+    case "work":
+      return handleWorkCommand(db, userId, options.now);
+    case "minigame":
+      return handleMinigameCommand(db, userId, {
+        now: options.now,
+        randomFn: options.randomFn,
+      });
   }
 }
+
+export { GRAB_COOLDOWN_MS };
+
 

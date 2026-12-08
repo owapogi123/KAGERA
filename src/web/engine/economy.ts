@@ -211,6 +211,9 @@ export function createEmptyInventory(): InventoryQuantities {
 
 export const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const DROP_COOLDOWN_MS = 5 * 60 * 1000;
+export const GRAB_COOLDOWN_MS = 3 * 60 * 1000;
+export const WORK_COOLDOWN_MS = 60 * 60 * 1000;
+export const MINIGAME_COOLDOWN_MS = 10 * 60 * 1000;
 export const WISHLIST_CHARM_DURATION_MS = 30 * 60 * 1000;
 export const SINGLE_PULL_TICKET_COST = 1;
 
@@ -218,6 +221,114 @@ export const DAILY_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
   gold: 250,
   tickets: 3,
   ink_essence: 15,
+};
+
+export type ReminderKind = "drop" | "grab" | "work" | "minigame" | "daily";
+
+export const ALL_REMINDER_KINDS: readonly ReminderKind[] = [
+  "drop",
+  "grab",
+  "work",
+  "minigame",
+  "daily",
+];
+
+export interface ReminderMeta {
+  kind: ReminderKind;
+  label: string;
+  emoji: string;
+  cooldownMs: number;
+  commandHint: string;
+  description: string;
+}
+
+export const REMINDER_CATALOG: readonly ReminderMeta[] = [
+  {
+    kind: "drop",
+    label: "Drop",
+    emoji: "🃏",
+    cooldownMs: DROP_COOLDOWN_MS,
+    commandHint: "drop",
+    description: "3-Card full-art drop timer (5m)",
+  },
+  {
+    kind: "grab",
+    label: "Grab",
+    emoji: "✊",
+    cooldownMs: GRAB_COOLDOWN_MS,
+    commandHint: "claim",
+    description: "Card claim / grab cooldown (3m)",
+  },
+  {
+    kind: "work",
+    label: "Work",
+    emoji: "💼",
+    cooldownMs: WORK_COOLDOWN_MS,
+    commandHint: "work",
+    description: "Collector work shift for Gold & Ink (1h)",
+  },
+  {
+    kind: "minigame",
+    label: "Minigame",
+    emoji: "🎮",
+    cooldownMs: MINIGAME_COOLDOWN_MS,
+    commandHint: "mg",
+    description: "Anime trivia minigame for Gold & Tickets (10m)",
+  },
+  {
+    kind: "daily",
+    label: "Daily",
+    emoji: "🎁",
+    cooldownMs: DAILY_COOLDOWN_MS,
+    commandHint: "daily",
+    description: "24-hour stipend for Gold, Tickets & Ink (24h)",
+  },
+];
+
+export const REMINDER_CATALOG_MAP: Record<ReminderKind, ReminderMeta> = Object.fromEntries(
+  REMINDER_CATALOG.map((entry) => [entry.kind, entry])
+) as Record<ReminderKind, ReminderMeta>;
+
+export type ReminderPreferences = Record<ReminderKind, boolean>;
+
+export function createEmptyReminderPreferences(): ReminderPreferences {
+  return {
+    drop: false,
+    grab: false,
+    work: false,
+    minigame: false,
+    daily: false,
+  };
+}
+
+export interface WorkPayout {
+  gold: number;
+  inkEssence: number;
+  cardBonusGold: number;
+  mintBonusInk: number;
+}
+
+export function calculateWorkPayout(ownedCardCount: number, fiveStarCount: number): WorkPayout {
+  const safeCards = Math.max(0, Math.floor(ownedCardCount));
+  const safeFiveStars = Math.max(0, Math.floor(fiveStarCount));
+  const cardBonusGold = Math.min(160, safeCards * 8);
+  const mintBonusInk = Math.min(6, safeFiveStars);
+  return {
+    gold: 60 + cardBonusGold,
+    inkEssence: 4 + mintBonusInk,
+    cardBonusGold,
+    mintBonusInk,
+  };
+}
+
+export const MINIGAME_WIN_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
+  gold: 90,
+  ink_essence: 6,
+  tickets: 1,
+};
+
+export const MINIGAME_CONSOLATION_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
+  gold: 20,
 };
 
 export interface BurnPayout {

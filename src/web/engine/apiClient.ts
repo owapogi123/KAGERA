@@ -1,7 +1,7 @@
 import type { AuraId, MorphId } from "../data/cosmetics";
 import type { ArtCropConfig } from "./cardLayout";
-import type { AggregatedBurnPayout, ItemSlug } from "./economy";
-import type { ActiveDropSlot, GachaState, OwnedCard } from "./gacha";
+import type { AggregatedBurnPayout, ItemSlug, ReminderKind, WorkPayout } from "./economy";
+import type { ActiveDropSlot, ActiveMinigameState, GachaState, OwnedCard } from "./gacha";
 import type { ArtFinishId } from "./painterlyPost";
 
 async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
@@ -164,3 +164,56 @@ export function updateRosterCropApi(
     body: JSON.stringify({ characterId, patch: patch ?? null }),
   });
 }
+
+export function runWorkApi(): Promise<{
+  state: GachaState;
+  payout: WorkPayout;
+  ownedCardCount: number;
+  fiveStarCount: number;
+}> {
+  return apiRequest("/api/work", { method: "POST", body: JSON.stringify({}) });
+}
+
+export function startMinigameApi(): Promise<{
+  state: GachaState;
+  challenge: ActiveMinigameState;
+  resumed: boolean;
+}> {
+  return apiRequest("/api/minigame/start", { method: "POST", body: JSON.stringify({}) });
+}
+
+export interface MinigameAnswerApiResponse {
+  state: GachaState;
+  correct: boolean;
+  selectedOption: string;
+  correctOption: string;
+  prompt: string;
+  granted: Partial<Record<ItemSlug, number>>;
+}
+
+export function answerMinigameApi(choiceIndex: number): Promise<MinigameAnswerApiResponse> {
+  return apiRequest("/api/minigame/answer", {
+    method: "POST",
+    body: JSON.stringify({ choiceIndex }),
+  });
+}
+
+export function toggleReminderApi(
+  kind: ReminderKind,
+  enabled?: boolean
+): Promise<{ state: GachaState; kind: ReminderKind; enabled: boolean }> {
+  return apiRequest("/api/reminders/toggle", {
+    method: "POST",
+    body: JSON.stringify({ kind, enabled }),
+  });
+}
+
+export function setAllRemindersApi(
+  enabled: boolean
+): Promise<{ state: GachaState; enabled: boolean }> {
+  return apiRequest("/api/reminders/all", {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+}
+

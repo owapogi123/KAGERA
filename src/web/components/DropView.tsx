@@ -15,6 +15,7 @@ import { OG_CODE_THRESHOLD, isOgCode } from "../engine/codes";
 import {
   DAILY_COOLDOWN_MS,
   DROP_COOLDOWN_MS,
+  GRAB_COOLDOWN_MS,
   SINGLE_PULL_TICKET_COST,
   formatCountdown,
 } from "../engine/economy";
@@ -75,6 +76,12 @@ export function DropView({
       ? Math.max(0, state.lastDropAt + DROP_COOLDOWN_MS - tickNow)
       : 0;
   const dropReady = dropCooldownMs === 0;
+
+  const grabCooldownMs =
+    state.lastGrabAt !== null
+      ? Math.max(0, state.lastGrabAt + GRAB_COOLDOWN_MS - tickNow)
+      : 0;
+  const grabReady = grabCooldownMs === 0;
 
   const dailyReady =
     state.lastDailyAt === null || state.lastDailyAt + DAILY_COOLDOWN_MS <= tickNow;
@@ -223,7 +230,7 @@ export function DropView({
               <div className="mb-6 flex flex-wrap items-center justify-center gap-6">
                 {state.cards.slice(0, 3).map((sample) => {
                   const char = getCharacterById(sample.characterId);
-                  const wlCount = getWishlistCount(char, state.wishlistedCharacterIds);
+                  const wlCount = getWishlistCount(char.id, state.wishlistCounts);
                   const wished = state.wishlistedCharacterIds.includes(char.id);
                   return (
                     <button
@@ -318,7 +325,7 @@ export function DropView({
             {activeSlots.map((slot) => {
               const { card, claimed, slotIndex } = slot;
               const char = getCharacterById(card.characterId);
-              const wlCount = getWishlistCount(char, state.wishlistedCharacterIds);
+              const wlCount = getWishlistCount(char.id, state.wishlistCounts);
               const isWishlisted = state.wishlistedCharacterIds.includes(char.id);
               const printTier = getPrintTier(card.printNumber);
               const og = isOgCode(card.code);
@@ -375,14 +382,21 @@ export function DropView({
                     {!claimed ? (
                       <button
                         type="button"
-                        disabled={busyAction === `claim:${slotIndex}`}
+                        disabled={busyAction === `claim:${slotIndex}` || !grabReady}
                         onClick={() => void onClaimSlot(slotIndex)}
-                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#E04F5F] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#EE5D6D] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F] cursor-pointer"
+                        className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F] ${
+                          grabReady
+                            ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] disabled:opacity-60 cursor-pointer"
+                            : "border border-[#252B3B] bg-[#12151E] font-mono text-xs text-[#9AA3B5] tabular-nums cursor-not-allowed"
+                        }`}
                       >
+                        {!grabReady && <Clock className="h-3.5 w-3.5" aria-hidden="true" />}
                         <span>
                           {busyAction === `claim:${slotIndex}`
                             ? "Claiming..."
-                            : `Claim Card #${slotIndex + 1}`}
+                            : !grabReady
+                              ? `Grab in ${formatCountdown(grabCooldownMs)}`
+                              : `Claim Card #${slotIndex + 1}`}
                         </span>
                       </button>
                     ) : (
