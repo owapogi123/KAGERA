@@ -191,7 +191,7 @@ export function parseClaimCustomId(
   const [, dropOwnerId, slotRaw, cardCode] = parts;
   if (!dropOwnerId || dropOwnerId.length > 64) return null;
   if (!/^[0-2]$/.test(slotRaw)) return null;
-  if (!cardCode || !/^[a-z0-9]{2,16}$/i.test(cardCode)) return null;
+  if (!cardCode || !/^[a-z0-9-]{2,16}$/i.test(cardCode)) return null;
   return {
     dropOwnerId,
     slotIndex: Number(slotRaw),
@@ -921,6 +921,8 @@ export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | nu
       return { command: "drop", useDropPass };
     }
     case "c":
+    case "col":
+    case "coll":
     case "collection": {
       const argLower = firstArg.toLowerCase();
       const sort: CollectionSortMode =
@@ -936,6 +938,10 @@ export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | nu
     case "burn":
       return { command: "burn", code: firstArg.slice(0, 16) };
     case "i":
+    case "inv":
+    case "bag":
+    case "bal":
+    case "wallet":
     case "inventory": {
       const argLower = firstArg.toLowerCase();
       const tab: InventoryTab =

@@ -55,6 +55,12 @@ test("parseClaimCustomId validates strict button format and rejects tampered pay
     slotIndex: 1,
     cardCode: "k7m",
   });
+  const hyphenated = buildClaimCustomId("123456789012345678", 2, "k-7");
+  assert.deepEqual(parseClaimCustomId(hyphenated), {
+    dropOwnerId: "123456789012345678",
+    slotIndex: 2,
+    cardCode: "k-7",
+  });
   assert.equal(parseClaimCustomId("kagera_claim:123:9:k7m"), null);
   assert.equal(parseClaimCustomId("other_prefix:123:0:k7m"), null);
   assert.equal(parseClaimCustomId("kagera_claim:123:0:bad;sql"), null);
@@ -438,6 +444,12 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.deepEqual(parsePrefixCommand("k!b k7m"), { command: "burn", code: "k7m" });
   assert.deepEqual(parsePrefixCommand("K!BURN b4r"), { command: "burn", code: "b4r" });
   assert.deepEqual(parsePrefixCommand("k!i"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("k!inv"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("K!INV materials"), {
+    command: "inventory",
+    tab: "materials",
+  });
+  assert.deepEqual(parsePrefixCommand("k!col"), { command: "collection", sort: "print" });
   assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory", tab: "wallet" });
   assert.deepEqual(parsePrefixCommand("k!i materials"), { command: "inventory", tab: "materials" });
   assert.deepEqual(parsePrefixCommand("k!i cosmetics"), { command: "inventory", tab: "cosmetics" });
