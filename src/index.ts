@@ -23,6 +23,7 @@ import {
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildReplyComponents,
+  getEffectiveUserPrefix,
   handleBurnCommand,
   handleClaimButton,
   handleCollectionCommand,
@@ -33,6 +34,7 @@ import {
   handleInventoryTabButton,
   handleMinigameButton,
   handleMinigameCommand,
+  handlePrefixCommand,
   handlePrefixMessage,
   handleReminderButton,
   handleRemindersCommand,
@@ -44,7 +46,7 @@ import {
   handleWishlistSelectMenu,
   handleWorkCommand,
   matchCharactersForWishlist,
-  parsePrefixCommand,
+  parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
 import { CHARACTERS } from "./web/data/characters";
@@ -331,6 +333,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     return;
   }
 
+  if (cmd === "prefix") {
+    const setVal = interaction.options.getString("set");
+    const reset = interaction.options.getBoolean("reset") ?? false;
+    const reply = handlePrefixCommand(db, userId, { set: setVal, reset });
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
   if (cmd === "reminders") {
     const rawAction = interaction.options.getString("action") ?? "view";
     const target = rawAction as ReminderTarget;
@@ -366,7 +379,8 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
 async function handleMessageCreate(message: Message): Promise<void> {
   if (message.author.bot || message.webhookId) return;
-  const parsed = parsePrefixCommand(message.content);
+  const db = getSharedKageraDatabase();
+  const parsed = parsePrefixCommandForUser(db, message.author.id, message.content);
   if (!parsed) return;
 
   if (
@@ -377,7 +391,6 @@ async function handleMessageCreate(message: Message): Promise<void> {
     await message.channel.sendTyping().catch(() => {});
   }
 
-  const db = getSharedKageraDatabase();
   recordReminderChannel(db, message.author.id, message.channelId);
 
   let targetDisplayName: string | undefined;
@@ -445,7 +458,7 @@ async function main(): Promise<void> {
     try {
       const dueList = collectDueRemindersTx(db, Date.now());
       for (const due of dueList) {
-        const text = buildDueReminderMessage(due);
+        const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));
         let delivered = false;
         if (due.channelId) {
           try {

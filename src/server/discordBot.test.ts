@@ -50,7 +50,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 12 required KAGERA slash commands", () => {
+test("registers all 13 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
@@ -60,6 +60,7 @@ test("registers all 12 required KAGERA slash commands", () => {
     "drop",
     "inventory",
     "minigame",
+    "prefix",
     "reminders",
     "userinfo",
     "view",
@@ -870,6 +871,73 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
 
   db.close();
 });
+
+test("per-user custom prefix lets players use kd/kinv/kcd without affecting others or colliding with English words", async () => {
+  const db = openKageraDatabase(":memory:");
+  const playerA = "505050505050505050";
+  const playerB = "606060606060606060";
+  const t0 = 1_700_000_000_000;
+
+  // Player A inspects default prefix
+  const viewDefault = await handlePrefixMessage(db, playerA, "k!prefix", { now: t0 });
+  assert.ok(viewDefault);
+  assert.equal(viewDefault.embed.toJSON().title, "Prefix");
+  assert.match(viewDefault.embed.toJSON().description ?? "", /`k!` \(default\)/);
+
+  // Player A sets personal prefix to "k" so they can type kd, kinv, kcd, krm, kui
+  const setK = await handlePrefixMessage(db, playerA, "k!prefix k", { now: t0 + 100 });
+  assert.ok(setK);
+  assert.equal(setK.embed.toJSON().title, "Prefix Updated");
+  assert.match(setK.embed.toJSON().description ?? "", /`kd`/);
+  assert.match(setK.embed.toJSON().description ?? "", /`kinv`/);
+
+  // Player A can now run kd, kinv, kcd, kui
+  const dropA = await handlePrefixMessage(db, playerA, "kd", {
+    now: t0 + 200,
+    randomFn: () => 0.3,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropA?.attachment);
+  const invA = await handlePrefixMessage(db, playerA, "kinv", { now: t0 + 300 });
+  assert.ok(invA);
+  assert.match(invA.embed.toJSON().title ?? "", /Inventory/);
+  const cdA = await handlePrefixMessage(db, playerA, "kcd", { now: t0 + 400 });
+  assert.ok(cdA);
+  assert.match(cdA.embed.toJSON().footer?.text ?? "", /Use krm to toggle/);
+
+  // Normal English words starting with "k" are strictly ignored for Player A
+  for (const casual of ["know", "keep going", "king", "kid", "kinda cool", "killua"]) {
+    const res = await handlePrefixMessage(db, playerA, casual, { now: t0 + 500 });
+    assert.equal(res, null, `Expected casual message "${casual}" to be ignored`);
+  }
+
+  // Player A's old k!d does NOT fire while custom prefix "k" is active (no cross-bot clash)
+  assert.equal(
+    await handlePrefixMessage(db, playerA, "k!d", { now: t0 + 600, allowRemoteAutoFetch: false }),
+    null
+  );
+
+  // Player B is completely unaffected and still uses default k! (and kd is ignored for Player B)
+  assert.equal(await handlePrefixMessage(db, playerB, "kinv", { now: t0 + 700 }), null);
+  const invB = await handlePrefixMessage(db, playerB, "k!inv", { now: t0 + 700 });
+  assert.ok(invB);
+
+  // Invalid prefixes are rejected cleanly
+  const badSpace = await handlePrefixMessage(db, playerA, "kprefix a b", { now: t0 + 800 });
+  assert.equal(badSpace?.embed.toJSON().title, "Invalid Prefix");
+  const badMention = await handlePrefixMessage(db, playerA, "kprefix @here", { now: t0 + 800 });
+  assert.equal(badMention?.embed.toJSON().title, "Invalid Prefix");
+
+  // Default k!prefix reset ALWAYS rescues Player A back to k!
+  const resetA = await handlePrefixMessage(db, playerA, "k!prefix reset", { now: t0 + 900 });
+  assert.ok(resetA);
+  assert.equal(resetA.embed.toJSON().title, "Prefix Reset");
+  assert.equal(await handlePrefixMessage(db, playerA, "kinv", { now: t0 + 1000 }), null);
+  assert.ok(await handlePrefixMessage(db, playerA, "k!inv", { now: t0 + 1000 }));
+
+  db.close();
+});
+
 
 
 

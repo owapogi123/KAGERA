@@ -48,11 +48,13 @@ import {
   getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
   getFullState,
+  getUserCustomPrefix,
   getUserProfileSummary,
   performThreeCardDropTx,
   performWorkTx,
   removeWishlistTx,
   setAllRemindersTx,
+  setUserCustomPrefixTx,
   startMinigameTx,
   toggleReminderTx,
 } from "./economyService";
@@ -256,6 +258,22 @@ export const SLASH_COMMANDS = [
           { name: "Enable All Reminders", value: "all_on" },
           { name: "Disable All Reminders", value: "all_off" }
         )
+    ),
+  new SlashCommandBuilder()
+    .setName("prefix")
+    .setDescription("View, customize, or reset your personal command prefix (e.g. k, !, ., k!)")
+    .addStringOption((opt) =>
+      opt
+        .setName("set")
+        .setDescription("New personal prefix (1-8 chars, no spaces, e.g. k for kd / kinv)")
+        .setRequired(false)
+        .setMaxLength(8)
+    )
+    .addBooleanOption((opt) =>
+      opt
+        .setName("reset")
+        .setDescription("Reset your personal prefix back to the default")
+        .setRequired(false)
     ),
   new SlashCommandBuilder()
     .setName("work")
@@ -1449,12 +1467,104 @@ function formatCooldownStatusLine(
   return `**${meta.label}** — \`${formatDurationMs(remainingMs)}\` (<t:${Math.ceil(readyAt / 1000)}:R>)`;
 }
 
+export function getEffectiveUserPrefix(db: KageraDatabase, userId: string): string {
+  return getUserCustomPrefix(db, userId) ?? PREFIX_COMMAND_TOKEN;
+}
+
+export function handlePrefixCommand(
+  db: KageraDatabase,
+  userId: string,
+  options: { set?: string | null; reset?: boolean; now?: number } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  const rawSet = options.set?.trim() ?? "";
+  const lowerSet = rawSet.toLowerCase();
+  const wantsReset = options.reset === true || lowerSet === "reset" || lowerSet === "default";
+
+  const formatExamples = (p: string) =>
+    `\`${p}d\`, \`${p}inv\`, \`${p}cd\`, \`${p}rm\`, \`${p}ui\`, \`${p}wa\`, \`${p}work\`, \`${p}mg\``;
+
+  if (wantsReset) {
+    setUserCustomPrefixTx(db, userId, null, now);
+    const active = PREFIX_COMMAND_TOKEN;
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("Prefix Reset")
+        .setDescription(
+          `${formatOwnerDisplay(userId)}\n\n` +
+            `Your personal prefix has been reset to the default: \`${active}\`\n` +
+            `Examples: ${formatExamples(active)}`
+        )
+        .setFooter({
+          text: `Set a custom prefix anytime with ${active}prefix <new> or /prefix`,
+        }),
+    };
+  }
+
+  if (rawSet.length > 0) {
+    try {
+      const next =
+        rawSet === PREFIX_COMMAND_TOKEN
+          ? setUserCustomPrefixTx(db, userId, null, now).customPrefix
+          : setUserCustomPrefixTx(db, userId, rawSet, now).customPrefix;
+      const active = next ?? PREFIX_COMMAND_TOKEN;
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("Prefix Updated")
+          .setDescription(
+            `${formatOwnerDisplay(userId)}\n\n` +
+              `Your personal prefix is now \`${active}\`.\n` +
+              `Examples: ${formatExamples(active)}`
+          )
+          .setFooter({
+            text: `Reset anytime with ${active}prefix reset, ${PREFIX_COMMAND_TOKEN}prefix reset, or /prefix`,
+          }),
+      };
+    } catch (err) {
+      if (err instanceof EconomyError) {
+        return {
+          ephemeral: true,
+          embed: new EmbedBuilder()
+            .setColor(EMBED_COLOR_ERROR)
+            .setTitle("Invalid Prefix")
+            .setDescription(
+              `${err.message}\nExamples: \`${PREFIX_COMMAND_TOKEN}prefix k\`, \`${PREFIX_COMMAND_TOKEN}prefix !\`, or \`${PREFIX_COMMAND_TOKEN}prefix .\``
+            ),
+        };
+      }
+      throw err;
+    }
+  }
+
+  const custom = getUserCustomPrefix(db, userId);
+  const active = custom ?? PREFIX_COMMAND_TOKEN;
+  const modeLabel = custom ? "custom" : "default";
+
+  return {
+    embed: new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle("Prefix")
+      .setDescription(
+        `${formatOwnerDisplay(userId)}\n\n` +
+          `Current prefix: \`${active}\` (${modeLabel})\n` +
+          `Examples: ${formatExamples(active)}\n\n` +
+          `Change it with \`${active}prefix <new>\` (e.g. \`${active}prefix k\` for \`kd\` and \`kinv\`) or reset with \`${active}prefix reset\`.`
+      )
+      .setFooter({
+        text: `Only affects your own commands · /prefix and ${PREFIX_COMMAND_TOKEN}prefix always work`,
+      }),
+  };
+}
+
 export function handleCooldownCommand(
   db: KageraDatabase,
   userId: string,
   now: number = Date.now()
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
+  const prefix = getEffectiveUserPrefix(db, userId);
   const lines = [
     formatCooldownStatusLine(state, "grab", now),
     formatCooldownStatusLine(state, "drop", now),
@@ -1465,7 +1575,7 @@ export function handleCooldownCommand(
     .setTitle("Cooldowns")
     .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}`)
     .setFooter({
-      text: `Use ${PREFIX_COMMAND_TOKEN}rm to toggle cooldown reminders.`,
+      text: `Use ${prefix}rm to toggle cooldown reminders.`,
     });
 
   return { embed };
@@ -1594,13 +1704,14 @@ export function buildRemindersReply(
   const enabledCount = ALL_REMINDER_KINDS.filter((k) => state.reminders[k]).length;
   const header = `${formatOwnerDisplay(userId)} · **${enabledCount}/${ALL_REMINDER_KINDS.length}** active`;
   const bannerBlock = statusBanner ? `\n> ${statusBanner}` : "";
+  const prefix = getEffectiveUserPrefix(db, userId);
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle("Reminders")
     .setDescription(`${header}${bannerBlock}\n\n${lines.join("\n")}`)
     .setFooter({
-      text: `Click a button below or run ${PREFIX_COMMAND_TOKEN}rm <drop|grab|work|mg|daily|all|off>`,
+      text: `Click a button below or run ${prefix}rm <drop|grab|work|mg|daily|all|off>`,
     });
 
   const toggleRow: DiscordButtonSpec[] = REMINDER_CATALOG.map((meta) => {
@@ -1835,12 +1946,15 @@ export function handleMinigameButton(
   }
 }
 
-export function buildDueReminderMessage(due: DueReminder): string {
+export function buildDueReminderMessage(
+  due: DueReminder,
+  prefix: string = PREFIX_COMMAND_TOKEN
+): string {
   const meta = REMINDER_CATALOG_MAP[due.kind];
   const commandHint =
     due.kind === "grab"
       ? "You can claim a card from any drop now!"
-      : `Run \`${PREFIX_COMMAND_TOKEN}${meta.commandHint}\` or \`/${due.kind === "minigame" ? "minigame" : due.kind}\`!`;
+      : `Run \`${prefix}${meta.commandHint}\` or \`/${due.kind === "minigame" ? "minigame" : due.kind}\`!`;
   return `${formatOwnerDisplay(due.userId)} Your **${meta.label}** is ready! ${commandHint}`;
 }
 
@@ -1885,6 +1999,7 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_list" }
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
+  | { command: "prefix"; arg: string }
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
   | { command: "minigame" };
@@ -1971,6 +2086,8 @@ export function parsePrefixCommand(
     case "userinfo":
     case "profile":
       return { command: "userinfo", targetUserId: parseDiscordUserIdArg(firstArg) };
+    case "prefix":
+      return { command: "prefix", arg: rest.slice(0, 32) };
     case "rm":
     case "remind":
     case "reminder":
@@ -1991,6 +2108,25 @@ export function parsePrefixCommand(
   }
 }
 
+export function parsePrefixCommandForUser(
+  db: KageraDatabase,
+  userId: string,
+  rawContent: string
+): ParsedPrefixCommand | null {
+  const activePrefix = getEffectiveUserPrefix(db, userId);
+  const direct = parsePrefixCommand(rawContent, activePrefix);
+  if (direct) return direct;
+
+  // Always allow default prefix specifically for `prefix` so a player can never lock themselves out
+  if (activePrefix.toLowerCase() !== PREFIX_COMMAND_TOKEN.toLowerCase()) {
+    const rescue = parsePrefixCommand(rawContent, PREFIX_COMMAND_TOKEN);
+    if (rescue?.command === "prefix") {
+      return rescue;
+    }
+  }
+  return null;
+}
+
 export async function handlePrefixMessage(
   db: KageraDatabase,
   userId: string,
@@ -2004,7 +2140,7 @@ export async function handlePrefixMessage(
     targetAvatarUrl?: string | null;
   } = {}
 ): Promise<DiscordCommandReply | null> {
-  const parsed = parsePrefixCommand(rawContent);
+  const parsed = parsePrefixCommandForUser(db, userId, rawContent);
   if (!parsed) return null;
 
   switch (parsed.command) {
@@ -2047,6 +2183,11 @@ export async function handlePrefixMessage(
         now: options.now,
       });
     }
+    case "prefix":
+      return handlePrefixCommand(db, userId, {
+        set: parsed.arg,
+        now: options.now,
+      });
     case "reminders":
       return handleRemindersCommand(db, userId, parsed.target, {
         now: options.now,

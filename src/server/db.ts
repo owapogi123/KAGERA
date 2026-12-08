@@ -29,6 +29,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       burns_count INTEGER NOT NULL DEFAULT 0,
       works_count INTEGER NOT NULL DEFAULT 0,
       minigames_won INTEGER NOT NULL DEFAULT 0,
+      custom_prefix TEXT,
       created_at INTEGER NOT NULL
     );
 
@@ -160,6 +161,9 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!userCols.has("minigames_won")) {
     db.exec(`ALTER TABLE users ADD COLUMN minigames_won INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("custom_prefix")) {
+    db.exec(`ALTER TABLE users ADD COLUMN custom_prefix TEXT`);
   }
 
   return db;

@@ -2145,5 +2145,51 @@ export function getUserProfileSummary(
   };
 }
 
+export const MAX_CUSTOM_PREFIX_LENGTH = 8;
+
+export function validateCustomPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new EconomyError(400, "Prefix cannot be empty.");
+  }
+  if (trimmed.length > MAX_CUSTOM_PREFIX_LENGTH) {
+    throw new EconomyError(
+      400,
+      `Prefix must be between 1 and ${MAX_CUSTOM_PREFIX_LENGTH} characters.`
+    );
+  }
+  if (/[\s@`<>\\]/.test(trimmed)) {
+    throw new EconomyError(
+      400,
+      "Prefix cannot contain spaces, mentions (@), backticks (`), or angle brackets."
+    );
+  }
+  return trimmed;
+}
+
+export function getUserCustomPrefix(db: KageraDatabase, userId: string): string | null {
+  const row = db
+    .prepare(`SELECT custom_prefix FROM users WHERE user_id = ?`)
+    .get(userId) as { custom_prefix: string | null } | undefined;
+  const val = row?.custom_prefix?.trim();
+  return val && val.length > 0 ? val : null;
+}
+
+export function setUserCustomPrefixTx(
+  db: KageraDatabase,
+  userId: string,
+  rawPrefix: string | null,
+  now: number = Date.now()
+): { customPrefix: string | null } {
+  const normalized = rawPrefix === null ? null : validateCustomPrefix(rawPrefix);
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(`UPDATE users SET custom_prefix = ? WHERE user_id = ?`).run(normalized, userId);
+  });
+  tx();
+  return { customPrefix: normalized };
+}
+
+
 
 
