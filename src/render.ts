@@ -1,440 +1,1205 @@
-import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
+import { type Canvas, type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
+import { type CharacterDef, getCharacterById, getCharacterMonogram } from "./web/data/characters";
+import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "./web/data/cosmetics";
+import {
+  type ArtCropConfig,
+  CARD_H,
+  CARD_W,
+  DEFAULT_ART_CROP,
+  computeFullArtFitRect,
+} from "./web/engine/cardLayout";
+import { isOgCode } from "./web/engine/codes";
+import { type OwnedCard, getPrintTier } from "./web/engine/gacha";
+import {
+  type ArtFinishId,
+  DEFAULT_ART_FINISH,
+  applySubtleChromaticAberrationRgba,
+} from "./web/engine/painterlyPost";
+import type { LoadedNodeArtwork } from "./server/serverArtResolver";
 
-export interface DropCard {
-  characterId: number;
-  name: string;
-  series: string;
-  printNumber: number;
-  condition: number;
-  code: string;
+export { CARD_H, CARD_W };
+
+const CARD_RADIUS = 22;
+const FONT_DISPLAY = '"DejaVu Sans", "Liberation Sans", sans-serif';
+const FONT_SANS = '"DejaVu Sans", "Liberation Sans", sans-serif';
+const FONT_MONO = '"DejaVu Sans Mono", "Liberation Mono", monospace';
+
+export interface RenderNodeCardOptions {
+  card: OwnedCard;
   wishlistCount: number;
-  isWishlisted?: boolean;
+  isWishlisted: boolean;
+  artwork: LoadedNodeArtwork | null;
+  crop?: ArtCropConfig;
+  timeSec?: number;
 }
 
-export interface CardFrameTheme {
-  outline: string;
-  highlight: string;
-  light: string;
-  mid: string;
-  shadow: string;
-  groove: string;
-  accentText: string;
-}
-
-export const COMMON_SILVER_THEME: CardFrameTheme = {
-  outline: "#13151A",
-  highlight: "#DCE0E6",
-  light: "#B6BDC7",
-  mid: "#8D94A1",
-  shadow: "#5E6572",
-  groove: "#393E48",
-  accentText: "#C5CBD5",
-};
-
-function buildChamferRectPath(
+function traceRoundedRect(
   ctx: SKRSContext2D,
   x: number,
   y: number,
   w: number,
   h: number,
-  c: number
+  r: number
 ): void {
+  const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + c, y);
-  ctx.lineTo(x + w - c, y);
-  ctx.lineTo(x + w, y + c);
-  ctx.lineTo(x + w, y + h - c);
-  ctx.lineTo(x + w - c, y + h);
-  ctx.lineTo(x + c, y + h);
-  ctx.lineTo(x, y + h - c);
-  ctx.lineTo(x, y + c);
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
 }
 
-export function getPrintTierLabel(printNumber: number): string {
-  if (printNumber <= 9) return "LOW PRINT";
-  if (printNumber <= 99) return "MID PRINT";
-  return "PRINT";
-}
-
-function drawSlotBadge(
+function drawVectorStar(
   ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  slotNumber: number,
-  theme: CardFrameTheme
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  filled: boolean,
+  fillStyle: string,
+  highlightStyle: string
 ): void {
-  const s = 26;
-  const c = 4;
-
   ctx.save();
-  buildChamferRectPath(ctx, x, y, s, s, c);
-  ctx.fillStyle = "rgba(18, 20, 26, 0.88)";
-  ctx.fill();
-  ctx.strokeStyle = theme.light;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = "#F4F6F9";
-  ctx.font = 'bold 14px "Liberation Sans", "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(slotNumber), x + s / 2, y + s / 2 + 0.5);
-  ctx.restore();
-}
-
-function drawWishlistedTag(
-  ctx: SKRSContext2D,
-  rightEdgeX: number,
-  y: number
-): void {
-  const tagW = 78;
-  const tagH = 24;
-  const x = rightEdgeX - tagW;
-
-  ctx.save();
-  buildChamferRectPath(ctx, x, y, tagW, tagH, 4);
-  ctx.fillStyle = "rgba(43, 16, 25, 0.92)";
-  ctx.fill();
-  ctx.strokeStyle = "#F06478";
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-
-  ctx.font = 'bold 11px "Liberation Sans", "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#FF8496";
-  ctx.fillText("♥ WISHED", x + tagW / 2, y + tagH / 2 + 0.5);
-  ctx.restore();
-}
-
-function drawConditionFooter(
-  ctx: SKRSContext2D,
-  ix: number,
-  iw: number,
-  footerY: number,
-  condition: number,
-  theme: CardFrameTheme
-): void {
-  const total = 4;
-  const filledCount = Math.max(0, Math.min(total, condition));
-  const spacing = 16;
-  const groupW = (total - 1) * spacing + 14;
-  const cx = ix + iw / 2;
-  const startX = cx - ((total - 1) * spacing) / 2;
-
-  ctx.save();
-  ctx.font = 'bold 13px "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  for (let i = 0; i < total; i++) {
-    const sx = startX + i * spacing;
-    const isFilled = i < filledCount;
-    ctx.fillStyle = isFilled ? "#D5DBE4" : "#3B404D";
-    ctx.fillText(isFilled ? "★" : "☆", sx, footerY);
-  }
-
-  const lineGap = 12;
-  const lineMargin = 16;
-  const leftLineStart = ix + lineMargin;
-  const leftLineEnd = cx - groupW / 2 - lineGap;
-  const rightLineStart = cx + groupW / 2 + lineGap;
-  const rightLineEnd = ix + iw - lineMargin;
-
-  ctx.strokeStyle = theme.shadow;
-  ctx.lineWidth = 1.3;
-  ctx.lineCap = "round";
-  if (leftLineEnd > leftLineStart + 6) {
-    ctx.beginPath();
-    ctx.moveTo(leftLineStart, footerY);
-    ctx.lineTo(leftLineEnd, footerY);
-    ctx.stroke();
-  }
-  if (rightLineEnd > rightLineStart + 6) {
-    ctx.beginPath();
-    ctx.moveTo(rightLineStart, footerY);
-    ctx.lineTo(rightLineEnd, footerY);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function drawPrintAndWishlistPanel(
-  ctx: SKRSContext2D,
-  ix: number,
-  iw: number,
-  boxY: number,
-  card: DropCard,
-  theme: CardFrameTheme
-): void {
-  const marginX = 14;
-  const bx = ix + marginX;
-  const bw = iw - marginX * 2;
-  const bh = 62;
-  const midX = bx + bw / 2;
-
-  ctx.save();
-  // Clean recessed stat container
-  buildChamferRectPath(ctx, bx, boxY, bw, bh, 5);
-  ctx.fillStyle = "#171A23";
-  ctx.fill();
-  ctx.strokeStyle = card.isWishlisted ? "rgba(240, 100, 120, 0.55)" : "#2B303D";
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  // Center vertical divider
   ctx.beginPath();
-  ctx.moveTo(midX, boxY + 10);
-  ctx.lineTo(midX, boxY + bh - 10);
-  ctx.strokeStyle = "#2E3342";
-  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+
+  if (filled) {
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    ctx.strokeStyle = highlightStyle;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawVectorHeart(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(size / 16, size / 16);
+  ctx.beginPath();
+  ctx.moveTo(0, 6);
+  ctx.bezierCurveTo(-8, 1, -9, -6, -4, -6);
+  ctx.bezierCurveTo(-1.5, -6, 0, -4, 0, -2.5);
+  ctx.bezierCurveTo(0, -4, 1.5, -6, 4, -6);
+  ctx.bezierCurveTo(9, -6, 8, 1, 0, 6);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFourPointSparkle(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.quadraticCurveTo(cx, cy, cx + r, cy);
+  ctx.quadraticCurveTo(cx, cy, cx, cy + r);
+  ctx.quadraticCurveTo(cx, cy, cx - r, cy);
+  ctx.quadraticCurveTo(cx, cy, cx, cy - r);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawDiamond(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r, cy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCharacterSceneBackdrop(ctx: SKRSContext2D, char: CharacterDef): void {
+  const [cTop, cMid, cAccent] = char.bgColors;
+
+  const sky = ctx.createLinearGradient(0, 0, 0, CARD_H);
+  sky.addColorStop(0, cTop);
+  sky.addColorStop(0.62, cMid);
+  sky.addColorStop(1, "#0B0D14");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+  ctx.save();
+  switch (char.bgScene) {
+    case "void_sky":
+    case "starry_meadow":
+    case "indigo_mist": {
+      const halo = ctx.createRadialGradient(300, 270, 24, 300, 270, 260);
+      halo.addColorStop(0, `${cAccent}38`);
+      halo.addColorStop(0.55, `${cAccent}12`);
+      halo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+      const stars = [
+        [96, 118, 2.2],
+        [174, 86, 1.8],
+        [438, 126, 2.4],
+        [512, 188, 1.8],
+        [136, 286, 1.6],
+        [472, 312, 2.0],
+        [228, 162, 1.5],
+        [386, 82, 1.8],
+      ];
+      ctx.fillStyle = "rgba(255,255,255,0.68)";
+      for (const [sx, sy, sr] of stars) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+    case "crimson_domain":
+    case "blood_moon":
+    case "eclipse_cliff": {
+      ctx.fillStyle = char.bgScene === "eclipse_cliff" ? "#16080E" : `${cAccent}2E`;
+      ctx.beginPath();
+      ctx.arc(300, 246, 134, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `${cAccent}88`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(300, 246, 136, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(12, 6, 12, 0.55)";
+      ctx.fillRect(28, 460, 56, 380);
+      ctx.fillRect(516, 430, 56, 410);
+      break;
+    }
+    case "storm_grid":
+    case "shadow_dungeon": {
+      const aura = ctx.createRadialGradient(300, 290, 20, 300, 290, 280);
+      aura.addColorStop(0, `${cAccent}32`);
+      aura.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = aura;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+      ctx.strokeStyle = `${cAccent}28`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(300, 320, 224, Math.PI, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(76, 320);
+      ctx.lineTo(76, 840);
+      ctx.moveTo(524, 320);
+      ctx.lineTo(524, 840);
+      ctx.stroke();
+      break;
+    }
+    case "moon_shrine":
+    case "cherry_dusk": {
+      ctx.fillStyle = "rgba(14, 11, 22, 0.42)";
+      ctx.fillRect(70, 390, 460, 18);
+      ctx.fillRect(108, 430, 384, 13);
+      ctx.fillRect(146, 408, 22, 432);
+      ctx.fillRect(432, 408, 22, 432);
+
+      const moon = ctx.createRadialGradient(300, 210, 10, 300, 210, 145);
+      moon.addColorStop(0, `${cAccent}42`);
+      moon.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = moon;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+      break;
+    }
+    case "sunset_city":
+    case "wall_dusk": {
+      const horiz = ctx.createLinearGradient(0, 220, 0, 560);
+      horiz.addColorStop(0, "rgba(0,0,0,0)");
+      horiz.addColorStop(0.6, `${cAccent}2C`);
+      horiz.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = horiz;
+      ctx.fillRect(0, 220, CARD_W, 340);
+
+      ctx.fillStyle = "rgba(15, 13, 22, 0.56)";
+      const buildings = [
+        [0, 480, 92],
+        [88, 420, 74],
+        [158, 510, 62],
+        [390, 496, 66],
+        [452, 432, 76],
+        [524, 488, 76],
+      ];
+      for (const [bx, by, bw] of buildings) {
+        ctx.fillRect(bx, by, bw, CARD_H - by);
+      }
+      break;
+    }
+  }
+  ctx.restore();
+}
+
+function drawMinimalistUnassignedCardBack(
+  ctx: SKRSContext2D,
+  char: CharacterDef,
+  morph: MorphPalette
+): void {
+  ctx.save();
+
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, CARD_H);
+  baseGrad.addColorStop(0, "#15161E");
+  baseGrad.addColorStop(0.5, "#111219");
+  baseGrad.addColorStop(1, "#0B0C11");
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+  const auraWash = ctx.createRadialGradient(
+    CARD_W / 2,
+    CARD_H * 0.42,
+    18,
+    CARD_W / 2,
+    CARD_H * 0.42,
+    310
+  );
+  auraWash.addColorStop(0, `${char.bgColors[2]}24`);
+  auraWash.addColorStop(0.55, `${char.bgColors[1]}14`);
+  auraWash.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = auraWash;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+  const plateW = 300;
+  const plateH = 420;
+  const plateX = Math.round((CARD_W - plateW) / 2);
+  const plateY = 148;
+
+  ctx.strokeStyle = `${morph.mid}2E`;
+  ctx.lineWidth = 1;
+  traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 150);
   ctx.stroke();
 
-  const leftCx = bx + bw * 0.25;
-  const rightCx = bx + bw * 0.75;
-  const labelY = boxY + 16;
-  const valueY = boxY + 41;
+  ctx.strokeStyle = `${char.bgColors[2]}26`;
+  traceRoundedRect(ctx, plateX + 16, plateY + 16, plateW - 32, plateH - 32, 134);
+  ctx.stroke();
 
-  // LEFT STAT: PRINT NUMBER (focal hero stat)
-  const isLowPrint = card.printNumber <= 9;
-  const printLabel = getPrintTierLabel(card.printNumber);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.beginPath();
+  ctx.moveTo(CARD_W / 2, plateY - 36);
+  ctx.lineTo(CARD_W / 2, plateY + 28);
+  ctx.moveTo(CARD_W / 2, plateY + plateH - 28);
+  ctx.lineTo(CARD_W / 2, plateY + plateH + 36);
+  ctx.stroke();
+
+  drawDiamond(ctx, CARD_W / 2, plateY, 5, `${morph.highlight}88`);
+  drawDiamond(ctx, CARD_W / 2, plateY + plateH, 5, `${morph.highlight}88`);
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.032)";
+  ctx.beginPath();
+  ctx.arc(CARD_W / 2, 314, 72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(CARD_W / 2, 472, 118, 86, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  const monogram = getCharacterMonogram(char.name);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = 'bold 10px "JetBrains Mono", "DejaVu Sans Mono", monospace';
-  ctx.fillStyle = isLowPrint ? theme.highlight : "#8B93A3";
-  ctx.fillText(printLabel, leftCx, labelY);
+  ctx.font = `700 112px ${FONT_DISPLAY}`;
+  ctx.fillStyle = "rgba(245, 247, 252, 0.88)";
+  ctx.fillText(monogram, CARD_W / 2, 344);
 
-  ctx.font = 'bold 22px "JetBrains Mono", "DejaVu Sans Mono", monospace';
-  ctx.fillStyle = isLowPrint ? "#FFFFFF" : "#E4E8F0";
-  ctx.fillText(`#${card.printNumber}`, leftCx, valueY, bw * 0.44);
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.fillStyle = `${morph.highlight}A6`;
+  ctx.fillText("KAGERA · ARCHIVE EDITION", CARD_W / 2, 232);
 
-  // RIGHT STAT: WISHLISTS (focal hero stat)
-  ctx.font = 'bold 10px "JetBrains Mono", "DejaVu Sans Mono", monospace';
-  ctx.fillStyle = card.isWishlisted ? "#FF8496" : "#8B93A3";
-  ctx.fillText("WISHLISTS", rightCx, labelY);
+  ctx.fillStyle = `${char.bgColors[2]}70`;
+  ctx.fillRect(CARD_W / 2 - 36, 422, 72, 1.5);
 
-  // Measure heart + number together so they center cleanly
-  const countStr = String(card.wishlistCount);
-  ctx.font = 'bold 18px "DejaVu Sans", sans-serif';
-  const heartW = ctx.measureText("♥").width;
-  ctx.font = 'bold 21px "JetBrains Mono", "DejaVu Sans Mono", monospace';
-  const numW = ctx.measureText(countStr).width;
-  const gap = 5;
-  const totalW = heartW + gap + numW;
-  const startX = rightCx - totalW / 2;
+  ctx.font = `500 13px ${FONT_MONO}`;
+  ctx.fillStyle = "rgba(188, 196, 214, 0.68)";
+  ctx.fillText("ARTWORK UNASSIGNED", CARD_W / 2, 454);
+
+  ctx.font = `400 12px ${FONT_SANS}`;
+  ctx.fillStyle = "rgba(154, 163, 181, 0.56)";
+  ctx.fillText("Assign 2D art in the Art Roster tab", CARD_W / 2, 480);
+
+  ctx.restore();
+}
+
+let cachedPaperTile: Canvas | null = null;
+
+function getNodeSketchbookPaperTile(): Canvas {
+  if (cachedPaperTile) return cachedPaperTile;
+  const size = 256;
+  const c = createCanvas(size, size);
+  const gctx = c.getContext("2d");
+  const img = gctx.createImageData(size, size);
+
+  let seed = 9021077;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const rowWave = Math.sin((y / size) * Math.PI * 16) * 4;
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const fineNoise = (rand() - 0.5) * 44;
+      const colWave = Math.cos((x / size) * Math.PI * 14) * 3.5;
+      const speck = rand() > 0.985 ? (rand() > 0.5 ? 26 : -26) : 0;
+      const lum = Math.max(0, Math.min(255, Math.round(128 + fineNoise + rowWave + colWave + speck)));
+      img.data[idx] = Math.min(255, lum + 3);
+      img.data[idx + 1] = lum;
+      img.data[idx + 2] = Math.max(0, lum - 4);
+      img.data[idx + 3] = 255;
+    }
+  }
+  gctx.putImageData(img, 0, 0);
+  cachedPaperTile = c;
+  return c;
+}
+
+function applyNodePainterlyArtworkPass(artCanvas: Canvas, finish: ArtFinishId): void {
+  if (finish === "raw_original") return;
+  const ctx = artCanvas.getContext("2d");
+  const w = artCanvas.width;
+  const h = artCanvas.height;
+  const isWarmInk = finish === "warm_ink";
+
+  // 1. Subtle 1.5px / 1.8px RGB chromatic aberration matching web painterlyPost.ts
+  try {
+    const srcData = ctx.getImageData(0, 0, w, h);
+    const shifted = applySubtleChromaticAberrationRgba(
+      srcData.data,
+      w,
+      h,
+      isWarmInk ? 1.8 : 1.5,
+      isWarmInk ? 0.62 : 0.48
+    );
+    const outImg = ctx.createImageData(w, h);
+    outImg.data.set(shifted);
+    ctx.putImageData(outImg, 0, 0);
+  } catch {
+    // Graceful skip if pixel buffer fails
+  }
+
+  // 2. Highlight halation bloom
+  try {
+    const halation = createCanvas(Math.round(w / 2), Math.round(h / 2));
+    const hctx = halation.getContext("2d");
+    hctx.imageSmoothingEnabled = true;
+    hctx.filter = "brightness(1.06) contrast(1.42) blur(7px)";
+    hctx.drawImage(artCanvas, 0, 0, halation.width, halation.height);
+    hctx.filter = "none";
+    hctx.globalCompositeOperation = "source-atop";
+    hctx.fillStyle = isWarmInk ? "rgba(255, 198, 168, 0.28)" : "rgba(255, 214, 196, 0.20)";
+    hctx.fillRect(0, 0, halation.width, halation.height);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = isWarmInk ? 0.28 : 0.2;
+    ctx.drawImage(halation, 0, 0, w, h);
+    ctx.restore();
+  } catch {
+    // Graceful skip
+  }
+
+  // 3. Editorial Color Grading (lifted matte shadows + warm soft-light grade)
+  ctx.save();
+  ctx.globalCompositeOperation = "lighten";
+  ctx.fillStyle = isWarmInk ? "rgba(32, 22, 28, 0.92)" : "rgba(22, 18, 26, 0.85)";
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.globalCompositeOperation = "soft-light";
+  const warmGrade = ctx.createLinearGradient(0, 0, w, h);
+  if (isWarmInk) {
+    warmGrade.addColorStop(0, "rgba(255, 206, 174, 0.24)");
+    warmGrade.addColorStop(0.55, "rgba(240, 180, 166, 0.14)");
+    warmGrade.addColorStop(1, "rgba(58, 36, 48, 0.26)");
+  } else {
+    warmGrade.addColorStop(0, "rgba(255, 222, 202, 0.14)");
+    warmGrade.addColorStop(0.55, "rgba(244, 214, 210, 0.08)");
+    warmGrade.addColorStop(1, "rgba(42, 34, 48, 0.18)");
+  }
+  ctx.fillStyle = warmGrade;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+function applyNodeMattePaperGrainOverlay(
+  ctx: SKRSContext2D,
+  width: number,
+  height: number,
+  finish: ArtFinishId,
+  stars: number
+): void {
+  if (finish === "raw_original") return;
+  const tile = getNodeSketchbookPaperTile();
+  const pattern = ctx.createPattern(tile, "repeat");
+  if (!pattern) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "soft-light";
+  const baseAlpha = finish === "warm_ink" ? 0.44 : 0.34;
+  ctx.globalAlpha = stars === 1 ? Math.min(0.58, baseAlpha + 0.14) : baseAlpha;
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+}
+
+function drawMatteCardstockAndVignette(
+  ctx: SKRSContext2D,
+  morph: MorphPalette,
+  stars: number
+): void {
+  if (morph.id !== "default_silver") {
+    const edgeGrad = ctx.createRadialGradient(
+      CARD_W * 0.5,
+      CARD_H * 0.42,
+      CARD_W * 0.34,
+      CARD_W * 0.5,
+      CARD_H * 0.5,
+      CARD_H * 0.66
+    );
+    edgeGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+    edgeGrad.addColorStop(0.65, "rgba(0, 0, 0, 0)");
+    edgeGrad.addColorStop(1, morph.edgeTint);
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(0, 0, CARD_W, CARD_H);
+    ctx.restore();
+  }
+
+  const topScrim = ctx.createLinearGradient(0, 0, 0, 120);
+  topScrim.addColorStop(0, "rgba(10, 9, 14, 0.38)");
+  topScrim.addColorStop(1, "rgba(10, 9, 14, 0)");
+  ctx.fillStyle = topScrim;
+  ctx.fillRect(0, 0, CARD_W, 120);
+
+  const bottomVignette = ctx.createLinearGradient(0, 470, 0, CARD_H);
+  bottomVignette.addColorStop(0, "rgba(10, 9, 14, 0)");
+  bottomVignette.addColorStop(0.32, "rgba(10, 9, 14, 0.26)");
+  bottomVignette.addColorStop(0.62, "rgba(10, 9, 14, 0.72)");
+  bottomVignette.addColorStop(0.84, "rgba(10, 9, 14, 0.91)");
+  bottomVignette.addColorStop(1, "rgba(10, 9, 14, 0.97)");
+  ctx.fillStyle = bottomVignette;
+  ctx.fillRect(0, 470, CARD_W, CARD_H - 470);
+
+  if (stars === 1) {
+    const worn = ctx.createRadialGradient(
+      CARD_W / 2,
+      CARD_H / 2,
+      CARD_W * 0.35,
+      CARD_W / 2,
+      CARD_H / 2,
+      CARD_H * 0.62
+    );
+    worn.addColorStop(0, "rgba(22, 18, 14, 0)");
+    worn.addColorStop(1, "rgba(18, 15, 12, 0.42)");
+    ctx.fillStyle = worn;
+    ctx.fillRect(0, 0, CARD_W, CARD_H);
+  } else if (stars === 2) {
+    const weathered = ctx.createRadialGradient(
+      CARD_W / 2,
+      CARD_H / 2,
+      CARD_W * 0.42,
+      CARD_W / 2,
+      CARD_H / 2,
+      CARD_H * 0.64
+    );
+    weathered.addColorStop(0, "rgba(18, 16, 14, 0)");
+    weathered.addColorStop(1, "rgba(18, 16, 14, 0.22)");
+    ctx.fillStyle = weathered;
+    ctx.fillRect(0, 0, CARD_W, CARD_H);
+  }
+}
+
+function drawMinimalistFrame(
+  ctx: SKRSContext2D,
+  frameId: FrameId,
+  m: MorphPalette,
+  stars: number,
+  timeSec: number
+): void {
+  const foilGrad = ctx.createLinearGradient(0, 0, CARD_W, CARD_H);
+  foilGrad.addColorStop(0, m.highlight);
+  foilGrad.addColorStop(0.35, m.mid);
+  foilGrad.addColorStop(0.68, m.highlight);
+  foilGrad.addColorStop(1, m.shadow);
+
+  ctx.save();
+
+  if (frameId === "common_silver") {
+    traceRoundedRect(ctx, 1.5, 1.5, CARD_W - 3, CARD_H - 3, CARD_RADIUS - 1);
+    ctx.strokeStyle = `${m.mid}90`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    traceRoundedRect(ctx, 11, 11, CARD_W - 22, CARD_H - 22, CARD_RADIUS - 8);
+    ctx.strokeStyle = `${m.highlight}33`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  } else if (frameId === "retro_rpg") {
+    traceRoundedRect(ctx, 14, 14, CARD_W - 28, CARD_H - 28, 14);
+    ctx.strokeStyle = foilGrad;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    traceRoundedRect(ctx, 21, 21, CARD_W - 42, CARD_H - 42, 10);
+    ctx.strokeStyle = `${m.highlight}70`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const corners = [
+      [18, 18],
+      [CARD_W - 18, 18],
+      [18, CARD_H - 18],
+      [CARD_W - 18, CARD_H - 18],
+    ];
+    for (const [cx, cy] of corners) {
+      drawDiamond(ctx, cx, cy, 4.5, m.highlight);
+    }
+  } else if (frameId === "arcade_cabinet") {
+    const inset = 18;
+    const arm = 44;
+    ctx.strokeStyle = foilGrad;
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = "square";
+
+    ctx.beginPath();
+    ctx.moveTo(inset, inset + arm);
+    ctx.lineTo(inset, inset);
+    ctx.lineTo(inset + arm, inset);
+    ctx.moveTo(CARD_W - inset - arm, inset);
+    ctx.lineTo(CARD_W - inset, inset);
+    ctx.lineTo(CARD_W - inset, inset + arm);
+    ctx.moveTo(inset, CARD_H - inset - arm);
+    ctx.lineTo(inset, CARD_H - inset);
+    ctx.lineTo(inset + arm, CARD_H - inset);
+    ctx.moveTo(CARD_W - inset - arm, CARD_H - inset);
+    ctx.lineTo(CARD_W - inset, CARD_H - inset);
+    ctx.lineTo(CARD_W - inset, CARD_H - inset - arm);
+    ctx.stroke();
+
+    ctx.strokeStyle = `${m.highlight}66`;
+    ctx.lineWidth = 1;
+    const sub = 24;
+    const sArm = 18;
+    ctx.beginPath();
+    ctx.moveTo(sub, sub + sArm);
+    ctx.lineTo(sub, sub);
+    ctx.lineTo(sub + sArm, sub);
+    ctx.moveTo(CARD_W - sub - sArm, sub);
+    ctx.lineTo(CARD_W - sub, sub);
+    ctx.lineTo(CARD_W - sub, sub + sArm);
+    ctx.moveTo(sub, CARD_H - sub - sArm);
+    ctx.lineTo(sub, CARD_H - sub);
+    ctx.lineTo(sub + sArm, CARD_H - sub);
+    ctx.moveTo(CARD_W - sub - sArm, CARD_H - sub);
+    ctx.lineTo(CARD_W - sub, CARD_H - sub);
+    ctx.lineTo(CARD_W - sub, CARD_H - sub - sArm);
+    ctx.stroke();
+
+    ctx.strokeStyle = `${m.mid}88`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(inset, CARD_H / 2 - 14);
+    ctx.lineTo(inset, CARD_H / 2 + 14);
+    ctx.moveTo(CARD_W - inset, CARD_H / 2 - 14);
+    ctx.lineTo(CARD_W - inset, CARD_H / 2 + 14);
+    ctx.moveTo(CARD_W / 2 - 16, inset);
+    ctx.lineTo(CARD_W / 2 + 16, inset);
+    ctx.stroke();
+  } else if (frameId === "glitch_crt") {
+    ctx.save();
+    ctx.lineWidth = 22;
+    ctx.strokeStyle = "rgba(11, 13, 20, 0.92)";
+    traceRoundedRect(ctx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
+    ctx.stroke();
+    ctx.restore();
+
+    traceRoundedRect(ctx, 1, 1, CARD_W - 2, CARD_H - 2, CARD_RADIUS - 1);
+    ctx.strokeStyle = `${m.shadow}99`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    traceRoundedRect(ctx, 13, 13, CARD_W - 26, CARD_H - 26, 13);
+    ctx.strokeStyle = foilGrad;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else if (frameId === "pixel_shrine") {
+    const inset = 16;
+    ctx.strokeStyle = foilGrad;
+    ctx.lineWidth = 1.8;
+
+    ctx.beginPath();
+    ctx.moveTo(250, inset);
+    ctx.lineTo(inset + 12, inset);
+    ctx.arcTo(inset, inset, inset, inset + 12, 12);
+    ctx.lineTo(inset, CARD_H - inset - 12);
+    ctx.arcTo(inset, CARD_H - inset, inset + 12, CARD_H - inset, 12);
+    ctx.lineTo(CARD_W - inset - 12, CARD_H - inset);
+    ctx.arcTo(CARD_W - inset, CARD_H - inset, CARD_W - inset, CARD_H - inset - 12, 12);
+    ctx.lineTo(CARD_W - inset, inset + 12);
+    ctx.arcTo(CARD_W - inset, inset, CARD_W - inset - 12, inset, 12);
+    ctx.lineTo(350, inset);
+    ctx.stroke();
+
+    ctx.strokeStyle = m.highlight;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(264, 15);
+    ctx.quadraticCurveTo(300, 19, 336, 15);
+    ctx.moveTo(272, 22);
+    ctx.lineTo(328, 22);
+    ctx.moveTo(283, 17);
+    ctx.lineTo(283, 28);
+    ctx.moveTo(317, 17);
+    ctx.lineTo(317, 28);
+    ctx.stroke();
+
+    drawDiamond(ctx, 300, 22, 3, m.mid);
+
+    ctx.strokeStyle = `${m.mid}44`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(inset + 6, 108);
+    ctx.lineTo(inset + 6, 220);
+    ctx.moveTo(CARD_W - inset - 6, 108);
+    ctx.lineTo(CARD_W - inset - 6, 220);
+    ctx.stroke();
+  }
+
+  if (stars >= 4) {
+    const cornerGlow = ctx.createLinearGradient(0, 0, 96, 96);
+    cornerGlow.addColorStop(0, stars === 5 ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.32)");
+    cornerGlow.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.strokeStyle = cornerGlow;
+    ctx.lineWidth = 2;
+    traceRoundedRect(ctx, 1.5, 1.5, CARD_W - 3, CARD_H - 3, CARD_RADIUS - 1);
+    ctx.stroke();
+  }
+
+  if (stars === 5 && timeSec >= 0) {
+    const glintX = ((timeSec * 165) % (CARD_W + 240)) - 120;
+    const topGlint = ctx.createLinearGradient(glintX - 60, 0, glintX + 60, 0);
+    topGlint.addColorStop(0, "rgba(255, 255, 255, 0)");
+    topGlint.addColorStop(0.5, "rgba(255, 250, 224, 0.85)");
+    topGlint.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.strokeStyle = topGlint;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.max(24, glintX - 60), 2);
+    ctx.lineTo(Math.min(CARD_W - 24, glintX + 60), 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawFloatingEditorialUi(
+  ctx: SKRSContext2D,
+  card: OwnedCard,
+  m: MorphPalette,
+  wishlistCount: number,
+  isWishlisted: boolean,
+  timeSec: number
+): void {
+  const char = getCharacterById(card.characterId);
+  const og = isOgCode(card.code);
+  const printTier = getPrintTier(card.printNumber);
+
+  ctx.save();
+
+  // Top-Left OG Badge (3-char codes)
+  if (og) {
+    const bx = 28;
+    const by = 28;
+    const bw = 52;
+    const bh = 28;
+    traceRoundedRect(ctx, bx, by, bw, bh, 7);
+    ctx.fillStyle = "rgba(12, 14, 20, 0.72)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(242, 198, 92, 0.82)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.font = `700 13px ${FONT_MONO}`;
+    ctx.fillStyle = "#F7DA82";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("OG", bx + bw / 2, by + bh / 2 + 0.5);
+  }
+
+  // Top-Right Wishlist Counter
+  const wlLabel = String(wishlistCount);
+  ctx.font = `600 13.5px ${FONT_MONO}`;
+  const textW = ctx.measureText(wlLabel).width;
+  const chipW = Math.ceil(32 + textW + 12);
+  const chipH = 28;
+  const chipX = CARD_W - 28 - chipW;
+  const chipY = 28;
+
+  traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 7);
+  ctx.fillStyle = "rgba(12, 14, 20, 0.72)";
+  ctx.fill();
+  ctx.strokeStyle = isWishlisted ? "rgba(240, 90, 118, 0.85)" : `${m.mid}70`;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  drawVectorHeart(
+    ctx,
+    chipX + 16,
+    chipY + chipH / 2 + 0.5,
+    11,
+    isWishlisted ? "#F25C78" : "#C97A8B"
+  );
+  ctx.fillStyle = isWishlisted ? "#FFFFFF" : "#DCE3F0";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(wlLabel, chipX + 28, chipY + chipH / 2 + 0.5);
+
+  // Morph-tinted hairline divider above character name
+  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 44, 0, CARD_W / 2 + 44, 0);
+  ruleGrad.addColorStop(0, "rgba(255,255,255,0)");
+  ruleGrad.addColorStop(0.5, `${m.highlight}B8`);
+  ruleGrad.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = ruleGrad;
+  ctx.fillRect(CARD_W / 2 - 44, 692, 88, 1.5);
+
+  // Character Name
+  const displayName = char.name.toUpperCase();
+  const nameFontSize = displayName.length > 14 ? 28 : 33;
+  ctx.font = `700 ${nameFontSize}px ${FONT_DISPLAY}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(4, 6, 12, 0.85)";
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = "#F8FAFE";
+  ctx.fillText(displayName, CARD_W / 2, 728, CARD_W - 64);
+
+  // Series subtitle
+  ctx.shadowBlur = 6;
+  ctx.font = `500 13px ${FONT_SANS}`;
+  ctx.fillStyle = "rgba(205, 214, 230, 0.78)";
+  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 755, CARD_W - 80);
+
+  // Bottom Flex Bar: [CODE] • #PRINT • ★★★★★
+  const flexY = 792;
+  const codeStr = `[${card.code.toUpperCase()}]`;
+  const printStr = `#${card.printNumber}`;
+  const sepStr = "•";
+
+  ctx.font = `600 18.5px ${FONT_MONO}`;
+  const codeW = ctx.measureText(codeStr).width;
+  const sepW = ctx.measureText(sepStr).width;
+
+  ctx.font = `700 18.5px ${FONT_MONO}`;
+  const printW = ctx.measureText(printStr).width;
+  const sparkExtra = printTier === "gold" ? 16 : 0;
+
+  const starRadius = 8.8;
+  const starGap = 21.5;
+  const starsW = 4 * starGap + starRadius * 2;
+  const pad = 12;
+
+  const totalFlexW = codeW + pad + sepW + pad + printW + sparkExtra + pad + sepW + pad + starsW;
+  let curX = Math.round((CARD_W - totalFlexW) / 2);
 
   ctx.textAlign = "left";
-  ctx.font = 'bold 18px "DejaVu Sans", sans-serif';
-  ctx.fillStyle = card.isWishlisted ? "#F06478" : "#D67B8B";
-  ctx.fillText("♥", startX, valueY);
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 1;
 
-  ctx.font = 'bold 21px "JetBrains Mono", "DejaVu Sans Mono", monospace';
-  ctx.fillStyle = card.isWishlisted ? "#FFFFFF" : "#E4E8F0";
-  ctx.fillText(countStr, startX + heartW + gap, valueY);
+  ctx.font = `600 18.5px ${FONT_MONO}`;
+  ctx.fillStyle = og ? "#F8DA7E" : "#DCE3F0";
+  ctx.fillText(codeStr, curX, flexY);
+  curX += codeW + pad;
+
+  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
+  ctx.fillText(sepStr, curX, flexY);
+  curX += sepW + pad;
+
+  ctx.font = `700 18.5px ${FONT_MONO}`;
+  if (printTier === "gold") {
+    const goldGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
+    goldGrad.addColorStop(0, "#FFF6C4");
+    goldGrad.addColorStop(0.5, "#F5C445");
+    goldGrad.addColorStop(1, "#C98920");
+    ctx.fillStyle = goldGrad;
+  } else if (printTier === "silver") {
+    const silverGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
+    silverGrad.addColorStop(0, "#FFFFFF");
+    silverGrad.addColorStop(0.55, "#CCD6E6");
+    silverGrad.addColorStop(1, "#8D9AB0");
+    ctx.fillStyle = silverGrad;
+  } else {
+    ctx.fillStyle = "#B6C0D2";
+  }
+  ctx.fillText(printStr, curX, flexY);
+  curX += printW;
+
+  if (printTier === "gold") {
+    const pulse = 4.8 + Math.sin(timeSec * 4.5) * 1.2;
+    ctx.shadowBlur = 0;
+    drawFourPointSparkle(ctx, curX + 8, flexY - 6, pulse, "#FFF3B0");
+    curX += sparkExtra;
+  }
+
+  curX += pad;
+
+  ctx.font = `600 18.5px ${FONT_MONO}`;
+  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
+  ctx.fillText(sepStr, curX, flexY);
+  curX += sepW + pad;
+
+  const starFill =
+    card.stars === 5
+      ? "#F8CE52"
+      : card.stars === 4
+      ? "#EBC05A"
+      : card.stars === 3
+      ? "#D2DAE8"
+      : "#9A9389";
+  const starStroke =
+    card.stars === 5
+      ? "#FFF8D4"
+      : card.stars === 4
+      ? "#FFF2C2"
+      : "rgba(255,255,255,0.45)";
+
+  ctx.shadowBlur = 6;
+  for (let i = 0; i < 5; i++) {
+    const scx = curX + starRadius + i * starGap;
+    drawVectorStar(
+      ctx,
+      scx,
+      flexY - 1,
+      starRadius,
+      starRadius * 0.44,
+      i < card.stars,
+      starFill,
+      starStroke
+    );
+  }
 
   ctx.restore();
 }
 
-function drawCard(
+function drawRefinedAura(
   ctx: SKRSContext2D,
-  card: DropCard,
-  slotIndex: number,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  theme: CardFrameTheme = COMMON_SILVER_THEME
+  aura: AuraId,
+  m: MorphPalette,
+  timeSec: number
 ): void {
-  const outerChamfer = 9;
-  const frameInset = 14;
-  const innerChamfer = 5;
+  if (aura === "none") return;
 
-  const ix = x + frameInset;
-  const iy = y + frameInset;
-  const iw = w - frameInset * 2;
-  const ih = h - frameInset * 2;
-
-  const bannerY = y + 216;
-  const bannerH = 42;
-  const bannerMidY = bannerY + bannerH / 2;
-
-  // 1. Subtle drop shadow behind card
   ctx.save();
-  ctx.translate(-4, 6);
-  buildChamferRectPath(ctx, x, y, w, h, outerChamfer);
-  ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
-  ctx.fill();
-  ctx.restore();
+  if (aura === "holographic_glint") {
+    const sweep = ((timeSec * 0.34) % 1.8) - 0.4;
+    const cx = sweep * (CARD_W + CARD_H);
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    const grad = ctx.createLinearGradient(cx - 170, 0, cx + 170, 260);
+    grad.addColorStop(0, "rgba(255, 255, 255, 0)");
+    grad.addColorStop(0.32, "rgba(255, 168, 224, 0.12)");
+    grad.addColorStop(0.5, "rgba(148, 240, 255, 0.19)");
+    grad.addColorStop(0.68, "rgba(255, 240, 166, 0.13)");
+    grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CARD_W, CARD_H);
+    ctx.restore();
 
-  // 2. Simple brushed silver metallic frame (morph-ready neutral base)
-  ctx.save();
-  buildChamferRectPath(ctx, x, y, w, h, outerChamfer);
-  const frameGrad = ctx.createLinearGradient(x, y, x + w, y + h);
-  frameGrad.addColorStop(0, theme.highlight);
-  frameGrad.addColorStop(0.32, theme.light);
-  frameGrad.addColorStop(0.65, theme.mid);
-  frameGrad.addColorStop(1, theme.shadow);
-  ctx.fillStyle = frameGrad;
-  ctx.fill();
+    const glints = [
+      [74, 154, 0.0],
+      [524, 212, 1.3],
+      [88, 560, 2.4],
+      [512, 520, 3.6],
+    ];
+    for (const [gx, gy, phase] of glints) {
+      const a = Math.max(0.2, Math.sin(timeSec * 2.4 + phase) - 0.25) * 1.0;
+      ctx.globalAlpha = Math.min(0.8, a * 0.75);
+      drawFourPointSparkle(ctx, gx, gy, 7.5, "#FFFFFF");
+    }
+  } else if (aura === "rising_embers") {
+    const motes = [
+      { x: 46, speed: 34, phase: 0.1, r: 3.0 },
+      { x: 92, speed: 24, phase: 1.7, r: 2.0 },
+      { x: 552, speed: 30, phase: 0.9, r: 2.8 },
+      { x: 506, speed: 22, phase: 2.8, r: 2.2 },
+      { x: 68, speed: 28, phase: 4.1, r: 2.4 },
+      { x: 534, speed: 36, phase: 3.2, r: 3.2 },
+      { x: 124, speed: 19, phase: 5.0, r: 1.8 },
+      { x: 478, speed: 21, phase: 1.2, r: 1.8 },
+      { x: 34, speed: 26, phase: 2.3, r: 2.5 },
+      { x: 564, speed: 25, phase: 4.6, r: 2.2 },
+    ];
+    ctx.globalCompositeOperation = "screen";
+    for (const p of motes) {
+      const yProgress = ((timeSec * p.speed + p.phase * 110) % 720) / 720;
+      const py = 740 - yProgress * 690;
+      const px = p.x + Math.sin(timeSec * 1.1 + p.phase) * 14;
+      const fade = Math.sin(yProgress * Math.PI);
+      const glow = ctx.createRadialGradient(px, py, 0, px, py, p.r * 3.4);
+      glow.addColorStop(0, `rgba(255, 240, 190, ${0.78 * fade})`);
+      glow.addColorStop(0.45, `rgba(245, 190, 96, ${0.32 * fade})`);
+      glow.addColorStop(1, "rgba(245, 190, 96, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(px, py, p.r * 3.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (aura === "crackling_lightning") {
+    const perimeter = (CARD_W + CARD_H) * 2;
+    const drawOrbAlongRim = (offset: number) => {
+      const dist = (timeSec * 360 + offset) % perimeter;
+      let ex = 0;
+      let ey = 0;
+      if (dist < CARD_W) {
+        ex = dist;
+        ey = 14;
+      } else if (dist < CARD_W + CARD_H) {
+        ex = CARD_W - 14;
+        ey = dist - CARD_W;
+      } else if (dist < CARD_W * 2 + CARD_H) {
+        ex = CARD_W - (dist - CARD_W - CARD_H);
+        ey = CARD_H - 14;
+      } else {
+        ex = 14;
+        ey = CARD_H - (dist - CARD_W * 2 - CARD_H);
+      }
+      ctx.globalCompositeOperation = "screen";
+      const glow = ctx.createRadialGradient(ex, ey, 0, ex, ey, 58);
+      glow.addColorStop(0, `${m.highlight}CC`);
+      glow.addColorStop(0.35, `${m.mid}55`);
+      glow.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 58, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawOrbAlongRim(0);
+    drawOrbAlongRim(perimeter / 2);
+  } else if (aura === "sakura_drift") {
+    const petals = [
+      { x: 54, speed: 46, phase: 0.2, size: 7 },
+      { x: 540, speed: 38, phase: 1.5, size: 6.5 },
+      { x: 96, speed: 34, phase: 3.1, size: 5.5 },
+      { x: 498, speed: 42, phase: 2.2, size: 7 },
+      { x: 42, speed: 32, phase: 4.4, size: 5 },
+      { x: 558, speed: 40, phase: 5.2, size: 6 },
+      { x: 132, speed: 30, phase: 0.8, size: 5 },
+      { x: 466, speed: 35, phase: 3.9, size: 5.5 },
+    ];
+    for (const pt of petals) {
+      const yProg = ((timeSec * pt.speed + pt.phase * 140) % 780) / 780;
+      const py = 20 + yProg * 740;
+      const px = pt.x + Math.sin(timeSec * 1.4 + pt.phase) * 22;
+      const rot = timeSec * 1.1 + pt.phase;
+      const fade = Math.sin(yProg * Math.PI);
 
-  ctx.clip();
-
-  // Top & left light bevel
-  ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
-  ctx.fillRect(x, y, w, 4);
-  ctx.fillRect(x, y, 4, h);
-
-  // Bottom & right shadow bevel
-  ctx.fillStyle = "rgba(0, 0, 0, 0.24)";
-  ctx.fillRect(x, y + h - 4, w, 4);
-  ctx.fillRect(x + w - 4, y, 4, h);
-
-  // Subtle corner miter joins
-  ctx.strokeStyle = "rgba(20, 22, 28, 0.35)";
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(x + 2, y + 2);
-  ctx.lineTo(ix + 2, iy + 2);
-  ctx.moveTo(x + w - 2, y + 2);
-  ctx.lineTo(ix + iw - 2, iy + 2);
-  ctx.moveTo(x + 2, y + h - 2);
-  ctx.lineTo(ix + 2, iy + ih - 2);
-  ctx.moveTo(x + w - 2, y + h - 2);
-  ctx.lineTo(ix + iw - 2, iy + ih - 2);
-  ctx.stroke();
-
-  // Subtle inset trim line running evenly around the silver border
-  buildChamferRectPath(ctx, x + 6, y + 6, w - 12, h - 12, 6);
-  ctx.strokeStyle = theme.groove;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.restore();
-
-  // 3. Inner 3-Zone Content Panel
-  ctx.save();
-  buildChamferRectPath(ctx, ix, iy, iw, ih, innerChamfer);
-  ctx.clip();
-
-  // Zone 1: Artwork Panel
-  const artH = bannerY - iy;
-  const artGrad = ctx.createLinearGradient(ix, iy, ix, bannerY);
-  artGrad.addColorStop(0, "#23262F");
-  artGrad.addColorStop(1, "#16181F");
-  ctx.fillStyle = artGrad;
-  ctx.fillRect(ix, iy, iw, artH);
-
-  // Neutral monogram placeholder (replaced when character art is added)
-  const emblemX = ix + iw / 2;
-  const emblemY = iy + artH / 2 + 4;
-
-  ctx.beginPath();
-  ctx.arc(emblemX, emblemY, 42, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(18, 20, 26, 0.65)";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(182, 189, 199, 0.35)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = theme.accentText;
-  ctx.font = 'bold 42px "Liberation Sans", "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(card.name.charAt(0).toUpperCase(), emblemX, emblemY + 2);
-
-  // Top-left slot number badge (1, 2, 3)
-  drawSlotBadge(ctx, ix + 10, iy + 10, slotIndex + 1, theme);
-
-  // Top-right wishlist highlight tag when the dropping player wishlisted this character
-  if (card.isWishlisted) {
-    drawWishlistedTag(ctx, ix + iw - 10, iy + 11);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(rot);
+      ctx.globalAlpha = 0.72 * fade;
+      ctx.fillStyle = "#FFC4DC";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, pt.size, pt.size * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#FFF0F6";
+      ctx.beginPath();
+      ctx.ellipse(-1.5, -0.5, pt.size * 0.45, pt.size * 0.25, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
-
-  // Zone 2: Middle Title Banner
-  ctx.fillStyle = "#1B1E26";
-  ctx.fillRect(ix, bannerY, iw, bannerH);
-
-  // Crisp silver horizontal dividers above & below Title Banner
-  for (const divY of [bannerY, bannerY + bannerH]) {
-    ctx.fillStyle = theme.outline;
-    ctx.fillRect(ix, divY - 2, iw, 4);
-    const barGrad = ctx.createLinearGradient(ix, divY, ix + iw, divY);
-    barGrad.addColorStop(0, theme.shadow);
-    barGrad.addColorStop(0.25, theme.light);
-    barGrad.addColorStop(0.5, theme.highlight);
-    barGrad.addColorStop(0.75, theme.light);
-    barGrad.addColorStop(1, theme.shadow);
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(ix, divY - 1, iw, 2);
-  }
-
-  // Character Name centered in Title Banner
-  ctx.save();
-  ctx.font = 'bold 20px "Liberation Sans", "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#F5F7FA";
-  ctx.fillText(card.name, ix + iw / 2, bannerMidY + 0.5, iw - 24);
   ctx.restore();
-
-  // Zone 3: Bottom Details Panel (Series + Print & Wishlist Hero Focus + Condition Footer)
-  const infoY = bannerY + bannerH + 2;
-  const infoH = iy + ih - infoY;
-  ctx.fillStyle = "#12141A";
-  ctx.fillRect(ix, infoY, iw, infoH);
-
-  // Series Name centered neatly above the Print & Wishlist panel
-  ctx.save();
-  ctx.font = '500 13px "Liberation Sans", "DejaVu Sans", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#AEB5C2";
-  ctx.fillText(card.series, ix + iw / 2, infoY + 20, iw - 24);
-  ctx.restore();
-
-  // Hero 2-column Print + Wishlist Focus Panel
-  drawPrintAndWishlistPanel(ctx, ix, iw, infoY + 36, card, theme);
-
-  // Flanked Condition Stars Footer
-  drawConditionFooter(ctx, ix, iw, iy + ih - 19, card.condition, theme);
-
-  ctx.restore(); // End inner window clip
-
-  // 4. Crisp inner & outer outlines
-  buildChamferRectPath(ctx, ix, iy, iw, ih, innerChamfer);
-  ctx.strokeStyle = theme.outline;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  buildChamferRectPath(ctx, x, y, w, h, outerChamfer);
-  ctx.strokeStyle = theme.outline;
-  ctx.lineWidth = 2.2;
-  ctx.stroke();
 }
 
-export async function renderDropImage(
-  cards: DropCard[],
-  theme: CardFrameTheme = COMMON_SILVER_THEME
-): Promise<Buffer> {
-  const cardW = 300;
-  const cardH = 420;
-  const gap = 24;
-  const pad = 24;
+export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
+  const {
+    card,
+    wishlistCount,
+    isWishlisted,
+    artwork,
+    crop = DEFAULT_ART_CROP,
+    timeSec = 1.35,
+  } = options;
 
-  const totalW = pad * 2 + cardW * cards.length + gap * Math.max(0, cards.length - 1);
-  const totalH = pad * 2 + cardH;
+  const char = getCharacterById(card.characterId);
+  const morph = getMorphById(card.cosmetics.morph);
+  const artFinish = card.cosmetics.artFinish ?? DEFAULT_ART_FINISH;
 
-  const canvas = createCanvas(totalW, totalH);
+  const canvas = createCanvas(CARD_W, CARD_H);
   const ctx = canvas.getContext("2d");
 
+  ctx.save();
+  traceRoundedRect(ctx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
+  ctx.clip();
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (!artwork) {
+    drawMinimalistUnassignedCardBack(ctx, char, morph);
+  } else {
+    const artLayer = createCanvas(CARD_W, CARD_H);
+    const actx = artLayer.getContext("2d");
+    actx.imageSmoothingEnabled = true;
+    actx.imageSmoothingQuality = "high";
+
+    drawCharacterSceneBackdrop(actx, char);
+    const fit = computeFullArtFitRect(
+      artwork.width,
+      artwork.height,
+      CARD_W,
+      CARD_H,
+      artwork.isTransparent,
+      crop
+    );
+    actx.drawImage(
+      artwork.image,
+      fit.sx,
+      fit.sy,
+      fit.sw,
+      fit.sh,
+      fit.dx,
+      fit.dy,
+      fit.dw,
+      fit.dh
+    );
+
+    applyNodePainterlyArtworkPass(artLayer, artFinish);
+    ctx.drawImage(artLayer, 0, 0);
+  }
+
+  // Morph outer edge grade + top/bottom editorial vignettes + condition aging
+  drawMatteCardstockAndVignette(ctx, morph, card.stars);
+
+  // Equipped collector frame recolored by Morph
+  drawMinimalistFrame(ctx, card.cosmetics.frame, morph, card.stars, timeSec);
+
+  // Floating editorial UI: OG tag, Wishlist count, Name, Series, [CODE] • #PRINT • ★★★★★
+  drawFloatingEditorialUi(ctx, card, morph, wishlistCount, isWishlisted, timeSec);
+
+  // Matte sketchbook paper grain across the full card
+  applyNodeMattePaperGrainOverlay(ctx, CARD_W, CARD_H, artFinish, card.stars);
+
+  // Subtle Aura accents
+  drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);
+
+  ctx.restore();
+  return canvas;
+}
+
+/**
+ * Renders a single 600x840 full-bleed collector card PNG Buffer matching the web studio 1:1.
+ */
+export async function renderSingleCardPng(options: RenderNodeCardOptions): Promise<Buffer> {
+  const canvas = renderCardToCanvas(options);
+  return await canvas.encode("png");
+}
+
+/**
+ * Renders a crisp 3-card horizontal spread PNG Buffer for Discord /drop embeds
+ * with subtle #1, #2, #3 slot indicator pills above each full-art 600x840 card.
+ */
+export async function renderTripleDropSpreadPng(
+  cards: readonly RenderNodeCardOptions[]
+): Promise<Buffer> {
+  const count = Math.max(1, cards.length);
+  const scale = 0.72; // 432x605 per card -> crisp 1384x690 spread well inside Discord preview proportions
+  const drawW = Math.round(CARD_W * scale);
+  const drawH = Math.round(CARD_H * scale);
+  const gap = 24;
+  const padX = 24;
+  const topPad = 48;
+  const bottomPad = 24;
+
+  const totalW = padX * 2 + drawW * count + gap * (count - 1);
+  const totalH = topPad + drawH + bottomPad;
+
+  const spread = createCanvas(totalW, totalH);
+  const ctx = spread.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  // Transparent outer margin so Discord dark/light themes frame the 3 cards cleanly
   ctx.clearRect(0, 0, totalW, totalH);
 
-  cards.forEach((card, i) => {
-    const cx = pad + i * (cardW + gap);
-    const cy = pad;
-    drawCard(ctx, card, i, cx, cy, cardW, cardH, theme);
-  });
+  for (let i = 0; i < cards.length; i++) {
+    const cardCanvas = renderCardToCanvas(cards[i]);
+    const dx = padX + i * (drawW + gap);
+    const dy = topPad;
 
-  return await canvas.encode("png");
+    // Subtle elevation shadow beneath each card
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 8;
+    traceRoundedRect(ctx, dx, dy, drawW, drawH, Math.round(CARD_RADIUS * scale));
+    ctx.fillStyle = "#0B0C11";
+    ctx.fill();
+    ctx.restore();
+
+    ctx.drawImage(cardCanvas, dx, dy, drawW, drawH);
+
+    // Minimalist slot indicator pill above each card matching Claim #1 / #2 / #3 buttons
+    const pillW = 68;
+    const pillH = 26;
+    const pillX = Math.round(dx + (drawW - pillW) / 2);
+    const pillY = 12;
+
+    ctx.save();
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 13);
+    ctx.fillStyle = "rgba(17, 20, 28, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(224, 79, 95, 0.75)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = `700 13px ${FONT_MONO}`;
+    ctx.fillStyle = "#F5F7FB";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`#${i + 1}`, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+    ctx.restore();
+  }
+
+  return await spread.encode("png");
 }

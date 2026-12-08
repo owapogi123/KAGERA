@@ -31,3 +31,24 @@ test("computeFullArtFitRect anchors transparent PNG cutouts to bottom with top h
   assert.ok(cutout.dy >= 50, "expected top headroom above hair");
   assert.ok(cutout.dw <= CARD_W);
 });
+
+test("computeFullArtFitRect applies zoom and vertical pan while keeping full-bleed bounds", () => {
+  const base = computeFullArtFitRect(900, 1600, CARD_W, CARD_H, false, { panY: 0, zoom: 1 });
+  const zoomed = computeFullArtFitRect(900, 1600, CARD_W, CARD_H, false, { panY: 0, zoom: 1.5 });
+  assert.ok(zoomed.sw < base.sw && zoomed.sh < base.sh, "zoom should narrow source crop window");
+  assert.equal(zoomed.dw, CARD_W);
+  assert.equal(zoomed.dh, CARD_H);
+
+  const pannedUp = computeFullArtFitRect(900, 1600, CARD_W, CARD_H, false, {
+    panY: 80,
+    zoom: 1.2,
+  });
+  const pannedTop = computeFullArtFitRect(900, 1600, CARD_W, CARD_H, false, {
+    panY: -100,
+    zoom: 1.2,
+  });
+  assert.equal(pannedTop.sy, 0, "panY -100 should align top of illustration cleanly");
+  assert.ok(pannedUp.sy > pannedTop.sy, "positive panY should shift source crop lower to lift subject");
+  assert.ok(pannedUp.sy + pannedUp.sh <= 1600, "crop must stay within source image height");
+});
+

@@ -4,12 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 3000",
-    "start": "vite preview --host 0.0.0.0 --port 3000",
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
     "build": "vite build",
     "lint": "tsc --noEmit",
     "bot": "tsx src/index.ts",
-    "test": "tsx --test src/web/engine/codes.test.ts src/web/engine/gacha.test.ts src/game.test.ts"
+    "test": "tsx --test src/web/engine/codes.test.ts src/web/engine/gacha.test.ts src/web/engine/cardLayout.test.ts src/web/engine/painterlyPost.test.ts src/web/engine/animeArtFinder.test.ts src/server/imageProxy.test.ts src/server/economyService.test.ts src/server/discordBot.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -18,11 +18,15 @@
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",
     "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/express": "^5.0.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "better-sqlite3": "^13.2.0",
     "discord.js": "^14.28.1",
     "dotenv": "^18.0.10",
+    "express": "^5.3.0",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

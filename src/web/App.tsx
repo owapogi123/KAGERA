@@ -1,81 +1,280 @@
-import { useEffect, useState } from "react";
+import { Coins, Loader2, Ticket } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ArtRosterView } from "./components/ArtRosterView";
 import { CollectionView } from "./components/CollectionView";
 import { DropView } from "./components/DropView";
+import { InventoryView } from "./components/InventoryView";
+import { ShopView } from "./components/ShopView";
 import { WishlistView } from "./components/WishlistView";
 import { WorkshopView } from "./components/WorkshopView";
 import {
-  CLAIM_GEMS_AMOUNT,
-  type CardCosmetics,
-  type GachaState,
-  boostPrintCounters,
-  claimDropSlot,
-  performSinglePull,
-  performThreeCardDrop,
-  toggleCharacterWishlist,
-  updateCardCosmetics,
-  updateCardPortrait,
-} from "./engine/gacha";
+  type ClientWorkshopAction,
+  activateWishlistCharmApi,
+  applyWorkshopCosmeticApi,
+  batchUpdateRosterArtApi,
+  burnCardsApi,
+  buyShopItemApi,
+  claimDailyApi,
+  claimDropSlotApi,
+  fetchStateApi,
+  singlePullApi,
+  toggleWishlistApi,
+  tripleDropApi,
+  updateCardPortraitApi,
+  updateRosterArtApi,
+  updateRosterCropApi,
+  upgradeCardStarApi,
+} from "./engine/apiClient";
+import type { ArtCropConfig } from "./engine/cardLayout";
+import type { AggregatedBurnPayout } from "./engine/economy";
+import { type GachaState, type OwnedCard, createEmptyState } from "./engine/gacha";
 import { playRetroSfx } from "./engine/sound";
-import { clearGachaState, loadGachaState, saveGachaState } from "./engine/storage";
 
-type TabId = "drop" | "collection" | "workshop" | "wishlist";
+type TabId = "drop" | "collection" | "inventory" | "workshop" | "shop" | "roster" | "wishlist";
 
 const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "drop", label: "Drop" },
   { id: "collection", label: "Collection" },
+  { id: "inventory", label: "Inventory" },
   { id: "workshop", label: "Workshop" },
+  { id: "shop", label: "Shop" },
+  { id: "roster", label: "Art Roster" },
   { id: "wishlist", label: "Wishlist" },
 ];
 
 export function App() {
-  const [state, setState] = useState<GachaState>(() => loadGachaState());
+  const [state, setState] = useState<GachaState>(() => createEmptyState());
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
+  const [isLoadingState, setIsLoadingState] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("drop");
-  const [selectedCardCode, setSelectedCardCode] = useState<string | null>(
-    () => loadGachaState().cards[0]?.code ?? null
-  );
+  const [selectedCardCode, setSelectedCardCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
+  const syncState = useCallback((next: GachaState) => {
+    setState(next);
+    setServerTimeOffsetMs(next.serverNow - Date.now());
+    setSelectedCardCode((prev) => {
+      if (prev && next.cards.some((c) => c.code === prev)) return prev;
+      return next.cards[0]?.code ?? null;
+    });
+  }, []);
+
   useEffect(() => {
-    saveGachaState(state);
-  }, [state]);
+    let active = true;
+    fetchStateApi()
+      .then(({ state: loaded }) => {
+        if (!active) return;
+        syncState(loaded);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorMessage(err instanceof Error ? err.message : "Failed to load KAGERA database.");
+      })
+      .finally(() => {
+        if (active) setIsLoadingState(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [syncState]);
 
-  const handleClaimGems = () => {
+  const handleClaimDaily = async () => {
+    setBusyAction("daily");
     setErrorMessage(null);
-    setState((prev) => ({ ...prev, gems: prev.gems + CLAIM_GEMS_AMOUNT }));
-    playRetroSfx("gems", soundEnabled);
-  };
-
-  const handleSinglePull = () => {
-    const result = performSinglePull(state);
-    if ("error" in result) {
-      setErrorMessage(result.error);
-      return;
+    try {
+      const res = await claimDailyApi();
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not claim daily reward.");
+    } finally {
+      setBusyAction(null);
     }
-    setErrorMessage(null);
-    setState(result.state);
-    setSelectedCardCode(result.pulledCard.code);
-    playRetroSfx(result.pulledCard.stars === 5 ? "mint" : "drop", soundEnabled);
   };
 
-  const handleThreeCardDrop = () => {
-    const result = performThreeCardDrop(state);
-    if ("error" in result) {
-      setErrorMessage(result.error);
-      return;
+  const handleThreeCardDrop = async (useDropPass: boolean) => {
+    setBusyAction("triple_drop");
+    setErrorMessage(null);
+    try {
+      const res = await tripleDropApi(useDropPass);
+      syncState(res.state);
+      const hasMint = res.drop.some((s) => s.card.stars === 5);
+      playRetroSfx(hasMint ? "mint" : "drop", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not execute 3-card drop.");
+    } finally {
+      setBusyAction(null);
     }
-    setErrorMessage(null);
-    setState(result.state);
-    const hasMint = result.drop.some((s) => s.card.stars === 5);
-    playRetroSfx(hasMint ? "mint" : "drop", soundEnabled);
   };
 
-  const handleClaimSlot = (slotIndex: number) => {
-    const target = state.activeDrop?.find((s) => s.slotIndex === slotIndex);
-    if (!target || target.claimed) return;
-    setState((prev) => claimDropSlot(prev, slotIndex));
-    setSelectedCardCode(target.card.code);
-    playRetroSfx(target.card.stars === 5 ? "mint" : "claim", soundEnabled);
+  const handleSinglePull = async () => {
+    setBusyAction("single_pull");
+    setErrorMessage(null);
+    try {
+      const res = await singlePullApi();
+      syncState(res.state);
+      setSelectedCardCode(res.pulledCard.code);
+      playRetroSfx(res.pulledCard.stars === 5 ? "mint" : "drop", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not execute 1x pull.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClaimSlot = async (slotIndex: number) => {
+    setBusyAction(`claim:${slotIndex}`);
+    setErrorMessage(null);
+    try {
+      const res = await claimDropSlotApi(slotIndex);
+      syncState(res.state);
+      setSelectedCardCode(res.claimedCard.code);
+      playRetroSfx(res.claimedCard.stars === 5 ? "mint" : "claim", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not claim card.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleActivateWishlistCharm = async () => {
+    setBusyAction("wishlist_charm");
+    setErrorMessage(null);
+    try {
+      const res = await activateWishlistCharmApi();
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not activate Wishlist Charm.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBurnCards = async (cardCodes: string[]): Promise<AggregatedBurnPayout | null> => {
+    setBusyAction("burn");
+    setErrorMessage(null);
+    try {
+      const res = await burnCardsApi(cardCodes);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+      return res.payout;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not burn selected cards.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpgradeCardStar = async (cardCode: string): Promise<OwnedCard | null> => {
+    setBusyAction(`upgrade:${cardCode}`);
+    setErrorMessage(null);
+    try {
+      const res = await upgradeCardStarApi(cardCode);
+      syncState(res.state);
+      playRetroSfx("mint", soundEnabled);
+      return res.card;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not polish card star tier.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBuyShopItem = async (shopItemId: string) => {
+    setBusyAction(`shop:${shopItemId}`);
+    setErrorMessage(null);
+    try {
+      const res = await buyShopItemApi(shopItemId);
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Purchase failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyCosmeticAction = async (
+    cardCode: string,
+    action: ClientWorkshopAction
+  ): Promise<boolean> => {
+    setBusyAction("cosmetic");
+    setErrorMessage(null);
+    try {
+      const res = await applyWorkshopCosmeticApi(cardCode, action);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+      return true;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not apply cosmetic.");
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpdatePortrait = useCallback(
+    async (code: string, customPortraitUrl: string | undefined) => {
+      setErrorMessage(null);
+      const res = await updateCardPortraitApi(code, customPortraitUrl);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+    },
+    [soundEnabled, syncState]
+  );
+
+  const handleUpdateRosterArt = useCallback(
+    (characterId: string, artUrl: string | undefined) => {
+      setErrorMessage(null);
+      void updateRosterArtApi(characterId, artUrl)
+        .then(({ state: next }) => {
+          syncState(next);
+          playRetroSfx("equip", soundEnabled);
+        })
+        .catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : "Failed to save roster art.");
+        });
+    },
+    [soundEnabled, syncState]
+  );
+
+  const handleBatchUpdateRosterArt = useCallback(
+    (updates: Record<string, string>) => {
+      void batchUpdateRosterArtApi(updates)
+        .then(({ state: next }) => syncState(next))
+        .catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : "Failed to save fetched art.");
+        });
+    },
+    [syncState]
+  );
+
+  const handleUpdateRosterCrop = useCallback(
+    (characterId: string, patch: Partial<ArtCropConfig> | undefined) => {
+      void updateRosterCropApi(characterId, patch)
+        .then(({ state: next }) => syncState(next))
+        .catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : "Failed to save crop settings.");
+        });
+    },
+    [syncState]
+  );
+
+  const handleToggleWishlist = (characterId: string) => {
+    setErrorMessage(null);
+    void toggleWishlistApi(characterId)
+      .then(({ state: next }) => {
+        syncState(next);
+        playRetroSfx("equip", soundEnabled);
+      })
+      .catch((err) => {
+        setErrorMessage(err instanceof Error ? err.message : "Failed to update wishlist.");
+      });
   };
 
   const handleOpenWorkshop = (cardCode: string) => {
@@ -83,37 +282,11 @@ export function App() {
     setActiveTab("workshop");
   };
 
-  const handleEquipCosmetics = (code: string, patch: Partial<CardCosmetics>) => {
-    setState((prev) => updateCardCosmetics(prev, code, patch));
-    playRetroSfx("equip", soundEnabled);
-  };
-
-  const handleUpdatePortrait = (code: string, customPortraitUrl: string | undefined) => {
-    setState((prev) => updateCardPortrait(prev, code, customPortraitUrl));
-    playRetroSfx("equip", soundEnabled);
-  };
-
-  const handleToggleWishlist = (characterId: string) => {
-    setState((prev) => toggleCharacterWishlist(prev, characterId));
-    playRetroSfx("equip", soundEnabled);
-  };
-
-  const handleBoostPrints = (delta: number) => {
-    setState((prev) => boostPrintCounters(prev, delta));
-  };
-
-  const handleResetSave = () => {
-    const fresh = clearGachaState();
-    setState(fresh);
-    setSelectedCardCode(fresh.cards[0]?.code ?? null);
-    setErrorMessage(null);
-  };
-
   return (
     <div className="flex min-h-screen flex-col bg-[#0C0E13] text-[#EEF1F6]">
-      {/* Strict 1-Row, 3-Zone Top Bar on Desktop; Clean 2-Row Fit on Mobile */}
+      {/* Strict 1-Row Top Bar on Desktop; Clean Scrollable Nav Strip on Mobile */}
       <header className="sticky top-0 z-20 border-b border-[#1E2330] bg-[#0C0E13]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 md:flex-nowrap md:gap-8 md:px-6 md:py-3.5">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 lg:flex-nowrap lg:gap-6 lg:px-6 lg:py-3.5">
           <a
             href="#drop"
             onClick={(e) => {
@@ -127,7 +300,7 @@ export function App() {
 
           <nav
             aria-label="Primary navigation"
-            className="order-3 grid w-full grid-cols-4 border-t border-[#1A1F2B] pt-2 md:order-2 md:flex md:w-auto md:items-center md:gap-7 md:border-t-0 md:pt-0"
+            className="order-3 flex w-full items-center gap-5 overflow-x-auto border-t border-[#1A1F2B] pt-2 pb-0.5 lg:order-2 lg:w-auto lg:gap-6 lg:overflow-visible lg:border-t-0 lg:pt-0 lg:pb-0"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -135,9 +308,12 @@ export function App() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setErrorMessage(null);
+                  }}
                   aria-current={active ? "page" : undefined}
-                  className={`relative py-1.5 text-center text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] md:py-1 md:text-sm ${
+                  className={`relative py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] lg:py-1 lg:text-sm ${
                     active ? "text-white" : "text-[#9AA3B5] hover:text-white"
                   }`}
                 >
@@ -145,7 +321,7 @@ export function App() {
                   {active && (
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-2 -bottom-[11px] h-[2px] bg-[#E04F5F] md:inset-x-0 md:-bottom-[15px]"
+                      className="absolute inset-x-0 -bottom-[2px] h-[2px] bg-[#E04F5F] lg:-bottom-[15px]"
                     />
                   )}
                 </button>
@@ -153,65 +329,136 @@ export function App() {
             })}
           </nav>
 
+          {/* Live SQLite Currency Balance Readout (Click opens Inventory) */}
           <button
             type="button"
-            onClick={handleClaimGems}
-            className="order-2 inline-flex min-h-[36px] items-center justify-center rounded-lg bg-[#E04F5F] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#EE5D6D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F] whitespace-nowrap shrink-0 cursor-pointer md:order-3 md:min-h-[38px] md:px-3.5 md:py-2"
+            onClick={() => {
+              setActiveTab("inventory");
+              setErrorMessage(null);
+            }}
+            aria-label={`Open Inventory — ${state.inventory.gold} Gold and ${state.inventory.tickets} Drop Tickets`}
+            className="order-2 inline-flex min-h-[36px] items-center gap-3 rounded-lg border border-[#252B3B] bg-[#131722] px-3 py-1.5 font-mono text-xs font-semibold text-[#EEF1F6] transition-colors hover:border-[#E04F5F] whitespace-nowrap shrink-0 cursor-pointer lg:order-3"
           >
-            Claim +{CLAIM_GEMS_AMOUNT} Gems
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Coins className="h-3.5 w-3.5 text-[#E8C568]" aria-hidden="true" />
+              <span>{state.inventory.gold.toLocaleString()}</span>
+            </span>
+            <span aria-hidden="true" className="text-[#2D3548]">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Ticket className="h-3.5 w-3.5 text-[#62C8F5]" aria-hidden="true" />
+              <span>{state.inventory.tickets}</span>
+            </span>
           </button>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-7 sm:px-6 sm:py-8">
-        {activeTab === "drop" && (
-          <DropView
-            state={state}
-            errorMessage={errorMessage}
-            soundEnabled={soundEnabled}
-            onToggleSound={() => setSoundEnabled((v) => !v)}
-            onSinglePull={handleSinglePull}
-            onThreeCardDrop={handleThreeCardDrop}
-            onClaimSlot={handleClaimSlot}
-            onOpenWorkshop={handleOpenWorkshop}
-            onBoostPrints={handleBoostPrints}
-          />
+        {errorMessage && activeTab !== "drop" && (
+          <div
+            role="alert"
+            className="mb-6 rounded-lg border border-[#6E2632] bg-[#241117] px-4 py-3 text-sm text-[#FFB5BE]"
+          >
+            {errorMessage}
+          </div>
         )}
 
-        {activeTab === "collection" && (
-          <CollectionView
-            state={state}
-            onOpenWorkshop={handleOpenWorkshop}
-            onGoToDrop={() => setActiveTab("drop")}
-          />
-        )}
+        {isLoadingState ? (
+          <div className="flex flex-col items-center justify-center py-24 text-sm text-[#9AA3B5]">
+            <Loader2 className="mb-3 h-6 w-6 animate-spin text-[#E04F5F]" aria-hidden="true" />
+            <span>Loading collector ledger from SQLite...</span>
+          </div>
+        ) : (
+          <>
+            {activeTab === "drop" && (
+              <DropView
+                state={state}
+                serverTimeOffsetMs={serverTimeOffsetMs}
+                errorMessage={errorMessage}
+                busyAction={busyAction}
+                soundEnabled={soundEnabled}
+                onToggleSound={() => setSoundEnabled((v) => !v)}
+                onSinglePull={handleSinglePull}
+                onThreeCardDrop={handleThreeCardDrop}
+                onClaimSlot={handleClaimSlot}
+                onOpenWorkshop={handleOpenWorkshop}
+                onGoToInventory={() => setActiveTab("inventory")}
+                onGoToShop={() => setActiveTab("shop")}
+              />
+            )}
 
-        {activeTab === "workshop" && (
-          <WorkshopView
-            state={state}
-            selectedCardCode={selectedCardCode}
-            onSelectCard={setSelectedCardCode}
-            onEquipCosmetics={handleEquipCosmetics}
-            onUpdatePortrait={handleUpdatePortrait}
-            onGoToDrop={() => setActiveTab("drop")}
-          />
-        )}
+            {activeTab === "collection" && (
+              <CollectionView
+                state={state}
+                busyAction={busyAction}
+                onOpenWorkshop={handleOpenWorkshop}
+                onBurnCards={handleBurnCards}
+                onUpgradeCardStar={handleUpgradeCardStar}
+                onGoToDrop={() => setActiveTab("drop")}
+                onGoToInventory={() => setActiveTab("inventory")}
+              />
+            )}
 
-        {activeTab === "wishlist" && (
-          <WishlistView state={state} onToggleWishlist={handleToggleWishlist} />
+            {activeTab === "inventory" && (
+              <InventoryView
+                state={state}
+                serverTimeOffsetMs={serverTimeOffsetMs}
+                busyAction={busyAction}
+                onClaimDaily={handleClaimDaily}
+                onActivateWishlistCharm={handleActivateWishlistCharm}
+                onOpenWorkshop={handleOpenWorkshop}
+                onGoToShop={() => setActiveTab("shop")}
+                onGoToDrop={() => setActiveTab("drop")}
+              />
+            )}
+
+            {activeTab === "workshop" && (
+              <WorkshopView
+                state={state}
+                selectedCardCode={selectedCardCode}
+                busyAction={busyAction}
+                onSelectCard={setSelectedCardCode}
+                onApplyCosmeticAction={handleApplyCosmeticAction}
+                onUpdatePortrait={handleUpdatePortrait}
+                onGoToDrop={() => setActiveTab("drop")}
+                onGoToShop={() => setActiveTab("shop")}
+              />
+            )}
+
+            {activeTab === "shop" && (
+              <ShopView
+                state={state}
+                busyAction={busyAction}
+                onBuyItem={handleBuyShopItem}
+                onGoToInventory={() => setActiveTab("inventory")}
+                onGoToWorkshop={() => setActiveTab("workshop")}
+              />
+            )}
+
+            {activeTab === "roster" && (
+              <ArtRosterView
+                state={state}
+                onUpdateRosterArt={handleUpdateRosterArt}
+                onBatchUpdateRosterArt={handleBatchUpdateRosterArt}
+                onUpdateRosterCrop={handleUpdateRosterCrop}
+                onGoToDrop={() => setActiveTab("drop")}
+              />
+            )}
+
+            {activeTab === "wishlist" && (
+              <WishlistView state={state} onToggleWishlist={handleToggleWishlist} />
+            )}
+          </>
         )}
       </main>
 
       <footer className="border-t border-[#181C27] py-4">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 text-xs text-[#798296] sm:px-6">
-          <span>Kagera Full-Art 2D Card Prototype · Local save active</span>
-          <button
-            type="button"
-            onClick={handleResetSave}
-            className="text-xs font-medium text-[#9AA3B5] underline-offset-4 hover:text-white hover:underline cursor-pointer"
-          >
-            Reset Prototype Save
-          </button>
+          <span>KAGERA Full-Art 2D Collector · Persistent SQLite Economy</span>
+          <span className="font-mono tabular-nums">
+            {state.cards.length} cards · {state.cosmeticInstances.length} cosmetics
+          </span>
         </div>
       </footer>
     </div>

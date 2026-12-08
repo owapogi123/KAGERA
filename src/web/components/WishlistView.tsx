@@ -41,7 +41,12 @@ export function WishlistView({ state, onToggleWishlist }: WishlistViewProps) {
               className="flex items-center justify-between gap-4 rounded-xl border border-[#1E2330] bg-[#12151E] p-4"
             >
               <div className="flex min-w-0 items-center gap-3.5">
-                <PixelAvatarCanvas characterId={char.id} size={56} />
+                <PixelAvatarCanvas
+                  characterId={char.id}
+                  rosterArtUrls={state.rosterArtUrls}
+                  rosterArtCrops={state.rosterArtCrops}
+                  size={56}
+                />
                 <div className="min-w-0">
                   <h2 className="truncate text-sm font-semibold text-[#F5F7FB]">{char.name}</h2>
                   <p className="truncate text-xs text-[#8F99AC]">{char.series}</p>

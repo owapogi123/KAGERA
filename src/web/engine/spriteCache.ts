@@ -1,9 +1,11 @@
+import { isAllowlistedProxyUrl, toCorsSafeImageUrl } from "./animeArtFinder";
 import { detectTransparencyInRgba } from "./pixelizer";
 
 export interface LoadedArtworkEntry {
   status: "loading" | "loaded" | "error";
   img?: HTMLImageElement;
   isTransparent: boolean;
+  corsSafe?: boolean;
 }
 
 const imageEntries = new Map<string, LoadedArtworkEntry>();
@@ -26,30 +28,63 @@ function isRemoteHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
-function probeTransparency(img: HTMLImageElement): boolean {
+function toFallbackCorsProxyUrl(rawUrl: string): string {
+  const stripped = rawUrl.replace(/^https?:\/\//i, "");
+  return `https://wsrv.nl/?url=${encodeURIComponent(stripped)}&output=webp`;
+}
+
+function probeCanvasReadabilityAndTransparency(img: HTMLImageElement): {
+  corsSafe: boolean;
+  isTransparent: boolean;
+} {
   try {
     const probe = document.createElement("canvas");
     probe.width = 48;
     probe.height = 64;
     const pctx = probe.getContext("2d", { willReadFrequently: true });
-    if (!pctx) return false;
+    if (!pctx) return { corsSafe: true, isTransparent: false };
     pctx.clearRect(0, 0, 48, 64);
     pctx.drawImage(img, 0, 0, 48, 64);
     const data = pctx.getImageData(0, 0, 48, 64).data;
-    return detectTransparencyInRgba(data);
+    return { corsSafe: true, isTransparent: detectTransparencyInRgba(data) };
   } catch {
-    // External host without CORS headers: still renders cleanly as opaque full-bleed 2D art
-    return false;
+    return { corsSafe: false, isTransparent: false };
   }
+}
+
+interface LoadStrategy {
+  src: string;
+  crossOrigin: boolean;
+}
+
+function buildLoadStrategies(url: string): LoadStrategy[] {
+  if (!isRemoteHttpUrl(url)) {
+    return [{ src: url, crossOrigin: false }];
+  }
+
+  const strategies: LoadStrategy[] = [];
+  if (isAllowlistedProxyUrl(url)) {
+    // 1. Verified anime CDNs go straight through same-origin /api/image-proxy for guaranteed CORS-safe pixel read & 3x PNG export
+    strategies.push({ src: toCorsSafeImageUrl(url), crossOrigin: false });
+    strategies.push({ src: url, crossOrigin: true });
+    strategies.push({ src: url, crossOrigin: false });
+  } else {
+    // 2. Arbitrary external URLs: try direct CORS first, then public CORS image proxy fallback, then direct display
+    strategies.push({ src: url, crossOrigin: true });
+    strategies.push({ src: toFallbackCorsProxyUrl(url), crossOrigin: true });
+    strategies.push({ src: url, crossOrigin: false });
+  }
+  return strategies;
 }
 
 /**
  * Loads and caches a full-resolution 2D illustration or transparent PNG render.
- * Supports local bundled paths, data URLs, and external HTTPS image URLs cleanly.
+ * Always prioritizes CORS-safe canvas readability (same-origin proxy or crossOrigin="anonymous")
+ * so Painterly Matte pixel passes and 3x PNG export never break.
  */
 export function getLoadedArtwork(url: string): LoadedArtworkEntry {
   if (!url) {
-    return { status: "error", isTransparent: false };
+    return { status: "error", isTransparent: false, corsSafe: false };
   }
 
   const existing = imageEntries.get(url);
@@ -58,6 +93,7 @@ export function getLoadedArtwork(url: string): LoadedArtworkEntry {
   const entry: LoadedArtworkEntry = {
     status: "loading",
     isTransparent: false,
+    corsSafe: false,
   };
   imageEntries.set(url, entry);
 
@@ -65,40 +101,45 @@ export function getLoadedArtwork(url: string): LoadedArtworkEntry {
     return entry;
   }
 
-  const loadWithCrossOrigin = (useCors: boolean) => {
+  const strategies = buildLoadStrategies(url);
+
+  const tryStrategy = (index: number) => {
+    if (index >= strategies.length) {
+      entry.status = "error";
+      notifySpriteListeners();
+      return;
+    }
+
+    const { src, crossOrigin } = strategies[index];
     const img = new Image();
-    if (useCors && isRemoteHttpUrl(url)) {
+    if (crossOrigin) {
       img.crossOrigin = "anonymous";
     }
     img.decoding = "async";
 
     img.onload = () => {
+      const probe = probeCanvasReadabilityAndTransparency(img);
       entry.status = "loaded";
       entry.img = img;
-      entry.isTransparent = probeTransparency(img);
+      entry.isTransparent = probe.isTransparent;
+      entry.corsSafe = probe.corsSafe;
       notifySpriteListeners();
     };
 
     img.onerror = () => {
-      // Fallback: if remote host rejected CORS preflight, retry without crossOrigin so it still displays
-      if (useCors && isRemoteHttpUrl(url)) {
-        loadWithCrossOrigin(false);
-        return;
-      }
-      entry.status = "error";
-      notifySpriteListeners();
+      tryStrategy(index + 1);
     };
 
-    img.src = url;
+    img.src = src;
   };
 
-  loadWithCrossOrigin(true);
+  tryStrategy(0);
   return entry;
 }
 
 /**
  * Normalizes an uploaded local 2D image (PNG/JPG/WEBP) or clipboard paste at high resolution
- * (up to 900x1260 so 600x840 cards stay razor-sharp, preserving alpha transparency for PNG cutouts).
+ * (up to 900x1260 so 600x840 cards and 3x exports stay razor-sharp, preserving alpha transparency).
  */
 export function prepareUploadedImageDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -133,8 +174,7 @@ export function prepareUploadedImageDataUrl(blob: Blob): Promise<string> {
         ctx.clearRect(0, 0, outW, outH);
         ctx.drawImage(img, 0, 0, outW, outH);
 
-        const isTransparent = probeTransparency(img);
-        // Preserve lossless alpha for transparent cutouts; use high-quality WebP/JPEG for opaque art to keep localStorage fast
+        const { isTransparent } = probeCanvasReadabilityAndTransparency(img);
         const dataUrl = isTransparent
           ? canvas.toDataURL("image/png")
           : canvas.toDataURL("image/webp", 0.92);
@@ -154,8 +194,7 @@ export function prepareUploadedImageDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * Validates and loads an external 2D image URL (PNG/JPG/WEBP) or data URL.
- * Works even when third-party hosts omit CORS headers (falls back cleanly to direct URL rendering).
+ * Validates and preloads an external 2D image URL (PNG/JPG/WEBP) or data URL with CORS safety.
  */
 export function loadPortraitFromUrl(rawUrl: string): Promise<string> {
   const url = rawUrl.trim();
@@ -167,32 +206,40 @@ export function loadPortraitFromUrl(rawUrl: string): Promise<string> {
   }
 
   return new Promise((resolve, reject) => {
-    const attemptLoad = (useCors: boolean) => {
-      const img = new Image();
-      if (useCors && isRemoteHttpUrl(url)) {
-        img.crossOrigin = "anonymous";
-      }
-      img.onload = () => {
-        // Pre-seed cache with this loaded image so it renders immediately
-        const isTransparent = useCors ? probeTransparency(img) : false;
-        imageEntries.set(url, { status: "loaded", img, isTransparent });
-        notifySpriteListeners();
-        resolve(url);
-      };
-      img.onerror = () => {
-        if (useCors && isRemoteHttpUrl(url)) {
-          attemptLoad(false);
-          return;
-        }
+    const strategies = buildLoadStrategies(url);
+
+    const tryStrategy = (index: number) => {
+      if (index >= strategies.length) {
         reject(
           new Error(
             "Could not load image from that URL. Verify the direct image link or upload the file."
           )
         );
+        return;
+      }
+
+      const { src, crossOrigin } = strategies[index];
+      const img = new Image();
+      if (crossOrigin) {
+        img.crossOrigin = "anonymous";
+      }
+      img.onload = () => {
+        const probe = probeCanvasReadabilityAndTransparency(img);
+        imageEntries.set(url, {
+          status: "loaded",
+          img,
+          isTransparent: probe.isTransparent,
+          corsSafe: probe.corsSafe,
+        });
+        notifySpriteListeners();
+        resolve(url);
       };
-      img.src = url;
+      img.onerror = () => {
+        tryStrategy(index + 1);
+      };
+      img.src = src;
     };
 
-    attemptLoad(true);
+    tryStrategy(0);
   });
 }

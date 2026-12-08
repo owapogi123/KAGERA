@@ -1,10 +1,29 @@
-import { ArrowDownWideNarrow, Heart, Sliders } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  Check,
+  CheckCircle2,
+  Flame,
+  Heart,
+  Lock,
+  Sliders,
+  Sparkles,
+  Star,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import { getCharacterById } from "../data/characters";
 import { isOgCode } from "../engine/codes";
 import {
+  type AggregatedBurnPayout,
+  ITEM_CATALOG_MAP,
+  calculateBurnPayout,
+  calculateMultiBurnPayout,
+  getStarUpgradeCost,
+} from "../engine/economy";
+import {
   type CollectionFilter,
   type GachaState,
+  type OwnedCard,
   type SortMode,
   filterAndSortCards,
   getPrintTier,
@@ -15,8 +34,12 @@ import { PixelCardCanvas } from "./PixelCardCanvas";
 
 interface CollectionViewProps {
   state: GachaState;
+  busyAction: string | null;
   onOpenWorkshop: (cardCode: string) => void;
+  onBurnCards: (cardCodes: string[]) => Promise<AggregatedBurnPayout | null>;
+  onUpgradeCardStar: (cardCode: string) => Promise<OwnedCard | null>;
   onGoToDrop: () => void;
+  onGoToInventory: () => void;
 }
 
 const FILTER_OPTIONS: { id: CollectionFilter; label: string }[] = [
@@ -24,12 +47,26 @@ const FILTER_OPTIONS: { id: CollectionFilter; label: string }[] = [
   { id: "og", label: "OG 3-Char" },
   { id: "low_print", label: "Low Print (#1–#9)" },
   { id: "mint", label: "5★ Mint" },
+  { id: "natural_mint", label: "Natural Mint" },
   { id: "wishlisted", label: "Wishlisted" },
 ];
 
-export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: CollectionViewProps) {
+export function CollectionView({
+  state,
+  busyAction,
+  onOpenWorkshop,
+  onBurnCards,
+  onUpgradeCardStar,
+  onGoToDrop,
+  onGoToInventory,
+}: CollectionViewProps) {
   const [filter, setFilter] = useState<CollectionFilter>("all");
   const [sort, setSort] = useState<SortMode>("newest");
+  const [burnMode, setBurnMode] = useState(false);
+  const [selectedForBurn, setSelectedForBurn] = useState<string[]>([]);
+  const [confirmBurnStep, setConfirmBurnStep] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [polishCardCode, setPolishCardCode] = useState<string | null>(null);
 
   const visibleCards = filterAndSortCards(
     state.cards,
@@ -37,6 +74,54 @@ export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: Collection
     sort,
     state.wishlistedCharacterIds
   );
+
+  // Clean out any codes no longer in collection
+  const ownedCodeSet = new Set(state.cards.map((c) => c.code));
+  const validBurnSelection = selectedForBurn.filter((code) => ownedCodeSet.has(code));
+  const selectedBurnCards = state.cards.filter((c) => validBurnSelection.includes(c.code));
+  const burnPreview = calculateMultiBurnPayout(selectedBurnCards);
+
+  const polishCard = polishCardCode
+    ? state.cards.find((c) => c.code === polishCardCode) ?? null
+    : null;
+  const polishCost = polishCard ? getStarUpgradeCost(polishCard.stars) : null;
+
+  const toggleBurnSelection = (card: OwnedCard) => {
+    if (card.frameInstanceId || card.auraInstanceId) return;
+    setConfirmBurnStep(false);
+    setSelectedForBurn((prev) =>
+      prev.includes(card.code) ? prev.filter((c) => c !== card.code) : [...prev, card.code]
+    );
+  };
+
+  const handleConfirmBurn = async () => {
+    if (validBurnSelection.length === 0) return;
+    const payout = await onBurnCards(validBurnSelection);
+    if (payout) {
+      const dustText = Object.entries(payout.dust)
+        .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
+        .join(", ");
+      setStatusNotice(
+        `Burned ${validBurnSelection.length} card${validBurnSelection.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+      );
+      setSelectedForBurn([]);
+      setConfirmBurnStep(false);
+      setBurnMode(false);
+    }
+  };
+
+  const handleConfirmPolish = async () => {
+    if (!polishCard) return;
+    const updated = await onUpgradeCardStar(polishCard.code);
+    if (updated) {
+      setStatusNotice(
+        `Polished [${updated.code}] to ${updated.stars}★ ${getStarLabel(updated.stars, updated.isNaturalMint)}.`
+      );
+      if (updated.stars >= 5) {
+        setPolishCardCode(null);
+      }
+    }
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -46,12 +131,32 @@ export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: Collection
             Collection
           </h1>
           <p className="text-sm text-[#9AA3B5] tabular-nums">
-            {visibleCards.length} of {state.cards.length} cards shown · Click any card to customize
-            in Workshop
+            {visibleCards.length} of {state.cards.length} cards shown · Burn duplicates for Star
+            Dust &amp; Gold, or Polish cards up to 5★
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {state.cards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBurnMode((v) => !v);
+                setSelectedForBurn([]);
+                setConfirmBurnStep(false);
+              }}
+              aria-pressed={burnMode}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                burnMode
+                  ? "border-[#E04F5F] bg-[#29131B] text-[#FF9EA9]"
+                  : "border-[#2B3245] bg-[#151924] text-[#EEF1F6] hover:border-[#E04F5F]"
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5 text-[#E04F5F]" aria-hidden="true" />
+              <span>{burnMode ? "Exit Burn Mode" : "Burn Cards"}</span>
+            </button>
+          )}
+
           <div
             role="group"
             aria-label="Filter collection"
@@ -63,7 +168,7 @@ export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: Collection
                 type="button"
                 onClick={() => setFilter(opt.id)}
                 aria-pressed={filter === opt.id}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   filter === opt.id
                     ? "bg-[#23293A] text-white"
                     : "text-[#9AA3B5] hover:text-white"
@@ -93,12 +198,52 @@ export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: Collection
         </div>
       </section>
 
+      {statusNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#273E31] bg-[#121F18] px-4 py-3 text-xs text-[#9AE6B4]"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{statusNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={onGoToInventory}
+            className="font-semibold text-white underline-offset-4 hover:underline cursor-pointer"
+          >
+            View Inventory
+          </button>
+        </div>
+      )}
+
+      {burnMode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#5B2530] bg-[#1C1116] px-4 py-3 text-xs text-[#F5CCD2]">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-white">
+              Burn Mode Active — Select unequipped cards to permanently dismantle
+            </p>
+            <p className="text-[#D4A4AC]">
+              Each burned card awards Gold, Ink Essence, and matching-tier Star Dust (with bonus
+              payouts for low prints #1–#99). Cards with equipped Frames or Auras are protected.
+            </p>
+          </div>
+          {validBurnSelection.length > 0 && (
+            <span className="font-mono font-semibold text-white tabular-nums">
+              {validBurnSelection.length} selected
+            </span>
+          )}
+        </div>
+      )}
+
       {visibleCards.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-[#1E2330] bg-[#11141C] px-6 py-16 text-center">
-          <h2 className="text-base font-semibold text-[#F5F7FB]">No matching cards</h2>
-          <p className="mt-1 text-sm text-[#8F99AC]">
+          <h2 className="text-base font-semibold text-[#F5F7FB]">
+            {state.cards.length === 0 ? "Your collection is empty" : "No matching cards"}
+          </h2>
+          <p className="mt-1 max-w-md text-sm text-[#8F99AC]">
             {state.cards.length === 0
-              ? "Run a drop to collect your first full-art cards."
+              ? "New accounts start cleanly at 0 cards. Run a Free 3-Card Drop or claim Daily Drop Tickets to pull your first full-art cards."
               : "Try switching filters or pulling more cards."}
           </p>
           <button
@@ -117,66 +262,370 @@ export function CollectionView({ state, onOpenWorkshop, onGoToDrop }: Collection
             const isWishlisted = state.wishlistedCharacterIds.includes(char.id);
             const printTier = getPrintTier(card.printNumber);
             const og = isOgCode(card.code);
+            const hasEquippedCosmetic = Boolean(card.frameInstanceId || card.auraInstanceId);
+            const isBurnSelected = validBurnSelection.includes(card.code);
+            const cardBurnPayout = calculateBurnPayout(card.stars, card.printNumber);
 
             return (
-              <article key={card.code} className="flex flex-col items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenWorkshop(card.code)}
-                  className="group relative transition-transform duration-150 hover:-translate-y-1 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] cursor-pointer"
-                  aria-label={`Open ${char.name} (${card.code}) in Cosmetic Workshop`}
-                >
-                  <PixelCardCanvas
-                    card={card}
-                    wishlistCount={wlCount}
-                    isWishlisted={isWishlisted}
-                    size="sm"
-                    animate={card.cosmetics.aura !== "none" || card.stars === 5}
-                  />
-                </button>
-
-                <div className="flex w-full max-w-[250px] items-center justify-between gap-2 px-1">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F7FB]">
-                      <span className="truncate">{char.name}</span>
-                      {isWishlisted && (
-                        <Heart
-                          className="h-3.5 w-3.5 shrink-0 fill-[#F05A76] text-[#F05A76]"
-                          aria-label="Wishlisted"
-                        />
-                      )}
-                    </div>
-                    <p className="font-mono text-xs text-[#9AA3B5] tabular-nums">
-                      <span className={og ? "text-[#FFE27A]" : "text-[#CFD6E3]"}>{card.code}</span>{" "}
-                      ·{" "}
-                      <span
-                        className={
-                          printTier === "gold"
-                            ? "text-[#F5C445]"
-                            : printTier === "silver"
-                            ? "text-[#DCE4F2]"
-                            : "text-[#9AA3B5]"
-                        }
-                      >
-                        #{card.printNumber}
-                      </span>{" "}
-                      · {card.stars}★ {getStarLabel(card.stars)}
-                    </p>
-                  </div>
-
+              <article
+                key={card.code}
+                data-testid={`collection-card-${card.code}`}
+                className="flex flex-col items-center gap-3"
+              >
+                <div className="relative">
                   <button
                     type="button"
-                    onClick={() => onOpenWorkshop(card.code)}
-                    aria-label={`Customize ${char.name} ${card.code}`}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-[#252B3B] bg-[#141824] px-2.5 py-1.5 text-xs font-medium text-[#D6DCE8] transition-colors hover:border-[#E04F5F] hover:text-white cursor-pointer"
+                    onClick={() => {
+                      if (burnMode) {
+                        toggleBurnSelection(card);
+                      } else {
+                        onOpenWorkshop(card.code);
+                      }
+                    }}
+                    disabled={burnMode && hasEquippedCosmetic}
+                    className={`group relative block rounded-xl transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] ${
+                      burnMode && hasEquippedCosmetic
+                        ? "opacity-55 cursor-not-allowed"
+                        : "hover:-translate-y-1 cursor-pointer"
+                    } ${isBurnSelected ? "ring-2 ring-[#E04F5F] ring-offset-2 ring-offset-[#0C0E13]" : ""}`}
+                    aria-label={
+                      burnMode
+                        ? hasEquippedCosmetic
+                          ? `${char.name} (${card.code}) has equipped cosmetics and cannot be burned`
+                          : `${isBurnSelected ? "Deselect" : "Select"} ${char.name} (${card.code}) for burning`
+                        : `Open ${char.name} (${card.code}) in Cosmetic Workshop`
+                    }
                   >
-                    <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Edit</span>
+                    <PixelCardCanvas
+                      card={card}
+                      wishlistCount={wlCount}
+                      isWishlisted={isWishlisted}
+                      rosterArtUrls={state.rosterArtUrls}
+                      rosterArtCrops={state.rosterArtCrops}
+                      size="sm"
+                      animate={card.cosmetics.aura !== "none" || card.stars === 5}
+                    />
+
+                    {burnMode && (
+                      <span
+                        className={`absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold shadow-sm ${
+                          hasEquippedCosmetic
+                            ? "bg-[#11141C]/90 text-[#E8C568] border border-[#4E4224]"
+                            : isBurnSelected
+                            ? "bg-[#E04F5F] text-white"
+                            : "bg-[#11141C]/85 text-[#D6DCE8] border border-[#2C3347]"
+                        }`}
+                      >
+                        {hasEquippedCosmetic ? (
+                          <>
+                            <Lock className="h-3 w-3" aria-hidden="true" />
+                            <span>Equipped</span>
+                          </>
+                        ) : isBurnSelected ? (
+                          <>
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Burn</span>
+                          </>
+                        ) : (
+                          <span>Select</span>
+                        )}
+                      </span>
+                    )}
                   </button>
+                </div>
+
+                <div className="flex w-full max-w-[250px] flex-col gap-2 px-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F7FB]">
+                        <span className="truncate">{char.name}</span>
+                        {isWishlisted && (
+                          <Heart
+                            className="h-3.5 w-3.5 shrink-0 fill-[#F05A76] text-[#F05A76]"
+                            aria-label="Wishlisted"
+                          />
+                        )}
+                      </div>
+                      <p className="font-mono text-xs text-[#9AA3B5] tabular-nums">
+                        <span className={og ? "text-[#FFE27A]" : "text-[#CFD6E3]"}>
+                          {card.code}
+                        </span>{" "}
+                        ·{" "}
+                        <span
+                          className={
+                            printTier === "gold"
+                              ? "text-[#F5C445]"
+                              : printTier === "silver"
+                              ? "text-[#DCE4F2]"
+                              : "text-[#9AA3B5]"
+                          }
+                        >
+                          #{card.printNumber}
+                        </span>{" "}
+                        ·{" "}
+                        <span
+                          className={
+                            card.stars === 5
+                              ? card.isNaturalMint
+                                ? "text-[#FFE27A]"
+                                : "text-[#B4B9F8]"
+                              : "text-[#C4CCDB]"
+                          }
+                        >
+                          {card.stars}★ {getStarLabel(card.stars, card.isNaturalMint)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {burnMode ? (
+                    <div className="flex items-center justify-between text-[11px] font-mono text-[#A6B0C3] tabular-nums">
+                      {hasEquippedCosmetic ? (
+                        <span className="text-[#E8C568]">Unbind cosmetics via Swap Orb first</span>
+                      ) : (
+                        <span>
+                          Payout: +{cardBurnPayout.gold}g · +{cardBurnPayout.dustQty}{" "}
+                          {ITEM_CATALOG_MAP[cardBurnPayout.dustSlug].shortName} · +
+                          {cardBurnPayout.inkEssence} Ink
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenWorkshop(card.code)}
+                        aria-label={`Customize ${char.name} ${card.code}`}
+                        className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-md border border-[#252B3B] bg-[#141824] px-2.5 py-1.5 text-xs font-medium text-[#D6DCE8] transition-colors hover:border-[#E04F5F] hover:text-white cursor-pointer"
+                      >
+                        <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Workshop</span>
+                      </button>
+
+                      {card.stars < 5 ? (
+                        <button
+                          type="button"
+                          onClick={() => setPolishCardCode(card.code)}
+                          aria-label={`Polish star tier for ${char.name} ${card.code}`}
+                          className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-md border border-[#3B3322] bg-[#1D1912] px-2.5 py-1.5 text-xs font-semibold text-[#F5D378] transition-colors hover:border-[#E8C568] hover:text-white cursor-pointer"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Polish ★</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-md border border-[#2A2F3D] bg-[#12151E] px-2 text-[11px] font-mono font-medium text-[#FFE27A]">
+                          <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                          <span>{card.isNaturalMint ? "Natural 5★" : "Polished 5★"}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Sticky Multi-Select Burn Confirmation Bar */}
+      {burnMode && validBurnSelection.length > 0 && (
+        <div
+          role="region"
+          aria-label="Card burn payout summary"
+          className="sticky bottom-4 z-10 flex flex-col gap-3 rounded-xl border border-[#6E2632] bg-[#1A1015]/95 p-4 shadow-2xl backdrop-blur-md sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-white tabular-nums">
+              Burn {validBurnSelection.length} card{validBurnSelection.length === 1 ? "" : "s"} —
+              Guaranteed Payout:
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+              <span className="text-[#FFE27A]">+{burnPreview.gold} Gold</span>
+              <span className="text-[#C2B8FF]">+{burnPreview.inkEssence} Ink Essence</span>
+              {Object.entries(burnPreview.dust).map(([slug, qty]) => (
+                <span key={slug} className="text-[#9EE7C2]">
+                  +{qty} {ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedForBurn([]);
+                setConfirmBurnStep(false);
+              }}
+              className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#3B2630] bg-[#141017] px-3.5 py-2 text-xs font-medium text-[#D6DCE8] hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+
+            {!confirmBurnStep ? (
+              <button
+                type="button"
+                onClick={() => setConfirmBurnStep(true)}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#E04F5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EE5D6D] cursor-pointer"
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Burn {validBurnSelection.length} Selected</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busyAction === "burn"}
+                onClick={() => void handleConfirmBurn()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#C92A3E] px-4 py-2 text-xs font-bold text-white hover:bg-[#DF374C] disabled:opacity-60 cursor-pointer"
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {busyAction === "burn"
+                    ? "Burning..."
+                    : `Confirm Permanent Burn (${validBurnSelection.length})`}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Star Polishing Modal */}
+      {polishCard && polishCost && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="polish-modal-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#262D40] bg-[#11151F] p-5 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="polish-modal-title" className="text-lg font-bold text-[#F5F7FB]">
+                  Polish Card Quality
+                </h2>
+                <p className="mt-0.5 text-xs text-[#9AA3B5]">
+                  {getCharacterById(polishCard.characterId).name} · [{polishCard.code}] · #
+                  {polishCard.printNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPolishCardCode(null)}
+                aria-label="Close star polishing modal"
+                className="rounded-lg p-1.5 text-[#9AA3B5] hover:bg-[#1B2130] hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-[#22283A] bg-[#0D1018] px-4 py-3 text-sm">
+              <div className="space-y-0.5">
+                <span className="text-[11px] uppercase tracking-wider text-[#7F899E]">Current</span>
+                <p className="font-mono font-semibold text-[#CFD6E3]">
+                  {polishCard.stars}★ {getStarLabel(polishCard.stars, polishCard.isNaturalMint)}
+                </p>
+              </div>
+              <span aria-hidden="true" className="font-mono text-[#E8C568]">
+                →
+              </span>
+              <div className="space-y-0.5 text-right">
+                <span className="text-[11px] uppercase tracking-wider text-[#E8C568]">Next</span>
+                <p className="font-mono font-semibold text-[#FFE27A]">
+                  {polishCost.toStars}★ {getStarLabel(polishCost.toStars, false)}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#D6DCE8]">Required Materials</p>
+              <div className="space-y-1.5 rounded-xl border border-[#1E2434] bg-[#0D1018] p-3 text-xs font-mono tabular-nums">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#9AA3B5]">Gold</span>
+                  <span
+                    className={
+                      state.inventory.gold >= polishCost.gold ? "text-[#7CE0A6]" : "text-[#FF8A96]"
+                    }
+                  >
+                    {state.inventory.gold} / {polishCost.gold}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#9AA3B5]">
+                    {ITEM_CATALOG_MAP[polishCost.dustSlug].name}
+                  </span>
+                  <span
+                    className={
+                      state.inventory[polishCost.dustSlug] >= polishCost.dustQty
+                        ? "text-[#7CE0A6]"
+                        : "text-[#FF8A96]"
+                    }
+                  >
+                    {state.inventory[polishCost.dustSlug]} / {polishCost.dustQty}
+                  </span>
+                </div>
+                {polishCost.inkEssence > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9AA3B5]">Ink / Essence</span>
+                    <span
+                      className={
+                        state.inventory.ink_essence >= polishCost.inkEssence
+                          ? "text-[#7CE0A6]"
+                          : "text-[#FF8A96]"
+                      }
+                    >
+                      {state.inventory.ink_essence} / {polishCost.inkEssence}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-[#8F99AC]">
+              Upgraded cards advance cleanly to{" "}
+              <strong className="text-[#D6DCE8]">Polished Mint</strong> at 5★. The{" "}
+              <strong className="text-[#FFE27A]">Natural Mint</strong> distinction is permanently
+              reserved for cards pulled organically at 5★.
+            </p>
+
+            {(() => {
+              const canPolish =
+                state.inventory.gold >= polishCost.gold &&
+                state.inventory[polishCost.dustSlug] >= polishCost.dustQty &&
+                state.inventory.ink_essence >= polishCost.inkEssence;
+
+              return (
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPolishCardCode(null)}
+                    className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-lg border border-[#252B3B] bg-[#141824] px-4 py-2 text-xs font-medium text-[#D6DCE8] hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canPolish || busyAction === `upgrade:${polishCard.code}`}
+                    onClick={() => void handleConfirmPolish()}
+                    className={`inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                      canPolish
+                        ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
+                        : "border border-[#252B3B] bg-[#0F121A] text-[#697388] cursor-not-allowed"
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {busyAction === `upgrade:${polishCard.code}`
+                        ? "Polishing..."
+                        : canPolish
+                        ? `Polish to ${polishCost.toStars}★`
+                        : "Need More Materials"}
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
     </div>

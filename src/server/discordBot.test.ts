@@ -1,0 +1,511 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CARD_H, CARD_W, renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
+import { CHARACTERS } from "../web/data/characters";
+import { openKageraDatabase } from "./db";
+import {
+  SLASH_COMMANDS,
+  buildClaimCustomId,
+  handleBurnCommand,
+  handleClaimButton,
+  handleCollectionCommand,
+  handleDailyCommand,
+  handleDropCommand,
+  handleInventoryCommand,
+  handlePrefixMessage,
+  handleViewCommand,
+  parseClaimCustomId,
+  parsePrefixCommand,
+} from "./discordHandlers";
+import {
+  DEFAULT_PLAYER_ID,
+  applyWorkshopActionTx,
+  getCardByCode,
+  getFullState,
+  purchaseShopItemTx,
+  updateRosterArtTx,
+  updateRosterCropTx,
+  upgradeCardStarTx,
+} from "./economyService";
+import { loadSafeNodeImage } from "./serverArtResolver";
+
+function readPngDimensions(buf: Buffer): { width: number; height: number } {
+  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  assert.equal(buf[0], 0x89);
+  assert.equal(buf[1], 0x50);
+  assert.equal(buf[2], 0x4e);
+  assert.equal(buf[3], 0x47);
+  assert.equal(buf.subarray(12, 16).toString("ascii"), "IHDR");
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+test("registers all 6 required KAGERA slash commands", () => {
+  const names = SLASH_COMMANDS.map((c) => c.name).sort();
+  assert.deepEqual(names, ["burn", "collection", "daily", "drop", "inventory", "view"]);
+});
+
+test("parseClaimCustomId validates strict button format and rejects tampered payloads", () => {
+  const valid = buildClaimCustomId("123456789012345678", 1, "k7m");
+  assert.deepEqual(parseClaimCustomId(valid), {
+    dropOwnerId: "123456789012345678",
+    slotIndex: 1,
+    cardCode: "k7m",
+  });
+  assert.equal(parseClaimCustomId("kagera_claim:123:9:k7m"), null);
+  assert.equal(parseClaimCustomId("other_prefix:123:0:k7m"), null);
+  assert.equal(parseClaimCustomId("kagera_claim:123:0:bad;sql"), null);
+});
+
+test("new Discord user starts cleanly with 0 items and 0 cards on /inventory and /collection", () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "999888777666555444";
+
+  const invReply = handleInventoryCommand(db, userId, 1_700_000_000_000);
+  const invJson = invReply.embed.toJSON();
+  assert.equal(invJson.title, "KAGERA Inventory");
+  assert.match(invJson.description ?? "", /Owned Cards: \*\*0\*\*/);
+  const currencyField = invJson.fields?.find((f) => f.name === "Currencies");
+  assert.equal(currencyField?.value, "Gold: **0** · Tickets: **0** · Gems: **0**");
+
+  const colReply = handleCollectionCommand(db, userId, { now: 1_700_000_000_000 });
+  assert.match(colReply.embed.toJSON().title ?? "", /0 Cards/);
+
+  db.close();
+});
+
+test("/daily awards real Gold, Tickets, and Ink and enforces 24-hour cooldown", () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "111222333444555666";
+  const t0 = 1_700_000_000_000;
+
+  const first = handleDailyCommand(db, userId, t0);
+  assert.equal(first.ephemeral, undefined);
+  assert.equal(first.embed.toJSON().title, "Daily Stipend Claimed");
+
+  const state = getFullState(db, userId, t0);
+  assert.equal(state.inventory.gold, 250);
+  assert.equal(state.inventory.tickets, 3);
+  assert.equal(state.inventory.ink_essence, 15);
+
+  const second = handleDailyCommand(db, userId, t0 + 60_000);
+  assert.equal(second.ephemeral, true);
+  assert.equal(second.embed.toJSON().title, "Daily On Cooldown");
+  assert.match(second.embed.toJSON().description ?? "", /23h 59m/);
+
+  db.close();
+});
+
+test("/drop renders 3-card PNG spread, enforces cooldown + Drop Pass, and handles multi-user Claim buttons", async () => {
+  const db = openKageraDatabase(":memory:");
+  const dropperId = "222333444555666777";
+  const otherPlayerId = "333444555666777888";
+  const t0 = 1_700_000_000_000;
+
+  // Assign real bundled portraits to shared Web Studio roster so Discord renders them cleanly
+  updateRosterArtTx(db, DEFAULT_PLAYER_ID, "gojo", "/portraits/gojo.png", t0);
+  updateRosterCropTx(db, DEFAULT_PLAYER_ID, "gojo", { panY: -0.1, zoom: 1.1 }, t0);
+
+  const dropReply = await handleDropCommand(db, dropperId, {
+    now: t0,
+    randomFn: () => 0.15,
+    allowRemoteAutoFetch: false,
+  });
+
+  assert.equal(dropReply.ephemeral, undefined);
+  assert.ok(dropReply.attachment, "expected 3-card spread PNG attachment");
+  const spreadDims = readPngDimensions(dropReply.attachment.buffer);
+  assert.ok(spreadDims.width > 1000 && spreadDims.height > 600);
+  assert.equal(dropReply.buttons?.length, 3);
+  assert.deepEqual(
+    dropReply.buttons?.map((b) => b.label),
+    ["Claim #1", "Claim #2", "Claim #3"]
+  );
+
+  // Cooldown blocks immediate second drop without Drop Pass
+  const blocked = await handleDropCommand(db, dropperId, {
+    now: t0 + 5_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(blocked.ephemeral, true);
+  assert.equal(blocked.embed.toJSON().title, "Drop Unavailable");
+
+  // Another Discord user clicks Claim #2
+  const claim2Btn = dropReply.buttons![1];
+  const claimRes = handleClaimButton(db, otherPlayerId, claim2Btn.customId, t0 + 1_000);
+  assert.equal(claimRes.ok, true);
+  assert.ok(claimRes.claimedCard);
+  assert.equal(claimRes.updatedButtons?.[1].disabled, true);
+  assert.equal(claimRes.updatedButtons?.[1].label, "Claimed #2");
+  assert.equal(claimRes.updatedButtons?.[0].disabled, false);
+
+  // Double-clicking Claim #2 fails cleanly with ephemeral error
+  const duplicateClaim = handleClaimButton(db, dropperId, claim2Btn.customId, t0 + 2_000);
+  assert.equal(duplicateClaim.ok, false);
+  assert.match(duplicateClaim.ephemeralMessage ?? "", /already been claimed/i);
+
+  // Card is genuinely owned by otherPlayerId in SQLite
+  const lookup = getCardByCode(db, claimRes.claimedCard!.code.toUpperCase());
+  assert.ok(lookup);
+  assert.equal(lookup.ownerId, otherPlayerId);
+
+  // Dropper claims daily, buys a Drop Pass from shop, and bypasses cooldown
+  handleDailyCommand(db, dropperId, t0);
+  purchaseShopItemTx(db, dropperId, "buy_drop_pass", t0 + 3_000);
+  const bypassReply = await handleDropCommand(db, dropperId, {
+    useDropPass: true,
+    now: t0 + 4_000,
+    randomFn: () => 0.55,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(bypassReply.ephemeral, undefined);
+  assert.ok(bypassReply.attachment);
+  assert.equal(getFullState(db, dropperId, t0 + 4_000).inventory.drop_pass, 0);
+
+  // Old button from previous drop is rejected as stale/expired
+  const staleClaim = handleClaimButton(db, otherPlayerId, dropReply.buttons![0].customId, t0 + 5_000);
+  assert.equal(staleClaim.ok, false);
+  assert.match(staleClaim.ephemeralMessage ?? "", /expired|replaced/i);
+
+  db.close();
+});
+
+test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership and awards real Dust/Gold", async () => {
+  const db = openKageraDatabase(":memory:");
+  const ownerId = "444555666777888999";
+  const strangerId = "555666777888999000";
+  const t0 = 1_700_000_000_000;
+
+  // Drop and claim 2 cards for ownerId
+  const drop = await handleDropCommand(db, ownerId, {
+    now: t0,
+    randomFn: () => 0.1,
+    allowRemoteAutoFetch: false,
+  });
+  const c1 = handleClaimButton(db, ownerId, drop.buttons![0].customId, t0 + 100);
+  const c2 = handleClaimButton(db, ownerId, drop.buttons![1].customId, t0 + 200);
+  assert.equal(c1.ok, true);
+  assert.equal(c2.ok, true);
+  const cardCode1 = c1.claimedCard!.code;
+  const cardCode2 = c2.claimedCard!.code;
+
+  // Stranger cannot burn owner's card
+  const strangerBurn = handleBurnCommand(db, strangerId, cardCode1, t0 + 300);
+  assert.equal(strangerBurn.ephemeral, true);
+  assert.match(strangerBurn.embed.toJSON().description ?? "", /not found in your collection/i);
+
+  // Give owner earned daily gold (2 days) to purchase a Frame and equip it on card 1
+  handleDailyCommand(db, ownerId, t0);
+  handleDailyCommand(db, ownerId, t0 + 86_400_000 + 1000);
+  const shopFrame = purchaseShopItemTx(
+    db,
+    ownerId,
+    "craft_frame_pixel_shrine",
+    t0 + 86_400_000 + 2000
+  );
+  assert.ok(shopFrame.createdInstanceId);
+  applyWorkshopActionTx(
+    db,
+    ownerId,
+    cardCode1,
+    { action: "equip_frame", instanceId: shopFrame.createdInstanceId },
+    t0 + 86_400_000 + 3000
+  );
+
+  // /burn blocks burning card 1 while frame is equipped
+  const equippedBurn = handleBurnCommand(db, ownerId, cardCode1, t0 + 86_400_000 + 4000);
+  assert.equal(equippedBurn.ephemeral, true);
+  assert.match(equippedBurn.embed.toJSON().description ?? "", /Swap Orb/i);
+
+  // /view works case-insensitively and returns exact 600x840 PNG with Frame + Owner details
+  const viewReply = await handleViewCommand(db, strangerId, cardCode1.toUpperCase(), {
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(viewReply.ephemeral, undefined);
+  assert.ok(viewReply.attachment);
+  const cardDims = readPngDimensions(viewReply.attachment.buffer);
+  assert.equal(cardDims.width, CARD_W);
+  assert.equal(cardDims.height, CARD_H);
+  const viewJson = viewReply.embed.toJSON();
+  assert.match(viewJson.description ?? "", new RegExp(`<@${ownerId}>`));
+  const cosField = viewJson.fields?.find((f) => f.name === "Cosmetics");
+  assert.match(cosField?.value ?? "", /Shrine Seal/i);
+
+  // /inventory shows the physical Frame instance as Equipped on [cardCode1]
+  const invReply = handleInventoryCommand(db, ownerId, t0 + 86_400_000 + 4500);
+  const physField = invReply.embed
+    .toJSON()
+    .fields?.find((f) => f.name.startsWith("Owned Physical Cosmetics"));
+  assert.match(physField?.value ?? "", new RegExp(`Equipped on \`\\[${cardCode1}\\]\``));
+
+  // /burn succeeds on unequipped card 2 (case-insensitive) and awards Star Dust, Gold & Ink
+  const goldBefore = getFullState(db, ownerId, t0 + 86_400_000 + 5000).inventory.gold;
+  const burnOk = handleBurnCommand(db, ownerId, cardCode2.toUpperCase(), t0 + 86_400_000 + 5000);
+  assert.equal(burnOk.ephemeral, undefined);
+  assert.equal(burnOk.embed.toJSON().title, "Card Burned");
+  assert.equal(getCardByCode(db, cardCode2), null);
+  const stateAfterBurn = getFullState(db, ownerId, t0 + 86_400_000 + 5000);
+  assert.ok(stateAfterBurn.inventory.gold > goldBefore);
+  assert.equal(stateAfterBurn.cards.length, 1);
+
+  // /collection lists remaining card sorted cleanly
+  const colReply = handleCollectionCommand(db, ownerId, { sort: "stars", now: t0 + 86_400_000 + 6000 });
+  assert.match(colReply.embed.toJSON().description ?? "", new RegExp(`\\[${cardCode1}\\]`));
+
+  db.close();
+});
+
+test("server-side renderer produces crisp 600x840 single PNG and 3-card spread PNG with bundled art and cosmetics", async () => {
+  const gojoArt = await loadSafeNodeImage("/portraits/gojo.png");
+  const frierenArt = await loadSafeNodeImage("/portraits/frieren.png");
+  const leviArt = await loadSafeNodeImage("/portraits/levi.webp");
+  assert.ok(gojoArt && frierenArt && leviArt, "expected bundled local portraits to load");
+
+  const singlePng = await renderSingleCardPng({
+    card: {
+      code: "k7m",
+      characterId: "gojo",
+      printNumber: 3,
+      stars: 5,
+      isNaturalMint: true,
+      droppedAt: 1_700_000_000_000,
+      frameInstanceId: "frm_test",
+      auraInstanceId: "aur_test",
+      cosmetics: {
+        frame: "pixel_shrine",
+        morph: "cyber_neon",
+        aura: "holographic_glint",
+        artFinish: "painterly_matte",
+      },
+    },
+    wishlistCount: 4128,
+    isWishlisted: true,
+    artwork: gojoArt,
+    crop: { panY: -0.08, zoom: 1.08 },
+    timeSec: 1.2,
+  });
+
+  const singleDims = readPngDimensions(singlePng);
+  assert.equal(singleDims.width, 600);
+  assert.equal(singleDims.height, 840);
+  assert.ok(singlePng.byteLength > 20_000);
+
+  const spreadPng = await renderTripleDropSpreadPng([
+    {
+      card: {
+        code: "k7m",
+        characterId: "gojo",
+        printNumber: 1,
+        stars: 5,
+        isNaturalMint: true,
+        droppedAt: 1_700_000_000_000,
+        frameInstanceId: null,
+        auraInstanceId: null,
+        cosmetics: {
+          frame: "common_silver",
+          morph: "default_silver",
+          aura: "none",
+          artFinish: "painterly_matte",
+        },
+      },
+      wishlistCount: 4128,
+      isWishlisted: true,
+      artwork: gojoArt,
+    },
+    {
+      card: {
+        code: "q9x",
+        characterId: "frieren",
+        printNumber: 14,
+        stars: 4,
+        isNaturalMint: false,
+        droppedAt: 1_700_000_000_000,
+        frameInstanceId: null,
+        auraInstanceId: null,
+        cosmetics: {
+          frame: "common_silver",
+          morph: "default_silver",
+          aura: "none",
+          artFinish: "painterly_matte",
+        },
+      },
+      wishlistCount: 3610,
+      isWishlisted: false,
+      artwork: frierenArt,
+    },
+    {
+      card: {
+        code: "b4r",
+        characterId: "levi",
+        printNumber: 128,
+        stars: 3,
+        isNaturalMint: false,
+        droppedAt: 1_700_000_000_000,
+        frameInstanceId: null,
+        auraInstanceId: null,
+        cosmetics: {
+          frame: "common_silver",
+          morph: "default_silver",
+          aura: "none",
+          artFinish: "painterly_matte",
+        },
+      },
+      wishlistCount: 2890,
+      isWishlisted: false,
+      artwork: leviArt,
+    },
+  ]);
+
+  const spreadDims = readPngDimensions(spreadPng);
+  assert.ok(spreadDims.width >= 1300 && spreadDims.height >= 640);
+  assert.ok(spreadPng.byteLength > 40_000);
+});
+
+test("/view accurately distinguishes 5★ Polished Mint from 5★ Natural Mint after star upgrade", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "666777888999000111";
+  const t0 = 1_700_000_000_000;
+
+  // Deterministic roll producing a 4★ card on slot 0 (0.8 -> 4★)
+  const drop = await handleDropCommand(db, userId, {
+    now: t0,
+    randomFn: () => 0.8,
+    allowRemoteAutoFetch: false,
+  });
+  const claim = handleClaimButton(db, userId, drop.buttons![0].customId, t0 + 100);
+  assert.equal(claim.ok, true);
+  assert.equal(claim.claimedCard!.stars, 4);
+  assert.equal(claim.claimedCard!.isNaturalMint, false);
+
+  // Burn enough 4★ cards + claim dailies to earn genuine 4★ Star Dust, Gold & Ink for 4★ -> 5★ upgrade
+  // Give 4 dailies over 4 days (1000 Gold, 60 Ink) and burn 5 genuine 4★ cards from additional drops
+  for (let d = 0; d < 4; d++) {
+    handleDailyCommand(db, userId, t0 + d * 86_400_000);
+  }
+  for (let i = 1; i <= 5; i++) {
+    const extraDrop = await handleDropCommand(db, userId, {
+      now: t0 + i * 3_600_000,
+      randomFn: () => 0.8,
+      allowRemoteAutoFetch: false,
+    });
+    const extraClaim = handleClaimButton(
+      db,
+      userId,
+      extraDrop.buttons![0].customId,
+      t0 + i * 3_600_000 + 100
+    );
+    assert.equal(extraClaim.ok, true);
+    handleBurnCommand(db, userId, extraClaim.claimedCard!.code, t0 + i * 3_600_000 + 200);
+  }
+
+  upgradeCardStarTx(db, userId, claim.claimedCard!.code, t0 + 5 * 86_400_000);
+
+  const view = await handleViewCommand(db, userId, claim.claimedCard!.code, {
+    allowRemoteAutoFetch: false,
+  });
+  const qualityField = view.embed.toJSON().fields?.find((f) => f.name === "Quality");
+  assert.match(qualityField?.value ?? "", /Polished Mint/i);
+
+  db.close();
+});
+
+test("parsePrefixCommand parses all k! short and full aliases case-insensitively and ignores unrelated messages", () => {
+  assert.deepEqual(parsePrefixCommand("k!d"), { command: "drop", useDropPass: false });
+  assert.deepEqual(parsePrefixCommand("K!DROP"), { command: "drop", useDropPass: false });
+  assert.deepEqual(parsePrefixCommand("k!d pass"), { command: "drop", useDropPass: true });
+  assert.deepEqual(parsePrefixCommand("k!c"), { command: "collection", sort: "print" });
+  assert.deepEqual(parsePrefixCommand("K!Collection stars"), {
+    command: "collection",
+    sort: "stars",
+  });
+  assert.deepEqual(parsePrefixCommand("k!v K7M"), { command: "view", code: "K7M" });
+  assert.deepEqual(parsePrefixCommand("K!view q9x"), { command: "view", code: "q9x" });
+  assert.deepEqual(parsePrefixCommand("k!b k7m"), { command: "burn", code: "k7m" });
+  assert.deepEqual(parsePrefixCommand("K!BURN b4r"), { command: "burn", code: "b4r" });
+  assert.deepEqual(parsePrefixCommand("k!i"), { command: "inventory" });
+  assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory" });
+  assert.deepEqual(parsePrefixCommand("K!DAILY"), { command: "daily" });
+
+  assert.equal(parsePrefixCommand("hello world"), null);
+  assert.equal(parsePrefixCommand("k!"), null);
+  assert.equal(parsePrefixCommand("k!unknown"), null);
+});
+
+test("k! prefix commands share exact SQLite state and 600x840 renderer with slash commands", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "777888999000111222";
+  const t0 = 1_700_000_000_000;
+
+  // k!daily claims real stipend and shares 24h cooldown with /daily
+  const dailyPrefix = await handlePrefixMessage(db, userId, "K!Daily", { now: t0 });
+  assert.ok(dailyPrefix);
+  assert.equal(dailyPrefix.embed.toJSON().title, "Daily Stipend Claimed");
+  const dailySlash = handleDailyCommand(db, userId, t0 + 1000);
+  assert.equal(dailySlash.ephemeral, true);
+
+  // k!i displays real earned balance
+  const invPrefix = await handlePrefixMessage(db, userId, "k!i", { now: t0 + 1000 });
+  assert.ok(invPrefix);
+  const currencyField = invPrefix.embed.toJSON().fields?.find((f) => f.name === "Currencies");
+  assert.equal(currencyField?.value, "Gold: **250** · Tickets: **3** · Gems: **0**");
+
+  // k!d drops 3 cards with Claim buttons and spread PNG
+  const dropPrefix = await handlePrefixMessage(db, userId, "k!d", {
+    now: t0 + 2000,
+    randomFn: () => 0.25,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropPrefix);
+  assert.ok(dropPrefix.attachment);
+  assert.equal(dropPrefix.buttons?.length, 3);
+
+  // Claim slot #1 via button, then inspect with k!v <code> and list with k!c
+  const claimed = handleClaimButton(db, userId, dropPrefix.buttons![0].customId, t0 + 3000);
+  assert.equal(claimed.ok, true);
+  const code = claimed.claimedCard!.code;
+
+  const colPrefix = await handlePrefixMessage(db, userId, "k!c", { now: t0 + 4000 });
+  assert.ok(colPrefix);
+  assert.match(colPrefix.embed.toJSON().description ?? "", new RegExp(`\\[${code}\\]`));
+
+  const viewPrefix = await handlePrefixMessage(db, userId, `K!V ${code.toUpperCase()}`, {
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(viewPrefix);
+  assert.ok(viewPrefix.attachment);
+  const dims = readPngDimensions(viewPrefix.attachment.buffer);
+  assert.equal(dims.width, CARD_W);
+  assert.equal(dims.height, CARD_H);
+
+  // Missing code on k!v and k!b returns clean guidance embed
+  const missingView = await handlePrefixMessage(db, userId, "k!view", {
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(missingView);
+  assert.equal(missingView.embed.toJSON().title, "Missing Code");
+
+  // k!b <code> permanently burns card and awards real Gold/Dust
+  const burnPrefix = await handlePrefixMessage(db, userId, `k!b ${code}`, { now: t0 + 5000 });
+  assert.ok(burnPrefix);
+  assert.equal(burnPrefix.embed.toJSON().title, "Card Burned");
+  assert.equal(getCardByCode(db, code), null);
+  assert.ok(getFullState(db, userId, t0 + 5000).inventory.gold > 250);
+
+  db.close();
+});
+
+test("all 12 characters ship with loadable bundled default portraits for offline Discord & Web rendering", async () => {
+  assert.equal(CHARACTERS.length, 12);
+  for (const ch of CHARACTERS) {
+    assert.ok(
+      ch.portraitUrl.startsWith("/portraits/"),
+      `Expected bundled default portrait for ${ch.id}`
+    );
+    const loaded = await loadSafeNodeImage(ch.portraitUrl);
+    assert.ok(loaded && loaded.width > 0 && loaded.height > 0, `Failed loading ${ch.portraitUrl}`);
+  }
+});
+
+

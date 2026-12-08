@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  claimDropSlot,
-  createInitialState,
+  DEFAULT_COSMETICS,
+  type OwnedCard,
+  createEmptyState,
   filterAndSortCards,
   getPrintTier,
-  performSinglePull,
-  performThreeCardDrop,
+  getStarLabel,
+  resolveCharacterArtCrop,
+  resolveCharacterArtUrl,
   rollStarQuality,
-  toggleCharacterWishlist,
-  updateCardCosmetics,
 } from "./gacha";
 
 test("print tiers classify #1-#9 gold, #10-#99 silver, and #100+ standard", () => {
@@ -29,62 +29,99 @@ test("rollStarQuality returns bounded 1 to 5 star values across distribution", (
   assert.equal(rollStarQuality(() => 0.99), 5);
 });
 
-test("performThreeCardDrop creates 3 distinct characters, increments print counters, and claims cleanly", () => {
-  const initial = createInitialState();
-  const result = performThreeCardDrop(initial);
-  assert.ok("drop" in result);
-  assert.equal(result.drop.length, 3);
-
-  const charIds = new Set(result.drop.map((s) => s.card.characterId));
-  assert.equal(charIds.size, 3);
-  assert.equal(result.state.cards.length, initial.cards.length);
-
-  const afterClaim = claimDropSlot(result.state, 1);
-  assert.equal(afterClaim.cards.length, initial.cards.length + 1);
-  assert.equal(afterClaim.cards[0].code, result.drop[1].card.code);
-
-  // Double claim is a no-op
-  const afterSecondClaim = claimDropSlot(afterClaim, 1);
-  assert.equal(afterSecondClaim.cards.length, afterClaim.cards.length);
+test("getStarLabel distinguishes Natural Mint from Polished Mint for 5-star cards", () => {
+  assert.equal(getStarLabel(5, true), "Natural Mint");
+  assert.equal(getStarLabel(5, false), "Polished Mint");
+  assert.equal(getStarLabel(4, false), "Near Mint");
+  assert.equal(getStarLabel(1, false), "Worn");
 });
 
-test("performSinglePull increments per-character sequential print numbers", () => {
-  let state = createInitialState();
-  const first = performSinglePull(state, () => 0);
-  assert.ok("pulledCard" in first);
-  const targetChar = first.pulledCard.characterId;
-  const firstPrint = first.pulledCard.printNumber;
-
-  const second = performSinglePull(first.state, () => 0);
-  assert.ok("pulledCard" in second);
-  assert.equal(second.pulledCard.characterId, targetChar);
-  assert.equal(second.pulledCard.printNumber, firstPrint + 1);
+test("createEmptyState starts cleanly with zero cards and zero inventory balances", () => {
+  const empty = createEmptyState(1000);
+  assert.equal(empty.cards.length, 0);
+  assert.equal(empty.inventory.gold, 0);
+  assert.equal(empty.inventory.tickets, 0);
+  assert.equal(empty.inventory.gems, 0);
+  assert.equal(empty.cosmeticInstances.length, 0);
+  assert.equal(empty.totalDropsIssued, 0);
 });
 
-test("updateCardCosmetics, toggleCharacterWishlist, and filterAndSortCards work deterministically", () => {
-  let state = createInitialState();
-  const targetCode = state.cards[2].code;
+test("filterAndSortCards filters OG, low print, natural mint, and sorts deterministically", () => {
+  const cards: OwnedCard[] = [
+    {
+      code: "k7m",
+      characterId: "gojo",
+      printNumber: 1,
+      stars: 5,
+      isNaturalMint: true,
+      droppedAt: 100,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+    {
+      code: "f4r",
+      characterId: "frieren",
+      printNumber: 15,
+      stars: 5,
+      isNaturalMint: false,
+      droppedAt: 200,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+    {
+      code: "abcd",
+      characterId: "levi",
+      printNumber: 120,
+      stars: 2,
+      isNaturalMint: false,
+      droppedAt: 300,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+  ];
 
-  state = updateCardCosmetics(state, targetCode, {
-    frame: "glitch_crt",
-    morph: "crimson_blood",
-    aura: "crackling_lightning",
+  const byPrint = filterAndSortCards(cards, "all", "print_asc", ["levi"]);
+  assert.deepEqual(
+    byPrint.map((c) => c.code),
+    ["k7m", "f4r", "abcd"]
+  );
+
+  const naturalOnly = filterAndSortCards(cards, "natural_mint", "newest", []);
+  assert.deepEqual(
+    naturalOnly.map((c) => c.code),
+    ["k7m"]
+  );
+
+  const allMint = filterAndSortCards(cards, "mint", "stars_desc", []);
+  assert.deepEqual(
+    allMint.map((c) => c.code),
+    ["k7m", "f4r"]
+  );
+
+  const ogOnly = filterAndSortCards(cards, "og", "code_asc", []);
+  assert.deepEqual(
+    ogOnly.map((c) => c.code),
+    ["f4r", "k7m"]
+  );
+});
+
+test("resolveCharacterArtUrl and resolveCharacterArtCrop follow custom > roster > default priority", () => {
+  assert.equal(resolveCharacterArtUrl("guts", {}), "/portraits/guts.png");
+  assert.equal(resolveCharacterArtUrl("gojo", {}), "/portraits/gojo.png");
+
+  const roster = { guts: "https://example.com/guts-2d.png" };
+  assert.equal(resolveCharacterArtUrl("guts", roster), "https://example.com/guts-2d.png");
+  assert.equal(
+    resolveCharacterArtUrl("guts", roster, "data:image/png;base64,abc"),
+    "data:image/png;base64,abc"
+  );
+
+  assert.deepEqual(resolveCharacterArtCrop("guts", {}), { panY: 0, zoom: 1 });
+  assert.deepEqual(resolveCharacterArtCrop("guts", { guts: { panY: 200, zoom: 4 } }), {
+    panY: 100,
+    zoom: 2.2,
   });
-
-  const updated = state.cards.find((c) => c.code === targetCode);
-  assert.ok(updated);
-  assert.equal(updated.cosmetics.frame, "glitch_crt");
-  assert.equal(updated.cosmetics.morph, "crimson_blood");
-  assert.equal(updated.cosmetics.aura, "crackling_lightning");
-
-  state = toggleCharacterWishlist(state, "levi");
-  assert.equal(state.wishlistedCharacterIds.includes("levi"), true);
-
-  const byPrint = filterAndSortCards(state.cards, "all", "print_asc", state.wishlistedCharacterIds);
-  assert.equal(byPrint[0].printNumber, 1);
-  assert.equal(byPrint[byPrint.length - 1].printNumber, 12);
-
-  const mintOnly = filterAndSortCards(state.cards, "mint", "newest", state.wishlistedCharacterIds);
-  assert.equal(mintOnly.length, 1);
-  assert.equal(mintOnly[0].stars, 5);
 });

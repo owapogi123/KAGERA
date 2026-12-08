@@ -1,8 +1,18 @@
-import { getCharacterById } from "../data/characters";
+import { type CharacterDef, getCharacterById, getCharacterMonogram } from "../data/characters";
 import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "../data/cosmetics";
-import { CARD_H, CARD_W, computeFullArtFitRect } from "./cardLayout";
+import { type ArtCropConfig, CARD_H, CARD_W, computeFullArtFitRect } from "./cardLayout";
 import { isOgCode } from "./codes";
-import { type OwnedCard, getPrintTier } from "./gacha";
+import {
+  type OwnedCard,
+  getPrintTier,
+  resolveCharacterArtCrop,
+  resolveCharacterArtUrl,
+} from "./gacha";
+import {
+  DEFAULT_ART_FINISH,
+  applyMattePaperGrainOverlay,
+  applyPainterlyArtworkPass,
+} from "./painterlyPost";
 import { drawCharacterBackground } from "./pixelSprites";
 import { getLoadedArtwork } from "./spriteCache";
 
@@ -11,41 +21,6 @@ export const CARD_PIXEL_W = CARD_W;
 export const CARD_PIXEL_H = CARD_H;
 
 const CARD_RADIUS = 22;
-
-// Cached subtle matte cardstock grain pattern (tactile paper print texture, zero AI gloss)
-let cardstockPatternCanvas: HTMLCanvasElement | null = null;
-
-function getCardstockGrainCanvas(): HTMLCanvasElement | null {
-  if (typeof document === "undefined") return null;
-  if (cardstockPatternCanvas) return cardstockPatternCanvas;
-
-  const size = 180;
-  const c = document.createElement("canvas");
-  c.width = size;
-  c.height = size;
-  const gctx = c.getContext("2d");
-  if (!gctx) return null;
-
-  const img = gctx.createImageData(size, size);
-  // Deterministic PRNG for clean repeatable matte paper texture
-  let seed = 133742;
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  for (let i = 0; i < img.data.length; i += 4) {
-    const v = nextRand() > 0.5 ? 255 : 0;
-    const alpha = Math.floor(nextRand() * 26);
-    img.data[i] = v;
-    img.data[i + 1] = v;
-    img.data[i + 2] = v;
-    img.data[i + 3] = alpha;
-  }
-  gctx.putImageData(img, 0, 0);
-  cardstockPatternCanvas = c;
-  return c;
-}
 
 function traceRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -164,6 +139,105 @@ function drawDiamond(
   ctx.restore();
 }
 
+/**
+ * Clean, minimalist editorial typography & architectural crest card back
+ * for characters without real 2D artwork assigned yet (zero procedural cartoon shapes).
+ */
+function drawMinimalistUnassignedCardBack(
+  ctx: CanvasRenderingContext2D,
+  char: CharacterDef,
+  morph: MorphPalette
+): void {
+  ctx.save();
+
+  // Matte archival charcoal base with subtle character accent undertone
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, CARD_H);
+  baseGrad.addColorStop(0, "#15161E");
+  baseGrad.addColorStop(0.5, "#111219");
+  baseGrad.addColorStop(1, "#0B0C11");
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+  // Soft character-keyed radial atmospheric wash behind the crest
+  const auraWash = ctx.createRadialGradient(
+    CARD_W / 2,
+    CARD_H * 0.42,
+    18,
+    CARD_W / 2,
+    CARD_H * 0.42,
+    310
+  );
+  auraWash.addColorStop(0, `${char.bgColors[2]}24`);
+  auraWash.addColorStop(0.55, `${char.bgColors[1]}14`);
+  auraWash.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = auraWash;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+
+  // Architectural editorial vertical silhouette plate & hairlines
+  const plateW = 300;
+  const plateH = 420;
+  const plateX = Math.round((CARD_W - plateW) / 2);
+  const plateY = 148;
+
+  ctx.strokeStyle = `${morph.mid}2E`;
+  ctx.lineWidth = 1;
+  traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 150);
+  ctx.stroke();
+
+  // Inner concentric arch hairline
+  ctx.strokeStyle = `${char.bgColors[2]}26`;
+  traceRoundedRect(ctx, plateX + 16, plateY + 16, plateW - 32, plateH - 32, 134);
+  ctx.stroke();
+
+  // Subtle vertical axis & center diamond registration marks
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.beginPath();
+  ctx.moveTo(CARD_W / 2, plateY - 36);
+  ctx.lineTo(CARD_W / 2, plateY + 28);
+  ctx.moveTo(CARD_W / 2, plateY + plateH - 28);
+  ctx.lineTo(CARD_W / 2, plateY + plateH + 36);
+  ctx.stroke();
+
+  drawDiamond(ctx, CARD_W / 2, plateY, 5, `${morph.highlight}88`);
+  drawDiamond(ctx, CARD_W / 2, plateY + plateH, 5, `${morph.highlight}88`);
+
+  // Minimalist geometric bust silhouette shadow (abstract editorial print mark, never a cartoon face)
+  ctx.fillStyle = "rgba(255, 255, 255, 0.032)";
+  ctx.beginPath();
+  ctx.arc(CARD_W / 2, 314, 72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(CARD_W / 2, 472, 118, 86, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // Large refined editorial monogram
+  const monogram = getCharacterMonogram(char.name);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = '700 112px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillStyle = "rgba(245, 247, 252, 0.88)";
+  ctx.fillText(monogram, CARD_W / 2, 344);
+
+  // Subtle KAGERA ARCHIVE eyebrow & unassigned art prompt
+  ctx.font = '600 12px "JetBrains Mono", ui-monospace, monospace';
+  ctx.fillStyle = `${morph.highlight}A6`;
+  ctx.fillText("KAGERA · ARCHIVE EDITION", CARD_W / 2, 232);
+
+  // Delicate divider line beneath monogram
+  ctx.fillStyle = `${char.bgColors[2]}70`;
+  ctx.fillRect(CARD_W / 2 - 36, 422, 72, 1.5);
+
+  ctx.font = '500 13px "JetBrains Mono", ui-monospace, monospace';
+  ctx.fillStyle = "rgba(188, 196, 214, 0.68)";
+  ctx.fillText("ARTWORK UNASSIGNED", CARD_W / 2, 454);
+
+  ctx.font = '400 12px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillStyle = "rgba(154, 163, 181, 0.56)";
+  ctx.fillText("Assign 2D art in the Art Roster tab", CARD_W / 2, 480);
+
+  ctx.restore();
+}
+
 function drawMatteCardstockAndVignette(
   ctx: CanvasRenderingContext2D,
   morph: MorphPalette,
@@ -189,37 +263,24 @@ function drawMatteCardstockAndVignette(
     ctx.restore();
   }
 
-  // 2. Soft top micro-vignette (barely noticeable, keeps top-corner OG & wishlist tags readable)
+  // 2. Soft top micro-vignette (keeps top-corner OG & wishlist tags readable)
   const topScrim = ctx.createLinearGradient(0, 0, 0, 120);
-  topScrim.addColorStop(0, "rgba(8, 10, 16, 0.38)");
-  topScrim.addColorStop(1, "rgba(8, 10, 16, 0)");
+  topScrim.addColorStop(0, "rgba(10, 9, 14, 0.38)");
+  topScrim.addColorStop(1, "rgba(10, 9, 14, 0)");
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, CARD_W, 120);
 
   // 3. Soft bottom gradient vignette for crisp editorial white & gold typography
   const bottomVignette = ctx.createLinearGradient(0, 470, 0, CARD_H);
-  bottomVignette.addColorStop(0, "rgba(8, 10, 16, 0)");
-  bottomVignette.addColorStop(0.32, "rgba(8, 10, 16, 0.26)");
-  bottomVignette.addColorStop(0.62, "rgba(8, 10, 16, 0.72)");
-  bottomVignette.addColorStop(0.84, "rgba(8, 10, 16, 0.91)");
-  bottomVignette.addColorStop(1, "rgba(8, 10, 16, 0.97)");
+  bottomVignette.addColorStop(0, "rgba(10, 9, 14, 0)");
+  bottomVignette.addColorStop(0.32, "rgba(10, 9, 14, 0.26)");
+  bottomVignette.addColorStop(0.62, "rgba(10, 9, 14, 0.72)");
+  bottomVignette.addColorStop(0.84, "rgba(10, 9, 14, 0.91)");
+  bottomVignette.addColorStop(1, "rgba(10, 9, 14, 0.97)");
   ctx.fillStyle = bottomVignette;
   ctx.fillRect(0, 470, CARD_W, CARD_H - 470);
 
-  // 4. Subtle matte cardstock grain overlay (tactile collectible finish)
-  const grain = getCardstockGrainCanvas();
-  if (grain) {
-    const pattern = ctx.createPattern(grain, "repeat");
-    if (pattern) {
-      ctx.save();
-      ctx.globalAlpha = stars === 1 ? 0.08 : 0.045;
-      ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, CARD_W, CARD_H);
-      ctx.restore();
-    }
-  }
-
-  // 5. Worn / Weathered condition cardstock aging for 1★–2★ cards
+  // 4. Worn / Weathered condition cardstock aging for 1★–2★ cards
   if (stars === 1) {
     const worn = ctx.createRadialGradient(
       CARD_W / 2,
@@ -792,11 +853,13 @@ export interface RenderPixelCardOptions {
   card: OwnedCard;
   wishlistCount: number;
   isWishlisted: boolean;
+  rosterArtUrls?: Readonly<Record<string, string>>;
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>;
   timeSec?: number;
 }
 
-// Cached static 600x840 card base composites (art + cardstock grain + vignette + frame + typography)
-// so animated auras/glints blit in <1ms instead of re-scaling full-res artwork & shadowBlur every frame.
+// Cached static 600x840 card base composites (art + painterly texture pass + vignette + frame + typography)
+// so animated auras/glints blit in <1ms instead of re-running chromatic aberration/halation every frame.
 const baseCompositeCache = new Map<string, HTMLCanvasElement>();
 const MAX_BASE_CACHE = 32;
 
@@ -850,14 +913,22 @@ function drawDynamicSparkleAndRimGlint(
 function getOrBuildBaseComposite(
   card: OwnedCard,
   wishlistCount: number,
-  isWishlisted: boolean
+  isWishlisted: boolean,
+  rosterArtUrls?: Readonly<Record<string, string>>,
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>
 ): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   const char = getCharacterById(card.characterId);
   const morph = getMorphById(card.cosmetics.morph);
-  const effectiveUrl = card.customPortraitUrl || char.portraitUrl;
-  const art = getLoadedArtwork(effectiveUrl);
-  const artReadyKey = art.status === "loaded" ? "1" : "0";
+  const artFinish = card.cosmetics.artFinish ?? DEFAULT_ART_FINISH;
+  const crop = resolveCharacterArtCrop(card.characterId, rosterArtCrops);
+  const effectiveUrl = resolveCharacterArtUrl(
+    card.characterId,
+    rosterArtUrls,
+    card.customPortraitUrl
+  );
+  const art = effectiveUrl ? getLoadedArtwork(effectiveUrl) : null;
+  const artReadyKey = !effectiveUrl ? "none" : art?.status === "loaded" ? "1" : "0";
   const fontReadyKey =
     typeof document !== "undefined" && document.fonts?.status === "loaded" ? "f1" : "f0";
 
@@ -868,6 +939,9 @@ function getOrBuildBaseComposite(
     card.stars,
     card.cosmetics.frame,
     card.cosmetics.morph,
+    artFinish,
+    crop.panY,
+    crop.zoom,
     wishlistCount,
     isWishlisted ? 1 : 0,
     effectiveUrl.length,
@@ -892,18 +966,35 @@ function getOrBuildBaseComposite(
   bctx.imageSmoothingEnabled = true;
   bctx.imageSmoothingQuality = "high";
 
-  // LAYER 1: Flat / cel-shaded 2D scene backdrop
-  drawCharacterBackground(bctx, char);
+  if (!effectiveUrl) {
+    // Unassigned character: sleek minimalist editorial typography & crest card back (zero cartoon faces)
+    drawMinimalistUnassignedCardBack(bctx, char, morph);
+  } else {
+    // Render Layer 1 (scene backdrop) + Layer 2 (real 2D artwork) onto an offscreen art layer
+    // so the Painterly Texture Pass (chromatic aberration, halation, matte editorial grade)
+    // enhances the illustration cleanly before crisp frames & UI typography are composited.
+    const artLayer = document.createElement("canvas");
+    artLayer.width = CARD_W;
+    artLayer.height = CARD_H;
+    const actx = artLayer.getContext("2d", { willReadFrequently: true });
+    if (actx) {
+      actx.imageSmoothingEnabled = true;
+      actx.imageSmoothingQuality = "high";
+      drawCharacterBackground(actx, char);
 
-  // LAYER 2: Full-Bleed High-Resolution 2D Character Artwork (imageSmoothingEnabled = true)
-  if (art.status === "loaded" && art.img) {
-    const srcW = art.img.naturalWidth || art.img.width || CARD_W;
-    const srcH = art.img.naturalHeight || art.img.height || CARD_H;
-    const fit = computeFullArtFitRect(srcW, srcH, CARD_W, CARD_H, art.isTransparent);
-    bctx.drawImage(art.img, fit.sx, fit.sy, fit.sw, fit.sh, fit.dx, fit.dy, fit.dw, fit.dh);
+      if (art && art.status === "loaded" && art.img) {
+        const srcW = art.img.naturalWidth || art.img.width || CARD_W;
+        const srcH = art.img.naturalHeight || art.img.height || CARD_H;
+        const fit = computeFullArtFitRect(srcW, srcH, CARD_W, CARD_H, art.isTransparent, crop);
+        actx.drawImage(art.img, fit.sx, fit.sy, fit.sw, fit.sh, fit.dx, fit.dy, fit.dw, fit.dh);
+      }
+
+      applyPainterlyArtworkPass(artLayer, artFinish);
+      bctx.drawImage(artLayer, 0, 0);
+    }
   }
 
-  // Subtle morph outer-edge color tint + matte cardstock texture + soft bottom gradient vignette
+  // Subtle morph outer-edge color tint + soft bottom gradient vignette + condition aging
   drawMatteCardstockAndVignette(bctx, morph, card.stars);
 
   // LAYER 3: Minimalist, art-first 2D border frame tinted by Morph (static pass)
@@ -911,6 +1002,9 @@ function getOrBuildBaseComposite(
 
   // LAYER 4: Floating editorial bottom flex bar + top corner OG / Wishlist tags (static pass)
   drawFloatingEditorialUi(bctx, card, morph, wishlistCount, isWishlisted, -1);
+
+  // Matte Sketchbook / Canvas Paper Grain across the entire card (`soft-light` blend; skipped on raw_original)
+  applyMattePaperGrainOverlay(bctx, CARD_W, CARD_H, artFinish, card.stars);
 
   bctx.restore();
 
@@ -926,7 +1020,7 @@ export function renderPixelCard(
   ctx: CanvasRenderingContext2D,
   options: RenderPixelCardOptions
 ): void {
-  const { card, wishlistCount, isWishlisted, timeSec = 0 } = options;
+  const { card, wishlistCount, isWishlisted, rosterArtUrls, rosterArtCrops, timeSec = 0 } = options;
   const morph = getMorphById(card.cosmetics.morph);
 
   ctx.save();
@@ -934,7 +1028,13 @@ export function renderPixelCard(
   traceRoundedRect(ctx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
   ctx.clip();
 
-  const base = getOrBuildBaseComposite(card, wishlistCount, isWishlisted);
+  const base = getOrBuildBaseComposite(
+    card,
+    wishlistCount,
+    isWishlisted,
+    rosterArtUrls,
+    rosterArtCrops
+  );
   if (base) {
     ctx.drawImage(base, 0, 0);
   }
@@ -946,19 +1046,144 @@ export function renderPixelCard(
   ctx.restore();
 }
 
-// High-resolution smooth 2D character avatar for Wishlist Roster
-export function renderCharacterAvatar(
+/**
+ * Renders a crisp 5:7 mini card-framing preview (200x280) with subtle bottom flex-bar guide
+ * so users in Art Roster can align faces above `[CODE] • #PRINT • ★★★★★` while panning/zooming.
+ */
+export function renderCharacterFramingPreview(
   ctx: CanvasRenderingContext2D,
-  characterId: string
+  characterId: string,
+  rosterArtUrls?: Readonly<Record<string, string>>,
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>
 ): void {
   const char = getCharacterById(characterId);
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
+  const effectiveUrl = resolveCharacterArtUrl(characterId, rosterArtUrls);
+  const crop = resolveCharacterArtCrop(characterId, rosterArtCrops);
 
   ctx.save();
   ctx.clearRect(0, 0, w, h);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
+
+  if (!effectiveUrl) {
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "#171922");
+    bg.addColorStop(1, "#0D0F16");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const glow = ctx.createRadialGradient(w / 2, h * 0.44, 6, w / 2, h * 0.44, w * 0.65);
+    glow.addColorStop(0, `${char.bgColors[2]}28`);
+    glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = `${char.bgColors[2]}44`;
+    ctx.lineWidth = 1.5;
+    traceRoundedRect(ctx, 18, 22, w - 36, h - 64, 48);
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 44px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = "#E8ECF5";
+    ctx.fillText(getCharacterMonogram(char.name), w / 2, h * 0.44);
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, char.bgColors[0]);
+    bg.addColorStop(1, char.bgColors[1]);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const art = getLoadedArtwork(effectiveUrl);
+    if (art.status === "loaded" && art.img) {
+      const srcW = art.img.naturalWidth || art.img.width || w;
+      const srcH = art.img.naturalHeight || art.img.height || h;
+      const fit = computeFullArtFitRect(srcW, srcH, w, h, art.isTransparent, crop);
+      ctx.drawImage(art.img, fit.sx, fit.sy, fit.sw, fit.sh, fit.dx, fit.dy, fit.dw, fit.dh);
+    }
+  }
+
+  // Bottom vignette + subtle flex-bar safe-zone preview so users frame faces cleanly above it
+  const bottomGrad = ctx.createLinearGradient(0, h * 0.62, 0, h);
+  bottomGrad.addColorStop(0, "rgba(10, 9, 14, 0)");
+  bottomGrad.addColorStop(0.65, "rgba(10, 9, 14, 0.78)");
+  bottomGrad.addColorStop(1, "rgba(10, 9, 14, 0.96)");
+  ctx.fillStyle = bottomGrad;
+  ctx.fillRect(0, h * 0.62, w, h * 0.38);
+
+  // Subtle safe-zone dashed hairline at top of bottom flex area
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(14, h * 0.8);
+  ctx.lineTo(w - 14, h * 0.8);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = '700 12px "Outfit", system-ui, sans-serif';
+  ctx.fillStyle = "#F5F7FB";
+  ctx.fillText(char.shortName, w / 2, h * 0.875);
+
+  ctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+  ctx.fillStyle = "#F5D06B";
+  ctx.fillText("[K7M] • #1 • ★★★★★", w / 2, h * 0.94);
+
+  ctx.restore();
+}
+
+// High-resolution smooth 2D character avatar for Wishlist (minimalist monogram if unassigned)
+export function renderCharacterAvatar(
+  ctx: CanvasRenderingContext2D,
+  characterId: string,
+  rosterArtUrls?: Readonly<Record<string, string>>,
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>
+): void {
+  const char = getCharacterById(characterId);
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const effectiveUrl = resolveCharacterArtUrl(characterId, rosterArtUrls);
+  const crop = resolveCharacterArtCrop(characterId, rosterArtCrops);
+
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (!effectiveUrl) {
+    // Minimalist dark archival monogram tile (never draws cartoon shapes)
+    const bg = ctx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, "#171922");
+    bg.addColorStop(1, "#0E1017");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle character-keyed radial accent glow
+    const glow = ctx.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w * 0.62);
+    glow.addColorStop(0, `${char.bgColors[2]}28`);
+    glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Inner hairline ring
+    ctx.strokeStyle = `${char.bgColors[2]}44`;
+    ctx.lineWidth = 1.5;
+    traceRoundedRect(ctx, 8, 8, w - 16, h - 16, 12);
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 34px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = "#E8ECF5";
+    ctx.fillText(getCharacterMonogram(char.name), w / 2, h / 2 + 1);
+    ctx.restore();
+    return;
+  }
 
   const bg = ctx.createLinearGradient(0, 0, 0, h);
   bg.addColorStop(0, char.bgColors[0]);
@@ -966,14 +1191,12 @@ export function renderCharacterAvatar(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  const art = getLoadedArtwork(char.portraitUrl);
+  const art = getLoadedArtwork(effectiveUrl);
   if (art.status === "loaded" && art.img) {
     const srcW = art.img.naturalWidth || art.img.width;
     const srcH = art.img.naturalHeight || art.img.height;
-    const cropSize = Math.min(srcW, srcH);
-    const sx = Math.round((srcW - cropSize) / 2);
-    const sy = Math.round((srcH - cropSize) * 0.14);
-    ctx.drawImage(art.img, sx, sy, cropSize, cropSize, 0, 0, w, h);
+    const fit = computeFullArtFitRect(srcW, srcH, w, h, false, crop);
+    ctx.drawImage(art.img, fit.sx, fit.sy, fit.sw, fit.sh, fit.dx, fit.dy, fit.dw, fit.dh);
   }
   ctx.restore();
 }

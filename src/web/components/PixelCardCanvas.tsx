@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { getCharacterById } from "../data/characters";
+import type { ArtCropConfig } from "../engine/cardLayout";
 import type { OwnedCard } from "../engine/gacha";
 import {
   CARD_H,
   CARD_W,
   renderCharacterAvatar,
+  renderCharacterFramingPreview,
   renderPixelCard,
 } from "../engine/pixelRenderer";
 import { subscribeSpriteLoads } from "../engine/spriteCache";
@@ -13,6 +15,8 @@ interface PixelCardCanvasProps {
   card: OwnedCard;
   wishlistCount: number;
   isWishlisted: boolean;
+  rosterArtUrls?: Readonly<Record<string, string>>;
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>;
   /** Display preset: "sm" (250x350), "md" (280x392), "lg" (360x504) */
   size?: "sm" | "md" | "lg";
   animate?: boolean;
@@ -29,6 +33,8 @@ export function PixelCardCanvas({
   card,
   wishlistCount,
   isWishlisted,
+  rosterArtUrls,
+  rosterArtCrops,
   size = "md",
   animate = true,
   className = "",
@@ -40,7 +46,6 @@ export function PixelCardCanvas({
     const unsub = subscribeSpriteLoads(() => {
       setArtVersion((v) => v + 1);
     });
-    // Also re-render once web fonts (Outfit / JetBrains Mono) finish loading
     let cancelled = false;
     if (typeof document !== "undefined" && document.fonts?.ready) {
       document.fonts.ready.then(() => {
@@ -74,24 +79,39 @@ export function PixelCardCanvas({
 
     const drawFrame = (now: number) => {
       if (!needsAnimation) {
-        renderPixelCard(ctx, { card, wishlistCount, isWishlisted, timeSec: 0 });
+        renderPixelCard(ctx, {
+          card,
+          wishlistCount,
+          isWishlisted,
+          rosterArtUrls,
+          rosterArtCrops,
+          timeSec: 0,
+        });
         return;
       }
 
-      // Smooth low-CPU cadence (~18fps) for subtle foil glints and ambient motes
       if (now - lastDraw >= 55) {
         lastDraw = now;
         renderPixelCard(ctx, {
           card,
           wishlistCount,
           isWishlisted,
+          rosterArtUrls,
+          rosterArtCrops,
           timeSec: (now - startTime) / 1000,
         });
       }
       rafId = window.requestAnimationFrame(drawFrame);
     };
 
-    renderPixelCard(ctx, { card, wishlistCount, isWishlisted, timeSec: 0 });
+    renderPixelCard(ctx, {
+      card,
+      wishlistCount,
+      isWishlisted,
+      rosterArtUrls,
+      rosterArtCrops,
+      timeSec: 0,
+    });
     if (needsAnimation) {
       rafId = window.requestAnimationFrame(drawFrame);
     }
@@ -99,10 +119,10 @@ export function PixelCardCanvas({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [card, wishlistCount, isWishlisted, animate, artVersion]);
+  }, [card, wishlistCount, isWishlisted, rosterArtUrls, rosterArtCrops, animate, artVersion]);
 
   const char = getCharacterById(card.characterId);
-  const { width, height } = DISPLAY_DIMENSIONS[size];
+  const { width } = DISPLAY_DIMENSIONS[size];
 
   return (
     <canvas
@@ -118,32 +138,50 @@ export function PixelCardCanvas({
   );
 }
 
+/**
+ * Exports a crisp 3x print-grade PNG (1800x2520) from the CORS-safe 600x840 card render.
+ */
 export function exportPixelCardPng(
   card: OwnedCard,
   wishlistCount: number,
-  isWishlisted: boolean
+  isWishlisted: boolean,
+  rosterArtUrls?: Readonly<Record<string, string>>,
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>
 ): void {
+  const scale = 3;
   const out = document.createElement("canvas");
-  out.width = CARD_W;
-  out.height = CARD_H;
+  out.width = CARD_W * scale;
+  out.height = CARD_H * scale;
   const octx = out.getContext("2d");
   if (!octx) return;
 
   octx.imageSmoothingEnabled = true;
   octx.imageSmoothingQuality = "high";
-  renderPixelCard(octx, { card, wishlistCount, isWishlisted, timeSec: 0 });
+  octx.scale(scale, scale);
+  renderPixelCard(octx, {
+    card,
+    wishlistCount,
+    isWishlisted,
+    rosterArtUrls,
+    rosterArtCrops,
+    timeSec: 0,
+  });
 
   const link = document.createElement("a");
-  link.download = `kagera-${card.code}-p${card.printNumber}-600x840.png`;
+  link.download = `kagera-${card.code}-p${card.printNumber}-1800x2520.png`;
   link.href = out.toDataURL("image/png");
   link.click();
 }
 
 export function PixelAvatarCanvas({
   characterId,
+  rosterArtUrls,
+  rosterArtCrops,
   size = 56,
 }: {
   characterId: string;
+  rosterArtUrls?: Readonly<Record<string, string>>;
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>;
   size?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -161,8 +199,8 @@ export function PixelAvatarCanvas({
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    renderCharacterAvatar(ctx, characterId);
-  }, [characterId, artVersion]);
+    renderCharacterAvatar(ctx, characterId, rosterArtUrls, rosterArtCrops);
+  }, [characterId, rosterArtUrls, rosterArtCrops, artVersion]);
 
   return (
     <canvas
@@ -172,6 +210,51 @@ export function PixelAvatarCanvas({
       style={{ width: `${size}px`, height: `${size}px` }}
       className="block rounded-lg border border-[#252B3B] bg-[#10131C] shrink-0"
       aria-label={`${char.name} portrait`}
+      role="img"
+    />
+  );
+}
+
+/**
+ * Live 5:7 full-bleed card framing preview for Art Roster cards & crop sliders.
+ */
+export function RosterFramingPreviewCanvas({
+  characterId,
+  rosterArtUrls,
+  rosterArtCrops,
+  width = 100,
+}: {
+  characterId: string;
+  rosterArtUrls?: Readonly<Record<string, string>>;
+  rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>;
+  width?: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [artVersion, setArtVersion] = useState(0);
+  const char = getCharacterById(characterId);
+
+  useEffect(() => {
+    return subscribeSpriteLoads(() => {
+      setArtVersion((v) => v + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    renderCharacterFramingPreview(ctx, characterId, rosterArtUrls, rosterArtCrops);
+  }, [characterId, rosterArtUrls, rosterArtCrops, artVersion]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={200}
+      height={280}
+      style={{ width: `${width}px`, aspectRatio: "5 / 7", height: "auto" }}
+      className="block shrink-0 rounded-lg border border-[#252B3B] bg-[#0D1017] shadow-sm"
+      aria-label={`${char.name} card framing preview`}
       role="img"
     />
   );

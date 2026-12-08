@@ -1,0 +1,1424 @@
+import crypto from "node:crypto";
+import { CHARACTERS, type CharacterDef } from "../web/data/characters";
+import {
+  AURAS,
+  FRAMES,
+  MORPHS,
+  type AuraId,
+  type FrameId,
+  type MorphId,
+} from "../web/data/cosmetics";
+import {
+  type ArtCropConfig,
+  DEFAULT_ART_CROP,
+  normalizeArtCrop,
+} from "../web/engine/cardLayout";
+import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
+import {
+  ALL_ITEM_SLUGS,
+  type AggregatedBurnPayout,
+  type CosmeticInstance,
+  DAILY_COOLDOWN_MS,
+  DAILY_REWARD,
+  DROP_COOLDOWN_MS,
+  type InventoryQuantities,
+  type ItemSlug,
+  SHOP_CATALOG_MAP,
+  SINGLE_PULL_TICKET_COST,
+  WISHLIST_CHARM_DURATION_MS,
+  calculateMultiBurnPayout,
+  createEmptyInventory,
+  getRequiredMorphVial,
+  getStarUpgradeCost,
+} from "../web/engine/economy";
+import {
+  type ActiveDropSlot,
+  DEFAULT_COSMETICS,
+  type GachaState,
+  type OwnedCard,
+  type StarTier,
+  rollStarQuality,
+} from "../web/engine/gacha";
+import { ART_FINISHES, type ArtFinishId, DEFAULT_ART_FINISH } from "../web/engine/painterlyPost";
+import type { KageraDatabase } from "./db";
+
+export const DEFAULT_PLAYER_ID = "player_main";
+
+const VALID_CHARACTER_IDS = new Set(CHARACTERS.map((c) => c.id));
+const VALID_FRAME_IDS = new Set<string>(FRAMES.map((f) => f.id));
+const VALID_MORPH_IDS = new Set<string>(MORPHS.map((m) => m.id));
+const VALID_AURA_IDS = new Set<string>(AURAS.map((a) => a.id));
+const VALID_ART_FINISH_IDS = new Set<string>(ART_FINISHES.map((a) => a.id));
+const VALID_ITEM_SLUGS = new Set<string>(ALL_ITEM_SLUGS);
+
+export class EconomyError extends Error {
+  statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = "EconomyError";
+    this.statusCode = statusCode;
+  }
+}
+
+export function validateSafeArtUrl(raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.length > 5_500_000) {
+    throw new EconomyError(400, "Artwork payload exceeds maximum allowed size.");
+  }
+  if (trimmed.startsWith("/portraits/")) {
+    return trimmed;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall through to error
+  }
+  throw new EconomyError(
+    400,
+    "Artwork URL must be a valid http(s) link or a PNG/JPG/WEBP image upload."
+  );
+}
+
+interface UserRow {
+  user_id: string;
+  last_daily_at: number | null;
+  last_drop_at: number | null;
+  wishlist_charm_until: number | null;
+}
+
+interface InventoryRow {
+  item_slug: string;
+  quantity: number;
+}
+
+interface CosmeticRow {
+  id: string;
+  owner_id: string;
+  type: "frame" | "aura";
+  preset_id: string;
+  created_at: number;
+  equipped_card_code: string | null;
+}
+
+interface CardRow {
+  code: string;
+  owner_id: string;
+  character_id: string;
+  print_number: number;
+  stars: number;
+  is_natural_mint: number;
+  frame_instance_id: string | null;
+  frame_preset_id: string | null;
+  morph_preset_id: string;
+  aura_instance_id: string | null;
+  aura_preset_id: string | null;
+  art_finish: string;
+  custom_portrait_url: string | null;
+  dropped_at: number;
+}
+
+interface ActiveSlotRow {
+  slot_index: number;
+  code: string;
+  character_id: string;
+  print_number: number;
+  stars: number;
+  is_natural_mint: number;
+  dropped_at: number;
+  claimed: number;
+}
+
+function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
+  db.prepare(
+    `INSERT OR IGNORE INTO users (user_id, last_daily_at, last_drop_at, wishlist_charm_until, created_at)
+     VALUES (?, NULL, NULL, NULL, ?)`
+  ).run(userId, now);
+
+  const row = db
+    .prepare(
+      `SELECT user_id, last_daily_at, last_drop_at, wishlist_charm_until
+       FROM users WHERE user_id = ?`
+    )
+    .get(userId) as UserRow | undefined;
+
+  if (!row) {
+    throw new EconomyError(500, "Failed to initialize user profile.");
+  }
+  return row;
+}
+
+function getItemQty(db: KageraDatabase, userId: string, slug: ItemSlug): number {
+  const row = db
+    .prepare(`SELECT quantity FROM user_inventory WHERE user_id = ? AND item_slug = ?`)
+    .get(userId, slug) as { quantity: number } | undefined;
+  return row ? row.quantity : 0;
+}
+
+function addItemQty(db: KageraDatabase, userId: string, slug: ItemSlug, delta: number): void {
+  if (delta <= 0) return;
+  db.prepare(
+    `INSERT INTO user_inventory (user_id, item_slug, quantity)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, item_slug)
+     DO UPDATE SET quantity = quantity + excluded.quantity`
+  ).run(userId, slug, delta);
+}
+
+function consumeItemQty(
+  db: KageraDatabase,
+  userId: string,
+  slug: ItemSlug,
+  amount: number,
+  label: string
+): void {
+  if (amount <= 0) return;
+  const current = getItemQty(db, userId, slug);
+  if (current < amount) {
+    throw new EconomyError(
+      400,
+      `Insufficient ${label}. Required: ${amount}, owned: ${current}.`
+    );
+  }
+  const result = db
+    .prepare(
+      `UPDATE user_inventory
+       SET quantity = quantity - ?
+       WHERE user_id = ? AND item_slug = ? AND quantity >= ?`
+    )
+    .run(amount, userId, slug, amount);
+
+  if (result.changes !== 1) {
+    throw new EconomyError(400, `Insufficient ${label}.`);
+  }
+}
+
+function getGlobalDropsIssued(db: KageraDatabase): number {
+  const row = db
+    .prepare(`SELECT value FROM global_meta WHERE key = 'total_drops_issued'`)
+    .get() as { value: number } | undefined;
+  return row ? row.value : 0;
+}
+
+function setGlobalDropsIssued(db: KageraDatabase, value: number): void {
+  db.prepare(
+    `INSERT INTO global_meta (key, value) VALUES ('total_drops_issued', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(value);
+}
+
+function allocateNextPrintNumber(db: KageraDatabase, characterId: string): number {
+  db.prepare(
+    `INSERT INTO character_print_counters (character_id, next_print) VALUES (?, 1)
+     ON CONFLICT(character_id) DO UPDATE SET next_print = next_print + 1`
+  ).run(characterId);
+
+  const row = db
+    .prepare(`SELECT next_print FROM character_print_counters WHERE character_id = ?`)
+    .get(characterId) as { next_print: number };
+  return row.next_print;
+}
+
+function getUsedCardCodes(db: KageraDatabase): Set<string> {
+  const used = new Set<string>();
+  const cardCodes = db.prepare(`SELECT code FROM cards`).all() as { code: string }[];
+  for (const row of cardCodes) used.add(row.code);
+
+  const slotCodes = db.prepare(`SELECT code FROM active_drop_slots`).all() as { code: string }[];
+  for (const row of slotCodes) used.add(row.code);
+
+  return used;
+}
+
+function pickWeightedDistinctCharacters(
+  count: number,
+  wishlistedIds: readonly string[],
+  charmActive: boolean,
+  randomFn: () => number
+): CharacterDef[] {
+  const pool = [...CHARACTERS];
+  const wishlistSet = new Set(wishlistedIds);
+  const picked: CharacterDef[] = [];
+
+  while (picked.length < count && pool.length > 0) {
+    const weights = pool.map((ch) => (charmActive && wishlistSet.has(ch.id) ? 3 : 1));
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+    let roll = randomFn() * totalWeight;
+    let chosenIdx = pool.length - 1;
+    for (let i = 0; i < pool.length; i += 1) {
+      roll -= weights[i];
+      if (roll <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    picked.push(pool.splice(chosenIdx, 1)[0]);
+  }
+  return picked;
+}
+
+function mapCardRow(row: CardRow): OwnedCard {
+  const frame: FrameId =
+    row.frame_preset_id && VALID_FRAME_IDS.has(row.frame_preset_id)
+      ? (row.frame_preset_id as FrameId)
+      : "common_silver";
+  const morph: MorphId = VALID_MORPH_IDS.has(row.morph_preset_id)
+    ? (row.morph_preset_id as MorphId)
+    : "default_silver";
+  const aura: AuraId =
+    row.aura_preset_id && VALID_AURA_IDS.has(row.aura_preset_id)
+      ? (row.aura_preset_id as AuraId)
+      : "none";
+  const artFinish: ArtFinishId = VALID_ART_FINISH_IDS.has(row.art_finish)
+    ? (row.art_finish as ArtFinishId)
+    : DEFAULT_ART_FINISH;
+
+  return {
+    code: row.code,
+    characterId: row.character_id,
+    printNumber: row.print_number,
+    stars: row.stars as StarTier,
+    isNaturalMint: row.is_natural_mint === 1,
+    droppedAt: row.dropped_at,
+    frameInstanceId: row.frame_instance_id,
+    auraInstanceId: row.aura_instance_id,
+    cosmetics: {
+      frame,
+      morph,
+      aura,
+      artFinish,
+      pixelizer: { ...DEFAULT_COSMETICS.pixelizer! },
+    },
+    customPortraitUrl: row.custom_portrait_url ?? undefined,
+  };
+}
+
+export function getFullState(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): GachaState {
+  const user = ensureUserExists(db, userId, now);
+
+  const inventory = createEmptyInventory();
+  const invRows = db
+    .prepare(`SELECT item_slug, quantity FROM user_inventory WHERE user_id = ?`)
+    .all(userId) as InventoryRow[];
+  for (const row of invRows) {
+    if (VALID_ITEM_SLUGS.has(row.item_slug)) {
+      inventory[row.item_slug as ItemSlug] = row.quantity;
+    }
+  }
+
+  const cosmeticRows = db
+    .prepare(
+      `SELECT
+         ci.id,
+         ci.owner_id,
+         ci.type,
+         ci.preset_id,
+         ci.created_at,
+         COALESCE(cf.code, ca.code) AS equipped_card_code
+       FROM cosmetic_instances ci
+       LEFT JOIN cards cf ON cf.frame_instance_id = ci.id
+       LEFT JOIN cards ca ON ca.aura_instance_id = ci.id
+       WHERE ci.owner_id = ?
+       ORDER BY ci.created_at DESC`
+    )
+    .all(userId) as CosmeticRow[];
+
+  const cosmeticInstances: CosmeticInstance[] = cosmeticRows.map((row) => ({
+    id: row.id,
+    ownerId: row.owner_id,
+    type: row.type,
+    presetId: row.preset_id as FrameId | AuraId,
+    equippedCardCode: row.equipped_card_code,
+    createdAt: row.created_at,
+  }));
+
+  const cardRows = db
+    .prepare(
+      `SELECT
+         c.code,
+         c.owner_id,
+         c.character_id,
+         c.print_number,
+         c.stars,
+         c.is_natural_mint,
+         c.frame_instance_id,
+         cf.preset_id AS frame_preset_id,
+         c.morph_preset_id,
+         c.aura_instance_id,
+         ca.preset_id AS aura_preset_id,
+         c.art_finish,
+         c.custom_portrait_url,
+         c.dropped_at
+       FROM cards c
+       LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
+       LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       WHERE c.owner_id = ?
+       ORDER BY c.dropped_at DESC`
+    )
+    .all(userId) as CardRow[];
+
+  const cards = cardRows.map(mapCardRow);
+
+  const printCounters: Record<string, number> = {};
+  for (const ch of CHARACTERS) {
+    printCounters[ch.id] = 0;
+  }
+  const counterRows = db
+    .prepare(`SELECT character_id, next_print FROM character_print_counters`)
+    .all() as { character_id: string; next_print: number }[];
+  for (const row of counterRows) {
+    printCounters[row.character_id] = row.next_print;
+  }
+
+  const wishRows = db
+    .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
+    .all(userId) as { character_id: string }[];
+  const wishlistedCharacterIds = wishRows.map((r) => r.character_id);
+
+  const slotRows = db
+    .prepare(
+      `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
+       FROM active_drop_slots
+       WHERE user_id = ?
+       ORDER BY slot_index ASC`
+    )
+    .all(userId) as ActiveSlotRow[];
+
+  const ownedByCode = new Map(cards.map((c) => [c.code, c]));
+  const activeDrop: ActiveDropSlot[] | null =
+    slotRows.length > 0
+      ? slotRows.map((slot) => {
+          const ownedCard = ownedByCode.get(slot.code);
+          return {
+            slotIndex: slot.slot_index,
+            claimed: slot.claimed === 1,
+            card: ownedCard ?? {
+              code: slot.code,
+              characterId: slot.character_id,
+              printNumber: slot.print_number,
+              stars: slot.stars as StarTier,
+              isNaturalMint: slot.is_natural_mint === 1,
+              droppedAt: slot.dropped_at,
+              frameInstanceId: null,
+              auraInstanceId: null,
+              cosmetics: { ...DEFAULT_COSMETICS },
+            },
+          };
+        })
+      : null;
+
+  const rosterArtUrls: Record<string, string> = {};
+  const rosterArtCrops: Record<string, ArtCropConfig> = {};
+  const artRows = db
+    .prepare(`SELECT character_id, art_url, pan_y, zoom FROM roster_art WHERE user_id = ?`)
+    .all(userId) as {
+    character_id: string;
+    art_url: string | null;
+    pan_y: number;
+    zoom: number;
+  }[];
+
+  for (const row of artRows) {
+    if (row.art_url && row.art_url.trim().length > 0) {
+      rosterArtUrls[row.character_id] = row.art_url;
+    }
+    const crop = normalizeArtCrop({ panY: row.pan_y, zoom: row.zoom });
+    if (crop.panY !== DEFAULT_ART_CROP.panY || crop.zoom !== DEFAULT_ART_CROP.zoom) {
+      rosterArtCrops[row.character_id] = crop;
+    }
+  }
+
+  return {
+    serverNow: now,
+    lastDailyAt: user.last_daily_at,
+    lastDropAt: user.last_drop_at,
+    wishlistCharmUntil: user.wishlist_charm_until,
+    inventory,
+    cosmeticInstances,
+    gems: inventory.gems,
+    totalDropsIssued: getGlobalDropsIssued(db),
+    printCounters,
+    cards,
+    wishlistedCharacterIds,
+    activeDrop,
+    rosterArtUrls,
+    rosterArtCrops,
+  };
+}
+
+export function claimDailyReward(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): { state: GachaState; granted: Partial<Record<ItemSlug, number>> } {
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    if (user.last_daily_at !== null) {
+      const elapsed = now - user.last_daily_at;
+      if (elapsed < DAILY_COOLDOWN_MS) {
+        const remainingSec = Math.ceil((DAILY_COOLDOWN_MS - elapsed) / 1000);
+        throw new EconomyError(
+          400,
+          `Daily reward already claimed. Next claim available in ${remainingSec}s.`
+        );
+      }
+    }
+
+    db.prepare(`UPDATE users SET last_daily_at = ? WHERE user_id = ?`).run(now, userId);
+    for (const [slug, qty] of Object.entries(DAILY_REWARD)) {
+      if (qty && qty > 0) {
+        addItemQty(db, userId, slug as ItemSlug, qty);
+      }
+    }
+    return { ...DAILY_REWARD };
+  });
+
+  const granted = tx();
+  return { state: getFullState(db, userId, now), granted };
+}
+
+export function performThreeCardDropTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  options: { useDropPass?: boolean; randomFn?: () => number; now?: number } = {}
+): { state: GachaState; drop: ActiveDropSlot[]; usedDropPass: boolean } {
+  const now = options.now ?? Date.now();
+  const randomFn = options.randomFn ?? Math.random;
+  const useDropPass = Boolean(options.useDropPass);
+
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    const onCooldown =
+      user.last_drop_at !== null && now - user.last_drop_at < DROP_COOLDOWN_MS;
+
+    let consumedPass = false;
+    if (onCooldown) {
+      if (!useDropPass) {
+        const remainingSec = Math.ceil((DROP_COOLDOWN_MS - (now - user.last_drop_at!)) / 1000);
+        throw new EconomyError(
+          400,
+          `3-Card Drop is on cooldown (${remainingSec}s left). Wait or use a Drop Pass.`
+        );
+      }
+      consumeItemQty(db, userId, "drop_pass", 1, "Drop Pass");
+      consumedPass = true;
+    }
+
+    const charmActive =
+      user.wishlist_charm_until !== null && user.wishlist_charm_until > now;
+
+    const wishRows = db
+      .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
+      .all(userId) as { character_id: string }[];
+    const wishlistedIds = wishRows.map((r) => r.character_id);
+
+    const usedCodes = getUsedCardCodes(db);
+    const picked = pickWeightedDistinctCharacters(3, wishlistedIds, charmActive, randomFn);
+    let dropCount = getGlobalDropsIssued(db);
+
+    db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
+
+    const insertSlot = db.prepare(
+      `INSERT INTO active_drop_slots
+        (user_id, slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`
+    );
+
+    picked.forEach((character, idx) => {
+      const nextPrint = allocateNextPrintNumber(db, character.id);
+      const code = generateUniqueCardCode(usedCodes, dropCount, randomFn, OG_CODE_THRESHOLD);
+      usedCodes.add(code);
+      dropCount += 1;
+      const stars = rollStarQuality(randomFn);
+      const isNaturalMint = stars === 5 ? 1 : 0;
+
+      insertSlot.run(
+        userId,
+        idx,
+        code,
+        character.id,
+        nextPrint,
+        stars,
+        isNaturalMint,
+        now + idx
+      );
+    });
+
+    setGlobalDropsIssued(db, dropCount);
+    db.prepare(`UPDATE users SET last_drop_at = ? WHERE user_id = ?`).run(now, userId);
+
+    return consumedPass;
+  });
+
+  const consumedPass = tx();
+  const state = getFullState(db, userId, now);
+  return { state, drop: state.activeDrop ?? [], usedDropPass: consumedPass };
+}
+
+export function claimDropSlotTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  slotIndex: number,
+  now: number = Date.now()
+): { state: GachaState; claimedCard: OwnedCard } {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 2) {
+    throw new EconomyError(400, "Invalid drop slot index.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const slot = db
+      .prepare(
+        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
+         FROM active_drop_slots
+         WHERE user_id = ? AND slot_index = ?`
+      )
+      .get(userId, slotIndex) as ActiveSlotRow | undefined;
+
+    if (!slot) {
+      throw new EconomyError(404, "Drop slot not found.");
+    }
+    if (slot.claimed === 1) {
+      throw new EconomyError(409, "This card has already been claimed.");
+    }
+
+    db.prepare(
+      `INSERT INTO cards
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
+    ).run(
+      slot.code,
+      userId,
+      slot.character_id,
+      slot.print_number,
+      slot.stars,
+      slot.is_natural_mint,
+      DEFAULT_ART_FINISH,
+      slot.dropped_at
+    );
+
+    db.prepare(
+      `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ?`
+    ).run(userId, slotIndex);
+
+    return slot.code;
+  });
+
+  const claimedCode = tx();
+  const state = getFullState(db, userId, now);
+  const claimedCard = state.cards.find((c) => c.code === claimedCode)!;
+  return { state, claimedCard };
+}
+
+export function performSinglePullTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  options: { randomFn?: () => number; now?: number } = {}
+): { state: GachaState; pulledCard: OwnedCard } {
+  const now = options.now ?? Date.now();
+  const randomFn = options.randomFn ?? Math.random;
+
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    consumeItemQty(db, userId, "tickets", SINGLE_PULL_TICKET_COST, "Drop Tickets");
+
+    const charmActive =
+      user.wishlist_charm_until !== null && user.wishlist_charm_until > now;
+
+    const wishRows = db
+      .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
+      .all(userId) as { character_id: string }[];
+    const wishlistedIds = wishRows.map((r) => r.character_id);
+
+    const usedCodes = getUsedCardCodes(db);
+    const [character] = pickWeightedDistinctCharacters(1, wishlistedIds, charmActive, randomFn);
+    const dropCount = getGlobalDropsIssued(db);
+    const nextPrint = allocateNextPrintNumber(db, character.id);
+    const code = generateUniqueCardCode(usedCodes, dropCount, randomFn, OG_CODE_THRESHOLD);
+    const stars = rollStarQuality(randomFn);
+    const isNaturalMint = stars === 5 ? 1 : 0;
+
+    db.prepare(
+      `INSERT INTO cards
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
+    ).run(code, userId, character.id, nextPrint, stars, isNaturalMint, DEFAULT_ART_FINISH, now);
+
+    db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
+    db.prepare(
+      `INSERT INTO active_drop_slots
+        (user_id, slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed)
+       VALUES (?, 0, ?, ?, ?, ?, ?, ?, 1)`
+    ).run(userId, code, character.id, nextPrint, stars, isNaturalMint, now);
+
+    setGlobalDropsIssued(db, dropCount + 1);
+    return code;
+  });
+
+  const pulledCode = tx();
+  const state = getFullState(db, userId, now);
+  const pulledCard = state.cards.find((c) => c.code === pulledCode)!;
+  return { state, pulledCard };
+}
+
+export function activateWishlistCharmTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): { state: GachaState; activeUntil: number } {
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    consumeItemQty(db, userId, "wishlist_charm", 1, "Wishlist Charm");
+
+    const base =
+      user.wishlist_charm_until !== null && user.wishlist_charm_until > now
+        ? user.wishlist_charm_until
+        : now;
+    const activeUntil = base + WISHLIST_CHARM_DURATION_MS;
+
+    db.prepare(`UPDATE users SET wishlist_charm_until = ? WHERE user_id = ?`).run(
+      activeUntil,
+      userId
+    );
+    return activeUntil;
+  });
+
+  const activeUntil = tx();
+  return { state: getFullState(db, userId, now), activeUntil };
+}
+
+export function burnCardsTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  rawCardCodes: readonly string[],
+  now: number = Date.now()
+): { state: GachaState; burnedCodes: string[]; payout: AggregatedBurnPayout } {
+  const uniqueCodes = Array.from(
+    new Set(
+      rawCardCodes
+        .filter((c): c is string => typeof c === "string")
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0)
+    )
+  );
+
+  if (uniqueCodes.length === 0) {
+    throw new EconomyError(400, "Select at least one card to burn.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+
+    const targets: { code: string; stars: StarTier; printNumber: number }[] = [];
+    const getCard = db.prepare(
+      `SELECT code, stars, print_number, frame_instance_id, aura_instance_id
+       FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`
+    );
+
+    for (const code of uniqueCodes) {
+      const row = getCard.get(code, userId) as
+        | {
+            code: string;
+            stars: number;
+            print_number: number;
+            frame_instance_id: string | null;
+            aura_instance_id: string | null;
+          }
+        | undefined;
+
+      if (!row) {
+        throw new EconomyError(404, `Card [${code}] was not found in your collection.`);
+      }
+      if (row.frame_instance_id || row.aura_instance_id) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] has an equipped Frame or Aura. Use a Swap Orb in the Workshop to unbind cosmetics before burning.`
+        );
+      }
+      targets.push({
+        code: row.code,
+        stars: row.stars as StarTier,
+        printNumber: row.print_number,
+      });
+    }
+
+    const payout = calculateMultiBurnPayout(targets);
+
+    const deleteCard = db.prepare(`DELETE FROM cards WHERE code = ? AND owner_id = ?`);
+    const deleteSlot = db.prepare(`DELETE FROM active_drop_slots WHERE code = ?`);
+    for (const target of targets) {
+      deleteCard.run(target.code, userId);
+      deleteSlot.run(target.code);
+    }
+
+    addItemQty(db, userId, "gold", payout.gold);
+    addItemQty(db, userId, "ink_essence", payout.inkEssence);
+    for (const [dustSlug, qty] of Object.entries(payout.dust)) {
+      if (qty && qty > 0) {
+        addItemQty(db, userId, dustSlug as ItemSlug, qty);
+      }
+    }
+
+    return { burnedCodes: targets.map((t) => t.code), payout };
+  });
+
+  const { burnedCodes, payout } = tx();
+  return { state: getFullState(db, userId, now), burnedCodes, payout };
+}
+
+export function upgradeCardStarTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  cardCode: string,
+  now: number = Date.now()
+): { state: GachaState; card: OwnedCard } {
+  const code = cardCode.trim();
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const row = db
+      .prepare(`SELECT code, stars, is_natural_mint FROM cards WHERE code = ? AND owner_id = ?`)
+      .get(code, userId) as
+      | { code: string; stars: number; is_natural_mint: number }
+      | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Card [${code}] not found.`);
+    }
+
+    const cost = getStarUpgradeCost(row.stars as StarTier);
+    if (!cost) {
+      throw new EconomyError(400, `Card [${code}] is already at 5★ maximum quality.`);
+    }
+
+    consumeItemQty(db, userId, "gold", cost.gold, "Gold");
+    consumeItemQty(db, userId, cost.dustSlug, cost.dustQty, `${cost.fromStars}★ Star Dust`);
+    if (cost.inkEssence > 0) {
+      consumeItemQty(db, userId, "ink_essence", cost.inkEssence, "Ink / Essence");
+    }
+
+    // Crucially: do NOT modify is_natural_mint; only original 5★ drops keep is_natural_mint = 1
+    db.prepare(`UPDATE cards SET stars = ? WHERE code = ? AND owner_id = ?`).run(
+      cost.toStars,
+      code,
+      userId
+    );
+  });
+
+  tx();
+  const state = getFullState(db, userId, now);
+  const card = state.cards.find((c) => c.code === code)!;
+  return { state, card };
+}
+
+export function purchaseShopItemTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  shopItemId: string,
+  now: number = Date.now()
+): { state: GachaState; createdInstanceId: string | null } {
+  const item = SHOP_CATALOG_MAP[shopItemId];
+  if (!item) {
+    throw new EconomyError(404, "Shop item not found.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+
+    for (const cost of item.costs) {
+      consumeItemQty(db, userId, cost.slug, cost.quantity, cost.slug);
+    }
+
+    if (item.reward.kind === "frame_instance") {
+      const instanceId = `frm_${crypto.randomBytes(6).toString("hex")}`;
+      db.prepare(
+        `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+         VALUES (?, ?, 'frame', ?, ?)`
+      ).run(instanceId, userId, item.reward.presetId, now);
+      return instanceId;
+    }
+
+    addItemQty(db, userId, item.reward.slug, item.reward.quantity);
+    return null;
+  });
+
+  const createdInstanceId = tx();
+  return { state: getFullState(db, userId, now), createdInstanceId };
+}
+
+export type WorkshopCosmeticAction =
+  | { action: "equip_frame"; instanceId: string }
+  | { action: "remove_frame" }
+  | { action: "apply_morph"; morphId: MorphId }
+  | { action: "equip_aura_instance"; instanceId: string }
+  | { action: "inscribe_aura"; auraId: Exclude<AuraId, "none"> }
+  | { action: "remove_aura" }
+  | { action: "set_art_finish"; artFinish: ArtFinishId };
+
+export function applyWorkshopActionTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  cardCode: string,
+  payload: WorkshopCosmeticAction,
+  now: number = Date.now()
+): { state: GachaState; card: OwnedCard } {
+  const code = cardCode.trim();
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const card = db
+      .prepare(
+        `SELECT code, frame_instance_id, morph_preset_id, aura_instance_id, art_finish
+         FROM cards WHERE code = ? AND owner_id = ?`
+      )
+      .get(code, userId) as
+      | {
+          code: string;
+          frame_instance_id: string | null;
+          morph_preset_id: string;
+          aura_instance_id: string | null;
+          art_finish: string;
+        }
+      | undefined;
+
+    if (!card) {
+      throw new EconomyError(404, `Card [${code}] not found.`);
+    }
+
+    switch (payload.action) {
+      case "equip_frame": {
+        const instance = db
+          .prepare(
+            `SELECT ci.id, ci.type, cf.code AS equipped_code
+             FROM cosmetic_instances ci
+             LEFT JOIN cards cf ON cf.frame_instance_id = ci.id
+             WHERE ci.id = ? AND ci.owner_id = ?`
+          )
+          .get(payload.instanceId, userId) as
+          | { id: string; type: string; equipped_code: string | null }
+          | undefined;
+
+        if (!instance || instance.type !== "frame") {
+          throw new EconomyError(404, "Owned frame instance not found in your inventory.");
+        }
+        if (instance.equipped_code === code) {
+          throw new EconomyError(400, "That frame is already equipped on this card.");
+        }
+        if (instance.equipped_code !== null) {
+          throw new EconomyError(
+            409,
+            `That frame is currently equipped on card [${instance.equipped_code}]. Unbind it first with a Swap Orb.`
+          );
+        }
+        if (card.frame_instance_id !== null) {
+          consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+        }
+        db.prepare(`UPDATE cards SET frame_instance_id = ? WHERE code = ? AND owner_id = ?`).run(
+          instance.id,
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "remove_frame": {
+        if (card.frame_instance_id === null) {
+          throw new EconomyError(400, "This card does not have an equipped frame.");
+        }
+        consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+        db.prepare(`UPDATE cards SET frame_instance_id = NULL WHERE code = ? AND owner_id = ?`).run(
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "apply_morph": {
+        if (!VALID_MORPH_IDS.has(payload.morphId)) {
+          throw new EconomyError(400, "Invalid morph preset.");
+        }
+        if (card.morph_preset_id === payload.morphId) {
+          throw new EconomyError(400, "This card already has that Color Morph applied.");
+        }
+        const vialSlug = getRequiredMorphVial(payload.morphId);
+        const vialLabel =
+          vialSlug === "morph_vial_mystic" ? "Mystic Morph Vial" : "Standard Morph Vial";
+        consumeItemQty(db, userId, vialSlug, 1, vialLabel);
+        db.prepare(`UPDATE cards SET morph_preset_id = ? WHERE code = ? AND owner_id = ?`).run(
+          payload.morphId,
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "equip_aura_instance": {
+        const instance = db
+          .prepare(
+            `SELECT ci.id, ci.type, ca.code AS equipped_code
+             FROM cosmetic_instances ci
+             LEFT JOIN cards ca ON ca.aura_instance_id = ci.id
+             WHERE ci.id = ? AND ci.owner_id = ?`
+          )
+          .get(payload.instanceId, userId) as
+          | { id: string; type: string; equipped_code: string | null }
+          | undefined;
+
+        if (!instance || instance.type !== "aura") {
+          throw new EconomyError(404, "Owned aura instance not found in your inventory.");
+        }
+        if (instance.equipped_code === code) {
+          throw new EconomyError(400, "That aura is already equipped on this card.");
+        }
+        if (instance.equipped_code !== null) {
+          throw new EconomyError(
+            409,
+            `That aura is currently equipped on card [${instance.equipped_code}]. Unbind it first with a Swap Orb.`
+          );
+        }
+        if (card.aura_instance_id !== null) {
+          consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+        }
+        db.prepare(`UPDATE cards SET aura_instance_id = ? WHERE code = ? AND owner_id = ?`).run(
+          instance.id,
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "inscribe_aura": {
+        const auraId = String(payload.auraId);
+        if (!VALID_AURA_IDS.has(auraId) || auraId === "none") {
+          throw new EconomyError(400, "Invalid aura preset.");
+        }
+        consumeItemQty(db, userId, "aura_scroll", 1, "Aura Scroll");
+        if (card.aura_instance_id !== null) {
+          consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+        }
+        const instanceId = `aur_${crypto.randomBytes(6).toString("hex")}`;
+        db.prepare(
+          `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+           VALUES (?, ?, 'aura', ?, ?)`
+        ).run(instanceId, userId, payload.auraId, now);
+
+        db.prepare(`UPDATE cards SET aura_instance_id = ? WHERE code = ? AND owner_id = ?`).run(
+          instanceId,
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "remove_aura": {
+        if (card.aura_instance_id === null) {
+          throw new EconomyError(400, "This card does not have an equipped aura.");
+        }
+        consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+        db.prepare(`UPDATE cards SET aura_instance_id = NULL WHERE code = ? AND owner_id = ?`).run(
+          code,
+          userId
+        );
+        break;
+      }
+
+      case "set_art_finish": {
+        if (!VALID_ART_FINISH_IDS.has(payload.artFinish)) {
+          throw new EconomyError(400, "Invalid art finish.");
+        }
+        db.prepare(`UPDATE cards SET art_finish = ? WHERE code = ? AND owner_id = ?`).run(
+          payload.artFinish,
+          code,
+          userId
+        );
+        break;
+      }
+
+      default:
+        throw new EconomyError(400, "Unsupported workshop action.");
+    }
+  });
+
+  tx();
+  const state = getFullState(db, userId, now);
+  const updatedCard = state.cards.find((c) => c.code === code)!;
+  return { state, card: updatedCard };
+}
+
+export function updateCardPortraitTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  cardCode: string,
+  customPortraitUrl: string | null | undefined,
+  now: number = Date.now()
+): GachaState {
+  const safeUrl = validateSafeArtUrl(customPortraitUrl);
+  const code = cardCode.trim();
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const res = db
+      .prepare(`UPDATE cards SET custom_portrait_url = ? WHERE code = ? AND owner_id = ?`)
+      .run(safeUrl, code, userId);
+    if (res.changes !== 1) {
+      throw new EconomyError(404, `Card [${code}] not found.`);
+    }
+  });
+
+  tx();
+  return getFullState(db, userId, now);
+}
+
+export function toggleWishlistTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  characterId: string,
+  now: number = Date.now()
+): GachaState {
+  if (!VALID_CHARACTER_IDS.has(characterId)) {
+    throw new EconomyError(400, "Invalid character ID.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const existing = db
+      .prepare(`SELECT 1 FROM user_wishlists WHERE user_id = ? AND character_id = ?`)
+      .get(userId, characterId);
+    if (existing) {
+      db.prepare(`DELETE FROM user_wishlists WHERE user_id = ? AND character_id = ?`).run(
+        userId,
+        characterId
+      );
+    } else {
+      db.prepare(`INSERT INTO user_wishlists (user_id, character_id) VALUES (?, ?)`).run(
+        userId,
+        characterId
+      );
+    }
+  });
+
+  tx();
+  return getFullState(db, userId, now);
+}
+
+export function updateRosterArtTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  characterId: string,
+  artUrl: string | null | undefined,
+  now: number = Date.now()
+): GachaState {
+  if (!VALID_CHARACTER_IDS.has(characterId)) {
+    throw new EconomyError(400, "Invalid character ID.");
+  }
+  const safeUrl = validateSafeArtUrl(artUrl);
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(
+      `INSERT INTO roster_art (user_id, character_id, art_url, pan_y, zoom)
+       VALUES (?, ?, ?, 0, 1)
+       ON CONFLICT(user_id, character_id)
+       DO UPDATE SET art_url = excluded.art_url`
+    ).run(userId, characterId, safeUrl);
+  });
+
+  tx();
+  return getFullState(db, userId, now);
+}
+
+export function batchUpdateRosterArtTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  updates: Readonly<Record<string, string>>,
+  now: number = Date.now()
+): GachaState {
+  const entries = Object.entries(updates).filter(([charId]) => VALID_CHARACTER_IDS.has(charId));
+  const validatedEntries = entries
+    .map(([charId, url]) => [charId, validateSafeArtUrl(url)] as const)
+    .filter((pair): pair is readonly [string, string] => pair[1] !== null);
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const stmt = db.prepare(
+      `INSERT INTO roster_art (user_id, character_id, art_url, pan_y, zoom)
+       VALUES (?, ?, ?, 0, 1)
+       ON CONFLICT(user_id, character_id)
+       DO UPDATE SET art_url = excluded.art_url`
+    );
+    for (const [charId, safeUrl] of validatedEntries) {
+      stmt.run(userId, charId, safeUrl);
+    }
+  });
+
+  tx();
+  return getFullState(db, userId, now);
+}
+
+export function updateRosterCropTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  characterId: string,
+  patch: Partial<ArtCropConfig> | null | undefined,
+  now: number = Date.now()
+): GachaState {
+  if (!VALID_CHARACTER_IDS.has(characterId)) {
+    throw new EconomyError(400, "Invalid character ID.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const existing = db
+      .prepare(`SELECT pan_y, zoom FROM roster_art WHERE user_id = ? AND character_id = ?`)
+      .get(userId, characterId) as { pan_y: number; zoom: number } | undefined;
+
+    const merged = patch
+      ? normalizeArtCrop({
+          panY: patch.panY ?? existing?.pan_y ?? DEFAULT_ART_CROP.panY,
+          zoom: patch.zoom ?? existing?.zoom ?? DEFAULT_ART_CROP.zoom,
+        })
+      : { ...DEFAULT_ART_CROP };
+
+    db.prepare(
+      `INSERT INTO roster_art (user_id, character_id, art_url, pan_y, zoom)
+       VALUES (?, ?, NULL, ?, ?)
+       ON CONFLICT(user_id, character_id)
+       DO UPDATE SET pan_y = excluded.pan_y, zoom = excluded.zoom`
+    ).run(userId, characterId, merged.panY, merged.zoom);
+  });
+
+  tx();
+  return getFullState(db, userId, now);
+}
+
+export interface GlobalCardLookup {
+  card: OwnedCard;
+  ownerId: string;
+  wishlistCount: number;
+  isOwnerWishlisted: boolean;
+}
+
+export function getCharacterWishlistCountFromDb(
+  db: KageraDatabase,
+  characterId: string
+): number {
+  const character = CHARACTERS.find((c) => c.id === characterId);
+  const base = character ? character.baseWishlists : 0;
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM user_wishlists WHERE character_id = ?`)
+    .get(characterId) as { cnt: number } | undefined;
+  return base + (row ? row.cnt : 0);
+}
+
+export function getCardByCode(
+  db: KageraDatabase,
+  rawCode: string
+): GlobalCardLookup | null {
+  const trimmed = rawCode.trim();
+  if (trimmed.length === 0 || trimmed.length > 32) return null;
+
+  const row = db
+    .prepare(
+      `SELECT
+         c.code,
+         c.owner_id,
+         c.character_id,
+         c.print_number,
+         c.stars,
+         c.is_natural_mint,
+         c.frame_instance_id,
+         cf.preset_id AS frame_preset_id,
+         c.morph_preset_id,
+         c.aura_instance_id,
+         ca.preset_id AS aura_preset_id,
+         c.art_finish,
+         c.custom_portrait_url,
+         c.dropped_at
+       FROM cards c
+       LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
+       LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       WHERE LOWER(c.code) = LOWER(?)`
+    )
+    .get(trimmed) as CardRow | undefined;
+
+  if (!row) return null;
+
+  const card = mapCardRow(row);
+  const wishlistCount = getCharacterWishlistCountFromDb(db, card.characterId);
+  const ownerWish = db
+    .prepare(`SELECT 1 FROM user_wishlists WHERE user_id = ? AND character_id = ?`)
+    .get(row.owner_id, card.characterId);
+
+  return {
+    card,
+    ownerId: row.owner_id,
+    wishlistCount,
+    isOwnerWishlisted: Boolean(ownerWish),
+  };
+}
+
+export function claimDiscordDropSlotTx(
+  db: KageraDatabase,
+  dropOwnerId: string,
+  claimerUserId: string,
+  slotIndex: number,
+  expectedCode: string,
+  now: number = Date.now()
+): {
+  claimedCard: OwnedCard;
+  dropOwnerId: string;
+  claimerUserId: string;
+  slots: ActiveDropSlot[];
+} {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 2) {
+    throw new EconomyError(400, "Invalid drop slot.");
+  }
+  const normalizedExpected = expectedCode.trim().toLowerCase();
+  if (!normalizedExpected || normalizedExpected.length > 32) {
+    throw new EconomyError(400, "Invalid card code on drop button.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, dropOwnerId, now);
+    ensureUserExists(db, claimerUserId, now);
+
+    const slot = db
+      .prepare(
+        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
+         FROM active_drop_slots
+         WHERE user_id = ? AND slot_index = ?`
+      )
+      .get(dropOwnerId, slotIndex) as ActiveSlotRow | undefined;
+
+    if (!slot || slot.code.toLowerCase() !== normalizedExpected) {
+      throw new EconomyError(404, "This drop has expired or been replaced by a newer drop.");
+    }
+    if (slot.claimed === 1) {
+      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+    }
+
+    const existingCard = db
+      .prepare(`SELECT code FROM cards WHERE code = ?`)
+      .get(slot.code) as { code: string } | undefined;
+    if (existingCard) {
+      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+    }
+
+    db.prepare(
+      `INSERT INTO cards
+        (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?)`
+    ).run(
+      slot.code,
+      claimerUserId,
+      slot.character_id,
+      slot.print_number,
+      slot.stars,
+      slot.is_natural_mint,
+      DEFAULT_ART_FINISH,
+      slot.dropped_at
+    );
+
+    const updateRes = db
+      .prepare(
+        `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ? AND claimed = 0`
+      )
+      .run(dropOwnerId, slotIndex);
+
+    if (updateRes.changes !== 1) {
+      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+    }
+
+    const updatedRows = db
+      .prepare(
+        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
+         FROM active_drop_slots
+         WHERE user_id = ?
+         ORDER BY slot_index ASC`
+      )
+      .all(dropOwnerId) as ActiveSlotRow[];
+
+    const slots: ActiveDropSlot[] = updatedRows.map((row) => ({
+      slotIndex: row.slot_index,
+      claimed: row.claimed === 1,
+      card: {
+        code: row.code,
+        characterId: row.character_id,
+        printNumber: row.print_number,
+        stars: row.stars as StarTier,
+        isNaturalMint: row.is_natural_mint === 1,
+        droppedAt: row.dropped_at,
+        frameInstanceId: null,
+        auraInstanceId: null,
+        cosmetics: { ...DEFAULT_COSMETICS },
+      },
+    }));
+
+    return { claimedCode: slot.code, slots };
+  });
+
+  const { claimedCode, slots } = tx();
+  const lookup = getCardByCode(db, claimedCode);
+  if (!lookup) {
+    throw new EconomyError(500, "Failed to load claimed card.");
+  }
+
+  return {
+    claimedCard: lookup.card,
+    dropOwnerId,
+    claimerUserId,
+    slots,
+  };
+}
+
+export function getEffectiveRosterConfig(
+  db: KageraDatabase,
+  userId: string
+): {
+  rosterArtUrls: Record<string, string>;
+  rosterArtCrops: Record<string, ArtCropConfig>;
+} {
+  const rosterArtUrls: Record<string, string> = {};
+  const rosterArtCrops: Record<string, ArtCropConfig> = {};
+
+  const applyUserRows = (targetUserId: string) => {
+    const rows = db
+      .prepare(`SELECT character_id, art_url, pan_y, zoom FROM roster_art WHERE user_id = ?`)
+      .all(targetUserId) as {
+      character_id: string;
+      art_url: string | null;
+      pan_y: number;
+      zoom: number;
+    }[];
+
+    for (const row of rows) {
+      if (row.art_url && row.art_url.trim().length > 0) {
+        rosterArtUrls[row.character_id] = row.art_url;
+      }
+      const crop = normalizeArtCrop({ panY: row.pan_y, zoom: row.zoom });
+      if (crop.panY !== DEFAULT_ART_CROP.panY || crop.zoom !== DEFAULT_ART_CROP.zoom) {
+        rosterArtCrops[row.character_id] = crop;
+      }
+    }
+  };
+
+  // Start with the shared Web Studio roster config, then overlay any user-specific overrides
+  applyUserRows(DEFAULT_PLAYER_ID);
+  if (userId !== DEFAULT_PLAYER_ID) {
+    applyUserRows(userId);
+  }
+
+  return { rosterArtUrls, rosterArtCrops };
+}
+

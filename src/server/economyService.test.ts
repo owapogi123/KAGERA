@@ -1,0 +1,303 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DAILY_COOLDOWN_MS,
+  DAILY_REWARD,
+  DROP_COOLDOWN_MS,
+  calculateBurnPayout,
+  getStarUpgradeCost,
+} from "../web/engine/economy";
+import { openKageraDatabase } from "./db";
+import {
+  DEFAULT_PLAYER_ID,
+  EconomyError,
+  activateWishlistCharmTx,
+  applyWorkshopActionTx,
+  burnCardsTx,
+  claimDailyReward,
+  claimDropSlotTx,
+  getFullState,
+  performSinglePullTx,
+  performThreeCardDropTx,
+  purchaseShopItemTx,
+  toggleWishlistTx,
+  updateRosterArtTx,
+  upgradeCardStarTx,
+  validateSafeArtUrl,
+} from "./economyService";
+
+test("new account starts strictly at zero items, zero cards, and zero cosmetics", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const state = getFullState(db, DEFAULT_PLAYER_ID, 1_000_000);
+    assert.equal(state.cards.length, 0);
+    assert.equal(state.cosmeticInstances.length, 0);
+    assert.equal(state.totalDropsIssued, 0);
+    assert.equal(state.lastDailyAt, null);
+    assert.equal(state.lastDropAt, null);
+    for (const qty of Object.values(state.inventory)) {
+      assert.equal(qty, 0);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("daily claim grants real currencies and enforces real 24-hour cooldown", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    const first = claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+    assert.equal(first.state.inventory.gold, DAILY_REWARD.gold);
+    assert.equal(first.state.inventory.tickets, DAILY_REWARD.tickets);
+    assert.equal(first.state.inventory.ink_essence, DAILY_REWARD.ink_essence);
+    assert.equal(first.state.lastDailyAt, t0);
+
+    // Claiming again before 24h must fail
+    assert.throws(
+      () => claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS - 1_000),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Claiming after 24h succeeds and increments real balances
+    const second = claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
+    assert.equal(second.state.inventory.gold, (DAILY_REWARD.gold ?? 0) * 2);
+    assert.equal(second.state.inventory.tickets, (DAILY_REWARD.tickets ?? 0) * 2);
+  } finally {
+    db.close();
+  }
+});
+
+test("triple drop enforces real cooldown, Drop Pass bypass, and card burning awards exact Dust & Gold", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    // First 3-card drop is available immediately
+    const drop1 = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, {
+      now: t0,
+      randomFn: () => 0.01, // deterministic 1★ cards
+    });
+    assert.equal(drop1.drop.length, 3);
+    assert.equal(drop1.state.cards.length, 0);
+
+    // Second drop during cooldown without pass fails
+    assert.throws(
+      () => performThreeCardDropTx(db, DEFAULT_PLAYER_ID, { now: t0 + 10_000 }),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Claim slot 0 and slot 1
+    const claim0 = claimDropSlotTx(db, DEFAULT_PLAYER_ID, 0, t0 + 100);
+    const claim1 = claimDropSlotTx(db, DEFAULT_PLAYER_ID, 1, t0 + 200);
+    assert.equal(claim1.state.cards.length, 2);
+    assert.equal(claim0.claimedCard.stars, 1);
+    assert.equal(claim0.claimedCard.isNaturalMint, false);
+
+    // Double claim fails
+    assert.throws(
+      () => claimDropSlotTx(db, DEFAULT_PLAYER_ID, 0, t0 + 300),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 409
+    );
+
+    // Burn card 0 and verify exact deterministic payout
+    const expectedPayout = calculateBurnPayout(
+      claim0.claimedCard.stars,
+      claim0.claimedCard.printNumber
+    );
+    const burned = burnCardsTx(db, DEFAULT_PLAYER_ID, [claim0.claimedCard.code], t0 + 400);
+    assert.equal(burned.state.cards.length, 1);
+    assert.equal(burned.state.inventory.gold, expectedPayout.gold);
+    assert.equal(burned.state.inventory.dust_1, expectedPayout.dustQty);
+    assert.equal(burned.state.inventory.ink_essence, expectedPayout.inkEssence);
+
+    // Buy a Drop Pass using earned burn Gold (155 Gold >= 100 Gold) and bypass cooldown
+    const boughtPass = purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_drop_pass", t0 + 500);
+    assert.equal(boughtPass.state.inventory.drop_pass, 1);
+
+    const drop2 = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, {
+      useDropPass: true,
+      now: t0 + 600,
+      randomFn: () => 0.99, // deterministic 5★ Natural Mint cards
+    });
+    assert.equal(drop2.usedDropPass, true);
+    assert.equal(drop2.state.inventory.drop_pass, 0);
+    assert.equal(drop2.drop[0].card.stars, 5);
+    assert.equal(drop2.drop[0].card.isNaturalMint, true);
+
+    // After full cooldown, drop works without pass
+    const drop3 = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, {
+      now: t0 + 600 + DROP_COOLDOWN_MS,
+      randomFn: () => 0.5,
+    });
+    assert.equal(drop3.usedDropPass, false);
+  } finally {
+    db.close();
+  }
+});
+
+test("star polishing spends Gold + matching Star Dust and preserves isNaturalMint=false vs natural 5★", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+
+    // Pull two 1★ cards using Tickets
+    const pullA = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: t0 + 10, randomFn: () => 0.01 });
+    const pullB = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: t0 + 20, randomFn: () => 0.01 });
+    // Pull one natural 5★ card using 3rd Ticket
+    const pullMint = performSinglePullTx(db, DEFAULT_PLAYER_ID, {
+      now: t0 + 30,
+      randomFn: () => 0.99,
+    });
+    assert.equal(pullMint.pulledCard.stars, 5);
+    assert.equal(pullMint.pulledCard.isNaturalMint, true);
+
+    // Cannot polish without 1★ Star Dust
+    assert.throws(
+      () => upgradeCardStarTx(db, DEFAULT_PLAYER_ID, pullA.pulledCard.code, t0 + 40),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Burn pullB to get 1★ Star Dust
+    const afterBurn = burnCardsTx(db, DEFAULT_PLAYER_ID, [pullB.pulledCard.code], t0 + 50);
+    const goldBefore = afterBurn.state.inventory.gold;
+    const dustBefore = afterBurn.state.inventory.dust_1;
+    const upgradeCost = getStarUpgradeCost(1)!;
+
+    // Polish pullA from 1★ -> 2★
+    const upgraded = upgradeCardStarTx(db, DEFAULT_PLAYER_ID, pullA.pulledCard.code, t0 + 60);
+    assert.equal(upgraded.card.stars, 2);
+    assert.equal(upgraded.card.isNaturalMint, false);
+    assert.equal(upgraded.state.inventory.gold, goldBefore - upgradeCost.gold);
+    assert.equal(upgraded.state.inventory.dust_1, dustBefore - upgradeCost.dustQty);
+  } finally {
+    db.close();
+  }
+});
+
+test("shop crafting and workshop cosmetics enforce physical instances, morph vials, aura scrolls, swap orbs, and burn lock", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    // Earn real currencies via 2 daily claims (24h apart)
+    claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+    claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
+
+    const pull1 = performSinglePullTx(db, DEFAULT_PLAYER_ID, {
+      now: t0 + DAILY_COOLDOWN_MS + 10,
+      randomFn: () => 0.5,
+    });
+    const cardCode = pull1.pulledCard.code;
+
+    // Buy a physical Frame, a Standard Morph Vial, and a Swap Orb
+    const boughtFrame = purchaseShopItemTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      "craft_frame_glitch_crt",
+      t0 + DAILY_COOLDOWN_MS + 20
+    );
+    assert.ok(boughtFrame.createdInstanceId);
+    const frameInstanceId = boughtFrame.createdInstanceId!;
+    assert.equal(boughtFrame.state.cosmeticInstances.length, 1);
+    assert.equal(boughtFrame.state.cosmeticInstances[0].equippedCardCode, null);
+
+    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_morph_vial_standard", t0 + DAILY_COOLDOWN_MS + 30);
+    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_swap_orb", t0 + DAILY_COOLDOWN_MS + 40);
+
+    // Equip owned Frame onto card
+    const equipped = applyWorkshopActionTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      cardCode,
+      { action: "equip_frame", instanceId: frameInstanceId },
+      t0 + DAILY_COOLDOWN_MS + 50
+    );
+    assert.equal(equipped.card.cosmetics.frame, "glitch_crt");
+    assert.equal(equipped.card.frameInstanceId, frameInstanceId);
+    assert.equal(equipped.state.cosmeticInstances[0].equippedCardCode, cardCode);
+
+    // Burning a card with an equipped Frame must be rejected
+    assert.throws(
+      () => burnCardsTx(db, DEFAULT_PLAYER_ID, [cardCode], t0 + DAILY_COOLDOWN_MS + 60),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Applying a Standard Morph consumes 1 Standard Morph Vial
+    const morphed = applyWorkshopActionTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      cardCode,
+      { action: "apply_morph", morphId: "cyber_neon" },
+      t0 + DAILY_COOLDOWN_MS + 70
+    );
+    assert.equal(morphed.card.cosmetics.morph, "cyber_neon");
+    assert.equal(morphed.state.inventory.morph_vial_standard, 0);
+
+    // Applying a Mystic Morph without a Mystic Vial fails
+    assert.throws(
+      () =>
+        applyWorkshopActionTx(
+          db,
+          DEFAULT_PLAYER_ID,
+          cardCode,
+          { action: "apply_morph", morphId: "pastel_sakura" },
+          t0 + DAILY_COOLDOWN_MS + 80
+        ),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    // Removing the equipped Frame consumes 1 Swap Orb and returns the instance to unequipped inventory
+    const unbound = applyWorkshopActionTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      cardCode,
+      { action: "remove_frame" },
+      t0 + DAILY_COOLDOWN_MS + 90
+    );
+    assert.equal(unbound.card.cosmetics.frame, "common_silver");
+    assert.equal(unbound.card.frameInstanceId, null);
+    assert.equal(unbound.state.inventory.swap_orb, 0);
+    assert.equal(unbound.state.cosmeticInstances[0].equippedCardCode, null);
+
+    // Now burning the card succeeds cleanly
+    const burned = burnCardsTx(db, DEFAULT_PLAYER_ID, [cardCode], t0 + DAILY_COOLDOWN_MS + 100);
+    assert.equal(burned.state.cards.length, 0);
+    assert.equal(burned.state.cosmeticInstances.length, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test("wishlist charm, wishlist toggle, and safe art URL validation work as expected", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_wishlist_charm", t0 + 10);
+
+    const charmed = activateWishlistCharmTx(db, DEFAULT_PLAYER_ID, t0 + 20);
+    assert.equal(charmed.state.inventory.wishlist_charm, 0);
+    assert.ok(charmed.activeUntil > t0 + 20);
+
+    const wished = toggleWishlistTx(db, DEFAULT_PLAYER_ID, "guts", t0 + 30);
+    assert.deepEqual(wished.wishlistedCharacterIds, ["guts"]);
+
+    const updatedArt = updateRosterArtTx(
+      db,
+      DEFAULT_PLAYER_ID,
+      "guts",
+      "https://s4.anilist.co/file/anilistcdn/character/large/b422.png",
+      t0 + 40
+    );
+    assert.equal(
+      updatedArt.rosterArtUrls.guts,
+      "https://s4.anilist.co/file/anilistcdn/character/large/b422.png"
+    );
+
+    // Unsafe URLs must be rejected
+    assert.throws(() => validateSafeArtUrl("javascript:alert(1)"), EconomyError);
+    assert.throws(() => validateSafeArtUrl("data:image/svg+xml;base64,PHN2Zz4="), EconomyError);
+  } finally {
+    db.close();
+  }
+});
