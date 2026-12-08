@@ -49,6 +49,7 @@ import {
   handleWishlistRemoveCommand,
   handleWishlistSelectMenu,
   handleWorkCommand,
+  handleWorkerInfoCommand,
   matchCharactersForWishlist,
   parsePrefixCommandForUser,
   toDiscordAttachment,
@@ -376,6 +377,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "charinfo") {
     const code = interaction.options.getString("code") ?? "";
     const reply = handleCharInfoCommand(db, userId, code);
+    await interaction.reply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "workerinfo") {
+    const code = interaction.options.getString("code") ?? "";
+    const reply = handleWorkerInfoCommand(db, userId, code);
     await interaction.reply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],

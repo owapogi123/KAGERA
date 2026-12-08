@@ -13,6 +13,7 @@ import {
 import { renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
 import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/characters";
 import { AURAS, FRAMES, getMorphById } from "../web/data/cosmetics";
+import { computeCardStats, formatGrabSpeedText } from "../web/engine/cardStats";
 import { isOgCode } from "../web/engine/codes";
 import {
   ALL_REMINDER_KINDS,
@@ -291,6 +292,16 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("charinfo")
     .setDescription("Show a card's character name, series, when it dropped, and when it was grabbed")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code (leave blank for your most recently grabbed card)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("workerinfo")
+    .setDescription("Inspect a card's balanced stats (Effort, Toughness, Quickness, Style) from grab time and stars")
     .addStringOption((opt) =>
       opt
         .setName("code")
@@ -1893,6 +1904,7 @@ export function handleCharInfoCommand(
   const droppedSec = Math.floor(card.droppedAt / 1000);
   const grabbedSec = Math.floor(grabbedAt / 1000);
   const grabDelta = formatGrabDelta(card.droppedAt, grabbedAt);
+  const stats = computeCardStats(card);
   const starNote =
     card.stars === 5
       ? card.isNaturalMint
@@ -1905,10 +1917,11 @@ export function handleCharInfoCommand(
     `Series: **${character.series}**`,
     `Card: \`[${card.code}]\` · Print **#${card.printNumber}** · ${formatStars(card.stars)}${starNote}`,
     `Owner: ${formatOwnerDisplay(ownerId)}`,
+    `Effort: **${stats.effort}** (Rank **${stats.overallGrade}**)`,
     "",
     `Dropped: <t:${droppedSec}:F> (<t:${droppedSec}:R>) · by ${formatOwnerDisplay(droppedBy)}`,
     `Grabbed: <t:${grabbedSec}:F> (<t:${grabbedSec}:R>) · by ${formatOwnerDisplay(grabbedBy)}`,
-    `Grab Time: **${grabDelta}**`,
+    `Grab Time: **${grabDelta}** (${stats.grabSpeed.label})`,
   ];
 
   const embed = new EmbedBuilder()
@@ -1918,7 +1931,74 @@ export function handleCharInfoCommand(
     .setTitle("Character Info")
     .setDescription(lines.join("\n"))
     .setFooter({
-      text: `Wishlists: ${wishlistCount.toLocaleString()} · Use ${prefix}v ${card.code} to view the full card.`,
+      text: `Wishlists: ${wishlistCount.toLocaleString()} · Use ${prefix}wi ${card.code} for full stats.`,
+    });
+
+  const thumb = resolveLookupPortraitThumbnail(db, ownerId, character);
+  if (thumb.thumbnailUrl) {
+    embed.setThumbnail(thumb.thumbnailUrl);
+  }
+
+  return {
+    embed,
+    attachment: thumb.attachment,
+  };
+}
+
+export function handleWorkerInfoCommand(
+  db: KageraDatabase,
+  viewerUserId: string,
+  rawCode: string = ""
+): DiscordCommandReply {
+  const cleaned = rawCode.trim();
+  const prefix = getEffectiveUserPrefix(db, viewerUserId);
+
+  const lookup = cleaned
+    ? getCardByCode(db, cleaned)
+    : getLatestCardForUser(db, viewerUserId);
+
+  if (!lookup) {
+    if (cleaned) {
+      return errorReply(
+        "Card Not Found",
+        `No card with code \`[${cleaned}]\` exists in the KAGERA vault.`
+      );
+    }
+    return errorReply(
+      "No Cards Yet",
+      `You don't own any claimed cards yet. Run \`${prefix}d\` to drop cards and claim one first, or pass a card code like \`${prefix}wi <code>\`.`
+    );
+  }
+
+  const { card, ownerId } = lookup;
+  const character = getCharacterById(card.characterId);
+  const stats = computeCardStats(card);
+  const grabText = formatGrabSpeedText(stats.grabDeltaMs);
+  const cosmeticNote =
+    stats.cosmeticEffortBonus > 0 ? ` · +${stats.cosmeticEffortBonus} Cosmetics` : "";
+
+  const lines = [
+    `Character: **${character.name}** (${character.series})`,
+    `Card: \`[${card.code}]\` · Print **#${card.printNumber}** · ${formatStars(card.stars)}`,
+    `Owner: ${formatOwnerDisplay(ownerId)}`,
+    `Rank: **${stats.overallGrade}** · Effort: **${stats.effort}**`,
+    "",
+    "**Card Stats**",
+    `Toughness — **${stats.toughness}** / 100 (\`${stats.toughnessGrade}\`) · ${stats.qualityLabel}`,
+    `Quickness — **${stats.quickness}** / 100 (\`${stats.quicknessGrade}\`) · Grab: ${grabText} (\`${stats.grabSpeed.grade}\` ${stats.grabSpeed.label})`,
+    `Style — **${stats.style}** / 100 (\`${stats.styleGrade}\`) · Print #${card.printNumber}${cosmeticNote}`,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(
+      stats.overallGrade === "S+" || stats.overallGrade === "S"
+        ? EMBED_COLOR_GOLD
+        : EMBED_COLOR_PRIMARY
+    )
+    .setTitle("Worker Info")
+    .setDescription(lines.join("\n"))
+    .setFooter({
+      text: `Grab Bonus: +${stats.grabSpeed.bonusPercent}% · Print Bonus: +${stats.printBonusPercent}% · Use ${prefix}ci ${card.code} for timestamps.`,
     });
 
   const thumb = resolveLookupPortraitThumbnail(db, ownerId, character);
@@ -2326,6 +2406,7 @@ export type ParsedPrefixCommand =
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
   | { command: "charinfo"; code: string }
+  | { command: "workerinfo"; code: string }
   | { command: "lookup"; query: string }
   | { command: "prefix"; arg: string }
   | { command: "reminders"; target: ReminderTarget }
@@ -2419,6 +2500,12 @@ export function parsePrefixCommand(
     case "cardinfo":
     case "info":
       return { command: "charinfo", code: firstArg.slice(0, 16) };
+    case "wi":
+    case "workerinfo":
+    case "stats":
+    case "cs":
+    case "cardstats":
+      return { command: "workerinfo", code: firstArg.slice(0, 16) };
     case "lu":
     case "lookup":
     case "char":
@@ -2523,6 +2610,8 @@ export async function handlePrefixMessage(
     }
     case "charinfo":
       return handleCharInfoCommand(db, userId, parsed.code);
+    case "workerinfo":
+      return handleWorkerInfoCommand(db, userId, parsed.code);
     case "lookup":
       return handleLookupCommand(db, userId, parsed.query);
     case "prefix":

@@ -24,6 +24,7 @@ import {
   handleReminderButton,
   handleViewCommand,
   handleWishlistSelectMenu,
+  handleWorkerInfoCommand,
   parseClaimCustomId,
   parsePrefixCommand,
 } from "./discordHandlers";
@@ -54,7 +55,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 15 required KAGERA slash commands", () => {
+test("registers all 16 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
@@ -72,6 +73,7 @@ test("registers all 15 required KAGERA slash commands", () => {
     "view",
     "wishlist",
     "work",
+    "workerinfo",
   ]);
 });
 
@@ -1126,6 +1128,69 @@ test("k!ci / kci / /charinfo displays character name, series, drop time/dropper,
   assert.ok(ciLatest);
   assert.equal(ciLatest.embed.toJSON().title, "Character Info");
   assert.match(ciLatest.embed.toJSON().description ?? "", new RegExp(`\\[${code}\\]`));
+
+  db.close();
+});
+
+test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier and grab time", async () => {
+  assert.deepEqual(parsePrefixCommand("k!wi"), { command: "workerinfo", code: "" });
+  assert.deepEqual(parsePrefixCommand("k!wi k7m"), { command: "workerinfo", code: "k7m" });
+  assert.deepEqual(parsePrefixCommand("k!stats k7m"), { command: "workerinfo", code: "k7m" });
+  assert.deepEqual(parsePrefixCommand("kwi", "k"), { command: "workerinfo", code: "" });
+  assert.deepEqual(parsePrefixCommand("kwi k7m", "k"), { command: "workerinfo", code: "k7m" });
+
+  const db = openKageraDatabase(":memory:");
+  const player = "303030303030303030";
+  const tDrop1 = Date.UTC(2026, 11, 8, 14, 0, 0);
+
+  // Set custom prefix 'k' so 'kwi' works directly
+  await handlePrefixMessage(db, player, "k!prefix k", { now: tDrop1 - 1000 });
+
+  // Empty collection returns clean ephemeral guidance
+  const emptyWi = handleWorkerInfoCommand(db, player, "");
+  assert.equal(emptyWi.ephemeral, true);
+  assert.equal(emptyWi.embed.toJSON().title, "No Cards Yet");
+
+  // Drop 5★ Natural Mint (randomFn = 0.99) and grab in 1.1s (Lightning S)
+  const mintDrop = await handlePrefixMessage(db, player, "kd", {
+    now: tDrop1,
+    randomFn: () => 0.99,
+    allowRemoteAutoFetch: false,
+  });
+  const mintClaim = handleClaimButton(db, player, mintDrop!.buttons![0].customId, tDrop1 + 1100);
+  assert.equal(mintClaim.ok, true);
+  const mintCode = mintClaim.claimedCard!.code;
+
+  const mintWi = await handlePrefixMessage(db, player, "kwi", { now: tDrop1 + 2000 });
+  assert.ok(mintWi);
+  assert.equal(mintWi.embed.toJSON().title, "Worker Info");
+  assert.ok(mintWi.attachment);
+  const mintDesc = mintWi.embed.toJSON().description ?? "";
+  assert.match(mintDesc, /Rank: \*\*S\+\*\* · Effort: \*\*196\*\*/);
+  assert.match(mintDesc, /Toughness — \*\*100\*\* \/ 100 \(`S\+`\) · 5★ Natural Mint/);
+  assert.match(mintDesc, /Quickness — \*\*100\*\* \/ 100 \(`S\+`\) · Grab: 1\.1s \(`S` Lightning\)/);
+
+  // Drop 1★ Worn after drop+grab cooldown and grab slowly (20s -> Late D)
+  const tDrop2 = tDrop1 + 10 * 60 * 1000;
+  const wornDrop = await handlePrefixMessage(db, player, "kd", {
+    now: tDrop2,
+    randomFn: () => 0.01,
+    allowRemoteAutoFetch: false,
+  });
+  const wornClaim = handleClaimButton(db, player, wornDrop!.buttons![0].customId, tDrop2 + 20_000);
+  assert.equal(wornClaim.ok, true);
+  const wornCode = wornClaim.claimedCard!.code;
+
+  const wornWi = await handlePrefixMessage(db, player, `kwi ${wornCode}`, { now: tDrop2 + 21_000 });
+  assert.ok(wornWi);
+  const wornDesc = wornWi.embed.toJSON().description ?? "";
+  assert.match(wornDesc, /Rank: \*\*D\*\* · Effort: \*\*27\*\*/);
+  assert.match(wornDesc, /Toughness — \*\*24\*\* \/ 100 \(`D`\) · 1★ Worn/);
+  assert.match(wornDesc, /Quickness — \*\*32\*\* \/ 100 \(`D`\) · Grab: 20\.0s \(`D` Late\)/);
+
+  // Inspecting earlier Mint card by code still works accurately
+  const mintByCode = handleWorkerInfoCommand(db, player, mintCode);
+  assert.match(mintByCode.embed.toJSON().description ?? "", /Effort: \*\*196\*\*/);
 
   db.close();
 });

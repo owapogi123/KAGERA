@@ -15,6 +15,11 @@ import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "r
 import { getCharacterById } from "../data/characters";
 import { AURAS, FRAMES, MORPHS, type AuraId, type FrameId, type MorphId } from "../data/cosmetics";
 import type { ClientWorkshopAction } from "../engine/apiClient";
+import {
+  type StatGrade,
+  computeCardStats,
+  formatGrabSpeedText,
+} from "../engine/cardStats";
 import { isOgCode } from "../engine/codes";
 import { getRequiredMorphVial } from "../engine/economy";
 import {
@@ -189,6 +194,16 @@ export function WorkshopView({
       morph: previewMorph,
       aura: previewAura,
     },
+  };
+  const cardStats = computeCardStats(previewCard);
+
+  const gradeBadgeClass = (grade: StatGrade): string => {
+    if (grade === "S+") return "border-[#6F5528] bg-[#261E11] text-[#F5D378]";
+    if (grade === "S") return "border-[#5D4390] bg-[#1C152E] text-[#C99BFF]";
+    if (grade === "A") return "border-[#2D5E4A] bg-[#12241D] text-[#7CE0A6]";
+    if (grade === "B") return "border-[#2F4B6E] bg-[#121D2B] text-[#7DC6F7]";
+    if (grade === "C") return "border-[#383E4F] bg-[#171A24] text-[#C0C8D8]";
+    return "border-[#2A2F3D] bg-[#131620] text-[#8F99AC]";
   };
 
   // Real inventory lookups
@@ -487,6 +502,89 @@ export function WorkshopView({
               · {activeCard.stars}★ {getStarLabel(activeCard.stars, activeCard.isNaturalMint)} · ♥{" "}
               {wlCount}
             </p>
+          </div>
+
+          {/* Balanced Card Stats Readout (Star Quality + Grab Time + Print) */}
+          <div
+            data-testid="card-stats-panel"
+            className="w-full space-y-3 border-t border-[#1E2330] pt-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B5]">
+                  Card Stats
+                </span>
+                <span
+                  data-testid="card-stats-rank"
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${gradeBadgeClass(cardStats.overallGrade)}`}
+                >
+                  Rank {cardStats.overallGrade}
+                </span>
+              </div>
+              <span
+                data-testid="card-stats-effort"
+                className="font-mono text-sm font-bold text-[#F5D378] tabular-nums"
+              >
+                {cardStats.effort} Effort
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {[
+                {
+                  key: "toughness",
+                  label: "Toughness",
+                  value: cardStats.toughness,
+                  grade: cardStats.toughnessGrade,
+                  detail: cardStats.qualityLabel,
+                  barTone: "bg-[#E8C568]",
+                },
+                {
+                  key: "quickness",
+                  label: "Quickness",
+                  value: cardStats.quickness,
+                  grade: cardStats.quicknessGrade,
+                  detail: `Grab ${formatGrabSpeedText(cardStats.grabDeltaMs)} · ${cardStats.grabSpeed.label}`,
+                  barTone: "bg-[#62C8F5]",
+                },
+                {
+                  key: "style",
+                  label: "Style",
+                  value: cardStats.style,
+                  grade: cardStats.styleGrade,
+                  detail: `Print #${activeCard.printNumber}${cardStats.cosmeticEffortBonus > 0 ? ` · +${cardStats.cosmeticEffortBonus} Cosmetics` : ""}`,
+                  barTone: "bg-[#C084FC]",
+                },
+              ].map((row) => {
+                const filledSteps = Math.max(1, Math.round(row.value / 10));
+                return (
+                  <div key={row.key} className="space-y-1">
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="font-semibold text-[#E5EBF5]">{row.label}</span>
+                        <span className="truncate font-mono text-[11px] text-[#7E889E]">
+                          {row.detail}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-xs font-bold text-[#F5F7FB] tabular-nums">
+                        {row.value}{" "}
+                        <span className="font-normal text-[#8F99AC]">({row.grade})</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-10 gap-1" aria-hidden="true">
+                      {Array.from({ length: 10 }, (_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 rounded-[2px] ${
+                            idx < filledSteps ? row.barTone : "bg-[#1B2030]"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Live Workshop Consumable Readout */}
