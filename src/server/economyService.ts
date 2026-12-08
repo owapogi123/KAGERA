@@ -2190,6 +2190,63 @@ export function setUserCustomPrefixTx(
   return { customPrefix: normalized };
 }
 
+export interface CharacterLookupStats {
+  characterId: string;
+  wishlistCount: number;
+  totalGenerated: number;
+  totalClaimed: number;
+  byStars: Record<StarTier, number>;
+  naturalMintCount: number;
+}
+
+export function getCharacterLookupStats(
+  db: KageraDatabase,
+  characterId: string
+): CharacterLookupStats {
+  const wishlistRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM user_wishlists WHERE character_id = ?`)
+    .get(characterId) as { cnt: number } | undefined;
+
+  const counterRow = db
+    .prepare(`SELECT next_print FROM character_print_counters WHERE character_id = ?`)
+    .get(characterId) as { next_print: number } | undefined;
+
+  const starRows = db
+    .prepare(
+      `SELECT
+         stars,
+         COUNT(*) AS cnt,
+         COALESCE(SUM(CASE WHEN is_natural_mint = 1 THEN 1 ELSE 0 END), 0) AS natural_cnt
+       FROM cards
+       WHERE character_id = ?
+       GROUP BY stars`
+    )
+    .all(characterId) as { stars: number; cnt: number; natural_cnt: number }[];
+
+  const byStars: Record<StarTier, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let totalClaimed = 0;
+  let naturalMintCount = 0;
+  for (const row of starRows) {
+    if (row.stars >= 1 && row.stars <= 5) {
+      byStars[row.stars as StarTier] = row.cnt;
+      totalClaimed += row.cnt;
+      if (row.stars === 5) {
+        naturalMintCount = row.natural_cnt;
+      }
+    }
+  }
+
+  return {
+    characterId,
+    wishlistCount: wishlistRow?.cnt ?? 0,
+    totalGenerated: counterRow?.next_print ?? 0,
+    totalClaimed,
+    byStars,
+    naturalMintCount,
+  };
+}
+
+
 
 
 

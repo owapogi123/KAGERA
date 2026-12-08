@@ -15,6 +15,7 @@ import {
   handleDropCommand,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleLookupSelectMenu,
   handleMinigameButton,
   handlePrefixMessage,
   handleReminderButton,
@@ -50,7 +51,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 13 required KAGERA slash commands", () => {
+test("registers all 14 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
@@ -59,6 +60,7 @@ test("registers all 13 required KAGERA slash commands", () => {
     "daily",
     "drop",
     "inventory",
+    "lookup",
     "minigame",
     "prefix",
     "reminders",
@@ -937,6 +939,78 @@ test("per-user custom prefix lets players use kd/kinv/kcd without affecting othe
 
   db.close();
 });
+
+test("k!lu / klu character lookup shows real series, wishlists, star-tier claimed counts, and interactive picker", async () => {
+  const db = openKageraDatabase(":memory:");
+  const playerA = "707070707070707070";
+  const playerB = "808080808080808080";
+  const t0 = 1_700_000_000_000;
+
+  // Player A switches to custom prefix "k" so they can literally type "klu"
+  await handlePrefixMessage(db, playerA, "k!prefix k", { now: t0 });
+
+  // Both players wishlist Satoru Gojo -> live wishlist count = 2
+  await handlePrefixMessage(db, playerA, "kwa satoru gojo", { now: t0 + 100 });
+  await handlePrefixMessage(db, playerB, "k!wa satoru gojo", { now: t0 + 200 });
+
+  // Drop & claim real cards using deterministic rolls so Gojo appears across multiple drops/stars
+  // randomFn = 0.0 -> picks index 0 (gojo) on slot 0 with 1★ (roll 0.0 -> 1★)
+  const drop1 = await handlePrefixMessage(db, playerA, "kd", {
+    now: t0 + 300,
+    randomFn: () => 0.0,
+    allowRemoteAutoFetch: false,
+  });
+  const claim1 = handleClaimButton(db, playerA, drop1!.buttons![0].customId, t0 + 400);
+  assert.equal(claim1.ok, true);
+  assert.equal(claim1.claimedCard!.characterId, "gojo");
+
+  // Also test second drop where playerB claims Gojo at 5★ Natural Mint (randomFn sequence)
+  let step = 0;
+  const seq = [0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.99, 0.4, 0.5, 0.6, 0.8, 0.7, 0.8, 0.9, 0.5];
+  const drop2 = await handlePrefixMessage(db, playerB, "k!d", {
+    now: t0 + 500,
+    randomFn: () => seq[step++ % seq.length],
+    allowRemoteAutoFetch: false,
+  });
+  const gojoSlot = drop2!.buttons!.findIndex((b) => b.customId.includes(":0:"));
+  assert.equal(gojoSlot, 0);
+  const claim2 = handleClaimButton(db, playerB, drop2!.buttons![0].customId, t0 + 600);
+  assert.equal(claim2.ok, true);
+  assert.equal(claim2.claimedCard!.characterId, "gojo");
+
+  // Unique partial query "klu gojo" resolves immediately with live counts & bundled portrait attachment
+  const lookupGojo = await handlePrefixMessage(db, playerA, "klu gojo", { now: t0 + 700 });
+  assert.ok(lookupGojo);
+  assert.equal(lookupGojo.embed.toJSON().title, "Character Lookup");
+  assert.equal(lookupGojo.selectMenu, undefined);
+  assert.ok(lookupGojo.attachment);
+  const desc = lookupGojo.embed.toJSON().description ?? "";
+  assert.match(desc, /Character: \*\*Satoru Gojo\*\*/);
+  assert.match(desc, /Series: \*\*Jujutsu Kaisen\*\*/);
+  assert.match(desc, /Wishlists: \*\*2\*\*/);
+  assert.match(desc, /Total: \*\*2\*\* · Prints: \*\*2\*\*/);
+  assert.match(desc, /★★★★★ Mint — \*\*1\*\* \(1 Natural\)/);
+  assert.match(desc, /★☆☆☆☆ 1-Star — \*\*1\*\*/);
+
+  // Multi-match query ("klu jujutsu") shows numbered list + select menu picker
+  const multi = await handlePrefixMessage(db, playerA, "klu jujutsu", { now: t0 + 800 });
+  assert.ok(multi?.selectMenu);
+  assert.equal(multi.selectMenu.options.length, 4);
+
+  // Stranger cannot hijack picker; owner picks Toji Fushiguro -> shows exact Toji lookup
+  assert.equal(
+    handleLookupSelectMenu(db, playerB, multi.selectMenu.customId, "toji").ok,
+    false
+  );
+  const picked = handleLookupSelectMenu(db, playerA, multi.selectMenu.customId, "toji");
+  assert.equal(picked.ok, true);
+  assert.ok(picked.attachment);
+  assert.match(picked.embed?.toJSON().description ?? "", /Character: \*\*Toji Fushiguro\*\*/);
+  assert.match(picked.embed?.toJSON().description ?? "", /Wishlists: \*\*0\*\*/);
+
+  db.close();
+});
+
 
 
 

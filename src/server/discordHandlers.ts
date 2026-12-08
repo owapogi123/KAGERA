@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -45,6 +47,7 @@ import {
   claimDailyReward,
   claimDiscordDropSlotTx,
   getCardByCode,
+  getCharacterLookupStats,
   getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
   getFullState,
@@ -63,6 +66,7 @@ import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
 export const INVENTORY_TAB_PREFIX = "kagera_inv";
 export const WISHLIST_SELECT_PREFIX = "kagera_wish";
+export const LOOKUP_SELECT_PREFIX = "kagera_lu";
 export const REMINDER_BUTTON_PREFIX = "kagera_rm";
 export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
 
@@ -115,6 +119,10 @@ export interface DiscordSelectMenuResult {
   ok: boolean;
   ephemeralMessage?: string;
   embed?: EmbedBuilder;
+  attachment?: {
+    buffer: Buffer;
+    filename: string;
+  };
 }
 
 export interface DiscordInteractiveButtonResult {
@@ -274,6 +282,17 @@ export const SLASH_COMMANDS = [
         .setName("reset")
         .setDescription("Reset your personal prefix back to the default")
         .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("lookup")
+    .setDescription("Look up a character's series, wishlist count, and claimed cards by star quality")
+    .addStringOption((opt) =>
+      opt
+        .setName("character")
+        .setDescription("Character or series name (leave blank to pick from roster)")
+        .setRequired(false)
+        .setMaxLength(64)
+        .setAutocomplete(true)
     ),
   new SlashCommandBuilder()
     .setName("work")
@@ -1688,6 +1707,178 @@ export function handleUserInfoCommand(
   return { embed };
 }
 
+export function buildLookupSelectCustomId(userId: string): string {
+  return `${LOOKUP_SELECT_PREFIX}:${userId}`;
+}
+
+export function parseLookupSelectCustomId(customId: string): { ownerUserId: string } | null {
+  const parts = customId.split(":");
+  if (parts.length !== 2 || parts[0] !== LOOKUP_SELECT_PREFIX) return null;
+  const [, ownerUserId] = parts;
+  if (!ownerUserId || ownerUserId.length > 64) return null;
+  return { ownerUserId };
+}
+
+function resolveLookupPortraitThumbnail(
+  db: KageraDatabase,
+  userId: string,
+  character: CharacterDef
+): { thumbnailUrl?: string; attachment?: { buffer: Buffer; filename: string } } {
+  const { rosterArtUrls } = getEffectiveRosterConfig(db, userId);
+  const configured = rosterArtUrls[character.id]?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return { thumbnailUrl: configured };
+  }
+
+  const relPath = (configured?.startsWith("/portraits/") ? configured : character.portraitUrl).replace(
+    /^\/+/,
+    ""
+  );
+  const absPath = path.resolve(process.cwd(), "public", relPath);
+  const publicRoot = path.resolve(process.cwd(), "public");
+  if (!absPath.startsWith(publicRoot + path.sep)) {
+    return {};
+  }
+  try {
+    if (fs.existsSync(absPath)) {
+      const buffer = fs.readFileSync(absPath);
+      const ext = path.extname(absPath).toLowerCase() || ".png";
+      const filename = `lookup_${character.id}${ext}`;
+      return {
+        thumbnailUrl: `attachment://${filename}`,
+        attachment: { buffer, filename },
+      };
+    }
+  } catch {
+    // Fallback cleanly without thumbnail if file cannot be read
+  }
+  return {};
+}
+
+function buildCharacterLookupReply(
+  db: KageraDatabase,
+  userId: string,
+  character: CharacterDef
+): DiscordCommandReply {
+  const stats = getCharacterLookupStats(db, character.id);
+  const prefix = getEffectiveUserPrefix(db, userId);
+  const mintNaturalNote =
+    stats.byStars[5] > 0 ? ` (${stats.naturalMintCount} Natural)` : "";
+
+  const lines = [
+    `Character: **${character.name}**`,
+    `Series: **${character.series}**`,
+    `Wishlists: **${stats.wishlistCount.toLocaleString()}**`,
+    "",
+    `**Claimed Cards** (Total: **${stats.totalClaimed.toLocaleString()}** · Prints: **${stats.totalGenerated.toLocaleString()}**)`,
+    `★★★★★ Mint — **${stats.byStars[5].toLocaleString()}**${mintNaturalNote}`,
+    `★★★★☆ 4-Star — **${stats.byStars[4].toLocaleString()}**`,
+    `★★★☆☆ 3-Star — **${stats.byStars[3].toLocaleString()}**`,
+    `★★☆☆☆ 2-Star — **${stats.byStars[2].toLocaleString()}**`,
+    `★☆☆☆☆ 1-Star — **${stats.byStars[1].toLocaleString()}**`,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle("Character Lookup")
+    .setDescription(lines.join("\n"))
+    .setFooter({
+      text: `Use ${prefix}wa ${character.name.toLowerCase()} to wishlist this character.`,
+    });
+
+  const thumb = resolveLookupPortraitThumbnail(db, userId, character);
+  if (thumb.thumbnailUrl) {
+    embed.setThumbnail(thumb.thumbnailUrl);
+  }
+
+  return {
+    embed,
+    attachment: thumb.attachment,
+  };
+}
+
+export function handleLookupCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string = ""
+): DiscordCommandReply {
+  const trimmed = rawQuery.trim();
+  const { exact, candidates } = matchCharactersForWishlist(trimmed, CHARACTERS);
+
+  // Instant lookup if exact match or unique partial match (e.g. "klu gojo")
+  if (exact) {
+    return buildCharacterLookupReply(db, userId, exact);
+  }
+  if (trimmed.length > 0 && candidates.length === 1) {
+    return buildCharacterLookupReply(db, userId, candidates[0]);
+  }
+
+  const hasMatches = candidates.length > 0;
+  const listToDisplay = hasMatches ? candidates.slice(0, 25) : CHARACTERS.slice(0, 25);
+  const prefix = getEffectiveUserPrefix(db, userId);
+
+  const lines = listToDisplay.map((ch, idx) => {
+    const stats = getCharacterLookupStats(db, ch.id);
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** (${ch.series}) · Wishlists: ${stats.wishlistCount.toLocaleString()} · Claimed: ${stats.totalClaimed.toLocaleString()}`;
+  });
+
+  const intro = !trimmed
+    ? "Choose a character below to view their lookup stats:"
+    : hasMatches
+      ? `Found **${listToDisplay.length}** matches for \`${trimmed}\`. Pick a character below:`
+      : `No character matched \`${trimmed}\`. Choose from the roster below:`;
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle("Character Lookup")
+    .setDescription(`${intro}\n\n${lines.join("\n")}`)
+    .setFooter({
+      text: `Tip: Run ${prefix}lu <character name> to look up a character directly.`,
+    });
+
+  const selectMenu: DiscordSelectMenuSpec = {
+    customId: buildLookupSelectCustomId(userId),
+    placeholder: "Choose a character to look up...",
+    options: listToDisplay.map((ch) => ({
+      label: ch.name,
+      value: ch.id,
+      description: ch.series,
+    })),
+  };
+
+  return { embed, selectMenu };
+}
+
+export function handleLookupSelectMenu(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  selectedCharacterId: string
+): DiscordSelectMenuResult {
+  const parsed = parseLookupSelectCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid lookup selection menu." };
+  }
+  if (actorUserId !== parsed.ownerUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the collector who opened this lookup list can choose a character.",
+    };
+  }
+
+  const character = CHARACTERS.find((ch) => ch.id === selectedCharacterId);
+  if (!character) {
+    return { ok: false, ephemeralMessage: "Selected character was not found." };
+  }
+
+  const reply = buildCharacterLookupReply(db, actorUserId, character);
+  return {
+    ok: true,
+    embed: reply.embed,
+    attachment: reply.attachment,
+  };
+}
+
 export function buildRemindersReply(
   db: KageraDatabase,
   userId: string,
@@ -1999,6 +2190,7 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_list" }
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
+  | { command: "lookup"; query: string }
   | { command: "prefix"; arg: string }
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
@@ -2086,6 +2278,12 @@ export function parsePrefixCommand(
     case "userinfo":
     case "profile":
       return { command: "userinfo", targetUserId: parseDiscordUserIdArg(firstArg) };
+    case "lu":
+    case "lookup":
+    case "char":
+    case "character":
+    case "ci":
+      return { command: "lookup", query: rest.slice(0, 64) };
     case "prefix":
       return { command: "prefix", arg: rest.slice(0, 32) };
     case "rm":
@@ -2183,6 +2381,8 @@ export async function handlePrefixMessage(
         now: options.now,
       });
     }
+    case "lookup":
+      return handleLookupCommand(db, userId, parsed.query);
     case "prefix":
       return handlePrefixCommand(db, userId, {
         set: parsed.arg,

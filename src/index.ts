@@ -15,6 +15,7 @@ import {
   type CollectionSortMode,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
+  LOOKUP_SELECT_PREFIX,
   MINIGAME_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
   type ReminderTarget,
@@ -32,6 +33,8 @@ import {
   handleDropCommand,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleLookupCommand,
+  handleLookupSelectMenu,
   handleMinigameButton,
   handleMinigameCommand,
   handlePrefixCommand,
@@ -81,11 +84,12 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   const db = getSharedKageraDatabase();
 
   if (interaction.isAutocomplete()) {
-    if (interaction.commandName !== "wishlist") return;
-    const sub = interaction.options.getSubcommand(false);
+    if (interaction.commandName !== "wishlist" && interaction.commandName !== "lookup") return;
+    const sub =
+      interaction.commandName === "wishlist" ? interaction.options.getSubcommand(false) : null;
     const focused = interaction.options.getFocused();
     const pool =
-      sub === "remove"
+      interaction.commandName === "wishlist" && sub === "remove"
         ? (() => {
             const state = getFullState(db, interaction.user.id);
             return CHARACTERS.filter((ch) => state.wishlistedCharacterIds.includes(ch.id));
@@ -104,6 +108,30 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId.startsWith(`${LOOKUP_SELECT_PREFIX}:`)) {
+      const selectedId = interaction.values[0] ?? "";
+      const result = handleLookupSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedId
+      );
+      if (!result.ok) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to look up character.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      await interaction.update({
+        embeds: result.embed ? [result.embed] : [],
+        files: result.attachment ? [toDiscordAttachment(result.attachment)] : [],
+        components: [],
+      });
+      return;
+    }
+
     if (!interaction.customId.startsWith(`${WISHLIST_SELECT_PREFIX}:`)) return;
     const selectedId = interaction.values[0] ?? "";
     const result = handleWishlistSelectMenu(
@@ -339,6 +367,18 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handlePrefixCommand(db, userId, { set: setVal, reset });
     await interaction.reply({
       embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "lookup") {
+    const query = interaction.options.getString("character") ?? "";
+    const reply = handleLookupCommand(db, userId, query);
+    await interaction.reply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
