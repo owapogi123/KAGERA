@@ -15,6 +15,7 @@ import {
   handleInventoryTabButton,
   handlePrefixMessage,
   handleViewCommand,
+  handleWishlistSelectMenu,
   parseClaimCustomId,
   parsePrefixCommand,
 } from "./discordHandlers";
@@ -43,9 +44,9 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 6 required KAGERA slash commands", () => {
+test("registers all 7 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
-  assert.deepEqual(names, ["burn", "collection", "daily", "drop", "inventory", "view"]);
+  assert.deepEqual(names, ["burn", "collection", "daily", "drop", "inventory", "view", "wishlist"]);
 });
 
 test("parseClaimCustomId validates strict button format and rejects tampered payloads", () => {
@@ -541,5 +542,96 @@ test("all 12 characters ship with loadable bundled default portraits for offline
     assert.ok(loaded && loaded.width > 0 && loaded.height > 0, `Failed loading ${ch.portraitUrl}`);
   }
 });
+
+test("k!wa adds immediately on exact full name and shows interactive list + select menu for partial or blank queries", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "888999000111222333";
+  const otherUserId = "123123123123123123";
+  const t0 = 1_700_000_000_000;
+
+  assert.deepEqual(parsePrefixCommand("k!wa toji fushiguro"), {
+    command: "wishlist_add",
+    query: "toji fushiguro",
+  });
+  assert.deepEqual(parsePrefixCommand("K!WA"), { command: "wishlist_add", query: "" });
+  assert.deepEqual(parsePrefixCommand("k!wl"), { command: "wishlist_list" });
+  assert.deepEqual(parsePrefixCommand("k!wr toji"), {
+    command: "wishlist_remove",
+    query: "toji",
+  });
+
+  // Exact full name -> adds immediately without picker
+  const exactReply = await handlePrefixMessage(db, userId, "k!wa toji fushiguro", { now: t0 });
+  assert.ok(exactReply);
+  assert.equal(exactReply.embed.toJSON().title, "💖 Added to Wishlist");
+  assert.equal(exactReply.selectMenu, undefined);
+  assert.deepEqual(getFullState(db, userId, t0).wishlistedCharacterIds, ["toji"]);
+
+  // Partial name ("gojo" is not full name "Satoru Gojo") -> shows list & interactive select menu
+  const partialReply = await handlePrefixMessage(db, userId, "k!wa gojo", { now: t0 + 100 });
+  assert.ok(partialReply);
+  assert.equal(partialReply.embed.toJSON().title, "💖 Select a Character to Wishlist");
+  assert.ok(partialReply.selectMenu);
+  assert.equal(partialReply.selectMenu.options.length, 1);
+  assert.equal(partialReply.selectMenu.options[0].value, "gojo");
+
+  // Series search ("jujutsu") -> shows all 4 Jujutsu Kaisen characters to choose from
+  const seriesReply = await handlePrefixMessage(db, userId, "k!wa jujutsu", { now: t0 + 200 });
+  assert.ok(seriesReply?.selectMenu);
+  assert.equal(seriesReply.selectMenu.options.length, 4);
+
+  // Blank k!wa -> shows all 12 characters in picker
+  const blankReply = await handlePrefixMessage(db, userId, "k!wa", { now: t0 + 300 });
+  assert.ok(blankReply?.selectMenu);
+  assert.equal(blankReply.selectMenu.options.length, 12);
+
+  // Another player cannot hijack the picker
+  const hijacked = handleWishlistSelectMenu(
+    db,
+    otherUserId,
+    partialReply.selectMenu.customId,
+    "gojo",
+    t0 + 400
+  );
+  assert.equal(hijacked.ok, false);
+
+  // Original player picks Satoru Gojo from the select menu -> persists in SQLite
+  const picked = handleWishlistSelectMenu(
+    db,
+    userId,
+    partialReply.selectMenu.customId,
+    "gojo",
+    t0 + 500
+  );
+  assert.equal(picked.ok, true);
+  assert.equal(picked.embed?.toJSON().title, "💖 Added to Wishlist");
+  assert.deepEqual(
+    [...getFullState(db, userId, t0 + 500).wishlistedCharacterIds].sort(),
+    ["gojo", "toji"]
+  );
+
+  // k!wl lists both wishlisted characters
+  const listReply = await handlePrefixMessage(db, userId, "k!wl", { now: t0 + 600 });
+  assert.ok(listReply);
+  assert.match(listReply.embed.toJSON().description ?? "", /Toji Fushiguro/);
+  assert.match(listReply.embed.toJSON().description ?? "", /Satoru Gojo/);
+
+  // Partial k!wr opens removal picker, selecting "toji" removes it from SQLite
+  const removePicker = await handlePrefixMessage(db, userId, "k!wr toji", { now: t0 + 700 });
+  assert.ok(removePicker?.selectMenu);
+  const removed = handleWishlistSelectMenu(
+    db,
+    userId,
+    removePicker.selectMenu.customId,
+    "toji",
+    t0 + 800
+  );
+  assert.equal(removed.ok, true);
+  assert.equal(removed.embed?.toJSON().title, "💔 Removed from Wishlist");
+  assert.deepEqual(getFullState(db, userId, t0 + 800).wishlistedCharacterIds, ["gojo"]);
+
+  db.close();
+});
+
 
 

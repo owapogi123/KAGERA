@@ -1112,6 +1112,52 @@ export function toggleWishlistTx(
   return getFullState(db, userId, now);
 }
 
+export function addWishlistTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  characterId: string,
+  now: number = Date.now()
+): { state: GachaState; added: boolean } {
+  if (!VALID_CHARACTER_IDS.has(characterId)) {
+    throw new EconomyError(400, "Invalid character ID.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO user_wishlists (user_id, character_id) VALUES (?, ?)`
+      )
+      .run(userId, characterId);
+    return res.changes > 0;
+  });
+
+  const added = tx();
+  return { state: getFullState(db, userId, now), added };
+}
+
+export function removeWishlistTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  characterId: string,
+  now: number = Date.now()
+): { state: GachaState; removed: boolean } {
+  if (!VALID_CHARACTER_IDS.has(characterId)) {
+    throw new EconomyError(400, "Invalid character ID.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const res = db
+      .prepare(`DELETE FROM user_wishlists WHERE user_id = ? AND character_id = ?`)
+      .run(userId, characterId);
+    return res.changes > 0;
+  });
+
+  const removed = tx();
+  return { state: getFullState(db, userId, now), removed };
+}
+
 export function updateRosterArtTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,

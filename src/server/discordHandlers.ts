@@ -5,9 +5,11 @@ import {
   ButtonStyle,
   EmbedBuilder,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
 } from "discord.js";
 import { renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
-import { getCharacterById } from "../web/data/characters";
+import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/characters";
 import { AURAS, FRAMES, getMorphById } from "../web/data/cosmetics";
 import { isOgCode } from "../web/engine/codes";
 import {
@@ -29,6 +31,7 @@ import type { KageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
+  addWishlistTx,
   burnCardsTx,
   claimDailyReward,
   claimDiscordDropSlotTx,
@@ -37,13 +40,16 @@ import {
   getEffectiveRosterConfig,
   getFullState,
   performThreeCardDropTx,
+  removeWishlistTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
 export const INVENTORY_TAB_PREFIX = "kagera_inv";
+export const WISHLIST_SELECT_PREFIX = "kagera_wish";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
+export type WishlistAction = "add" | "remove";
 
 const EMBED_COLOR_PRIMARY = 0xe04f5f;
 const EMBED_COLOR_GOLD = 0xf5c84c;
@@ -58,6 +64,19 @@ export interface DiscordButtonSpec {
   style: "primary" | "secondary" | "success";
 }
 
+export interface DiscordSelectOptionSpec {
+  label: string;
+  value: string;
+  description?: string;
+  emoji?: string;
+}
+
+export interface DiscordSelectMenuSpec {
+  customId: string;
+  placeholder: string;
+  options: DiscordSelectOptionSpec[];
+}
+
 export interface DiscordCommandReply {
   content?: string;
   embed: EmbedBuilder;
@@ -66,7 +85,14 @@ export interface DiscordCommandReply {
     filename: string;
   };
   buttons?: DiscordButtonSpec[];
+  selectMenu?: DiscordSelectMenuSpec;
   ephemeral?: boolean;
+}
+
+export interface DiscordSelectMenuResult {
+  ok: boolean;
+  ephemeralMessage?: string;
+  embed?: EmbedBuilder;
 }
 
 export interface DiscordClaimButtonResult {
@@ -142,6 +168,38 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("daily")
     .setDescription("Claim your 24-hour Gold, Drop Tickets & Ink Essence stipend"),
+  new SlashCommandBuilder()
+    .setName("wishlist")
+    .setDescription("Add, remove, or view your wishlisted KAGERA characters")
+    .addSubcommand((sub) =>
+      sub
+        .setName("add")
+        .setDescription("Add a character to your wishlist (partial names open a picker)")
+        .addStringOption((opt) =>
+          opt
+            .setName("character")
+            .setDescription("Full or partial character name (leave blank to browse all)")
+            .setRequired(false)
+            .setMaxLength(64)
+            .setAutocomplete(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("remove")
+        .setDescription("Remove a character from your wishlist")
+        .addStringOption((opt) =>
+          opt
+            .setName("character")
+            .setDescription("Full or partial character name (leave blank to pick)")
+            .setRequired(false)
+            .setMaxLength(64)
+            .setAutocomplete(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub.setName("list").setDescription("View all characters currently on your wishlist")
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -246,6 +304,63 @@ export function buildInventoryTabButtons(
     disabled: t.id === activeTab,
     style: t.id === activeTab ? "primary" : "secondary",
   }));
+}
+
+export function buildWishlistSelectCustomId(
+  action: WishlistAction,
+  ownerUserId: string
+): string {
+  return `${WISHLIST_SELECT_PREFIX}:${action}:${ownerUserId}`;
+}
+
+export function parseWishlistSelectCustomId(
+  customId: string
+): { action: WishlistAction; ownerUserId: string } | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== WISHLIST_SELECT_PREFIX) return null;
+  const [, action, ownerUserId] = parts;
+  if (action !== "add" && action !== "remove") return null;
+  if (!ownerUserId || ownerUserId.length > 64) return null;
+  return { action, ownerUserId };
+}
+
+export function buildDiscordSelectRow(
+  spec: DiscordSelectMenuSpec
+): ActionRowBuilder<StringSelectMenuBuilder> {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(spec.customId)
+    .setPlaceholder(spec.placeholder)
+    .addOptions(
+      spec.options.slice(0, 25).map((opt) => {
+        const option = new StringSelectMenuOptionBuilder()
+          .setLabel(opt.label.slice(0, 100))
+          .setValue(opt.value.slice(0, 100));
+        if (opt.description) {
+          option.setDescription(opt.description.slice(0, 100));
+        }
+        if (opt.emoji) {
+          option.setEmoji(opt.emoji);
+        }
+        return option;
+      })
+    );
+
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
+}
+
+export function buildReplyComponents(
+  reply: DiscordCommandReply
+): Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>> {
+  const rows: Array<
+    ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+  > = [];
+  if (reply.selectMenu && reply.selectMenu.options.length > 0) {
+    rows.push(buildDiscordSelectRow(reply.selectMenu));
+  }
+  if (reply.buttons && reply.buttons.length > 0) {
+    rows.push(buildDiscordActionRow(reply.buttons));
+  }
+  return rows;
 }
 
 export function buildDiscordActionRow(
@@ -890,6 +1005,303 @@ export function handleDailyCommand(
   }
 }
 
+export function matchCharactersForWishlist(
+  rawQuery: string,
+  pool: readonly CharacterDef[] = CHARACTERS
+): { exact: CharacterDef | null; candidates: CharacterDef[] } {
+  const q = rawQuery.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!q) {
+    return { exact: null, candidates: [...pool] };
+  }
+
+  const exact = pool.find((ch) => ch.name.toLowerCase() === q) ?? null;
+  if (exact) {
+    return { exact, candidates: [exact] };
+  }
+
+  const scored = pool
+    .map((ch) => {
+      const nameLower = ch.name.toLowerCase();
+      const seriesLower = ch.series.toLowerCase();
+      const idLower = ch.id.toLowerCase();
+      const words = nameLower.split(/\s+/);
+
+      if (nameLower.startsWith(q)) return { ch, rank: 0 };
+      if (words.some((w) => w.startsWith(q))) return { ch, rank: 1 };
+      if (nameLower.includes(q) || idLower.includes(q)) return { ch, rank: 2 };
+      if (seriesLower.includes(q)) return { ch, rank: 3 };
+      return null;
+    })
+    .filter((entry): entry is { ch: CharacterDef; rank: number } => entry !== null)
+    .sort((a, b) => a.rank - b.rank || b.ch.baseWishlists - a.ch.baseWishlists);
+
+  return {
+    exact: null,
+    candidates: scored.map((entry) => entry.ch),
+  };
+}
+
+function buildWishlistAddedEmbed(
+  db: KageraDatabase,
+  userId: string,
+  character: CharacterDef,
+  added: boolean,
+  totalWishlisted: number
+): EmbedBuilder {
+  const count = getCharacterWishlistCountFromDb(db, character.id);
+  return new EmbedBuilder()
+    .setColor(added ? EMBED_COLOR_SUCCESS : EMBED_COLOR_PRIMARY)
+    .setTitle(added ? "💖 Added to Wishlist" : "💖 Already on Wishlist")
+    .setDescription(
+      added
+        ? `${formatOwnerDisplay(userId)} added **${character.name}** *(${character.series})* to their wishlist!\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
+        : `**${character.name}** *(${character.series})* is already on your wishlist.\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
+    )
+    .setFooter({ text: "Use k!wl to view your wishlist · Activate a Wishlist Charm for 3× drop weight!" });
+}
+
+function buildWishlistRemovedEmbed(
+  db: KageraDatabase,
+  userId: string,
+  character: CharacterDef,
+  removed: boolean,
+  totalWishlisted: number
+): EmbedBuilder {
+  const count = getCharacterWishlistCountFromDb(db, character.id);
+  return new EmbedBuilder()
+    .setColor(removed ? EMBED_COLOR_PRIMARY : EMBED_COLOR_ERROR)
+    .setTitle(removed ? "💔 Removed from Wishlist" : "Not on Wishlist")
+    .setDescription(
+      removed
+        ? `${formatOwnerDisplay(userId)} removed **${character.name}** *(${character.series})* from their wishlist.\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Remaining: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
+        : `**${character.name}** is not currently on your wishlist.`
+    );
+}
+
+export function handleWishlistAddCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string = "",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const trimmed = rawQuery.trim();
+  const state = getFullState(db, userId, now);
+  const wishSet = new Set(state.wishlistedCharacterIds);
+  const { exact, candidates } = matchCharactersForWishlist(trimmed, CHARACTERS);
+
+  // Full character name typed -> add immediately
+  if (exact) {
+    const result = addWishlistTx(db, userId, exact.id, now);
+    return {
+      embed: buildWishlistAddedEmbed(
+        db,
+        userId,
+        exact,
+        result.added,
+        result.state.wishlistedCharacterIds.length
+      ),
+    };
+  }
+
+  // Partial name, empty query, or no match -> show interactive character picker
+  const hasMatches = candidates.length > 0;
+  const listToDisplay = hasMatches ? candidates.slice(0, 25) : CHARACTERS.slice(0, 25);
+
+  const lines = listToDisplay.map((ch, idx) => {
+    const count = getCharacterWishlistCountFromDb(db, ch.id);
+    const badge = wishSet.has(ch.id) ? " · ❤️ *Wishlisted*" : "";
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}${badge}`;
+  });
+
+  const intro = !trimmed
+    ? "Choose a character below to add to your wishlist:"
+    : hasMatches
+      ? `Found **${listToDisplay.length}** match${listToDisplay.length === 1 ? "" : "es"} for \`${trimmed}\`. Pick the character you want to add:`
+      : `No character matched \`${trimmed}\`. Choose from the available roster below:`;
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle("💖 Select a Character to Wishlist")
+    .setDescription(`${intro}\n\n${lines.join("\n")}`)
+    .setFooter({ text: "Tip: Type a character's full name (e.g. k!wa toji fushiguro) to add instantly." });
+
+  const selectMenu: DiscordSelectMenuSpec = {
+    customId: buildWishlistSelectCustomId("add", userId),
+    placeholder: "Choose a character to wishlist...",
+    options: listToDisplay.map((ch) => ({
+      label: ch.name,
+      value: ch.id,
+      description: `${ch.series}${wishSet.has(ch.id) ? " · Already wishlisted" : ""}`,
+      emoji: wishSet.has(ch.id) ? "❤️" : "🤍",
+    })),
+  };
+
+  return { embed, selectMenu };
+}
+
+export function handleWishlistRemoveCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string = "",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+  const wishlistedChars = CHARACTERS.filter((ch) =>
+    state.wishlistedCharacterIds.includes(ch.id)
+  );
+
+  if (wishlistedChars.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("💔 Wishlist Empty")
+        .setDescription(
+          `${formatOwnerDisplay(userId)}, you don't have any characters on your wishlist yet.\nRun \`k!wa <name>\` or \`/wishlist add\` to add one.`
+        ),
+    };
+  }
+
+  const trimmed = rawQuery.trim();
+  const { exact, candidates } = matchCharactersForWishlist(trimmed, wishlistedChars);
+
+  if (exact) {
+    const result = removeWishlistTx(db, userId, exact.id, now);
+    return {
+      embed: buildWishlistRemovedEmbed(
+        db,
+        userId,
+        exact,
+        result.removed,
+        result.state.wishlistedCharacterIds.length
+      ),
+    };
+  }
+
+  const listToDisplay = candidates.length > 0 ? candidates : wishlistedChars;
+  const lines = listToDisplay.map((ch, idx) => {
+    const count = getCharacterWishlistCountFromDb(db, ch.id);
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}`;
+  });
+
+  const intro =
+    trimmed && candidates.length === 0
+      ? `No wishlisted character matched \`${trimmed}\`. Pick from your wishlist below:`
+      : "Choose a character below to remove from your wishlist:";
+
+  return {
+    embed: new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle("💔 Remove from Wishlist")
+      .setDescription(`${intro}\n\n${lines.join("\n")}`),
+    selectMenu: {
+      customId: buildWishlistSelectCustomId("remove", userId),
+      placeholder: "Choose a character to remove...",
+      options: listToDisplay.map((ch) => ({
+        label: ch.name,
+        value: ch.id,
+        description: ch.series,
+        emoji: "💔",
+      })),
+    },
+  };
+}
+
+export function handleWishlistListCommand(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+  const wishlistedChars = CHARACTERS.filter((ch) =>
+    state.wishlistedCharacterIds.includes(ch.id)
+  );
+  const charmRemainingMs =
+    state.wishlistCharmUntil !== null && state.wishlistCharmUntil > now
+      ? state.wishlistCharmUntil - now
+      : 0;
+
+  if (wishlistedChars.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("💖 Wishlist · 0 Characters")
+        .setDescription(
+          `${formatOwnerDisplay(userId)}, your wishlist is empty.\nRun \`k!wa <name>\` (or just \`k!wa\`) to choose characters to wishlist.`
+        ),
+    };
+  }
+
+  const lines = wishlistedChars.map((ch, idx) => {
+    const count = getCharacterWishlistCountFromDb(db, ch.id);
+    return `\`${String(idx + 1).padStart(2, " ")}.\` ❤️ **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}`;
+  });
+
+  const charmLine =
+    charmRemainingMs > 0
+      ? `\n\n🍀 **Wishlist Charm Active** — 3× spawn rate for **${formatDurationMs(charmRemainingMs)}**`
+      : "";
+
+  return {
+    embed: new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle(
+        `💖 Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
+      )
+      .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`)
+      .setFooter({ text: "Use k!wa <name> to add · k!wr <name> to remove" }),
+  };
+}
+
+export function handleWishlistSelectMenu(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  selectedCharacterId: string,
+  now: number = Date.now()
+): DiscordSelectMenuResult {
+  const parsed = parseWishlistSelectCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid wishlist selection menu." };
+  }
+  if (actorUserId !== parsed.ownerUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the collector who opened this wishlist picker can choose a character.",
+    };
+  }
+
+  const character = CHARACTERS.find((ch) => ch.id === selectedCharacterId);
+  if (!character) {
+    return { ok: false, ephemeralMessage: "Selected character was not found." };
+  }
+
+  if (parsed.action === "add") {
+    const result = addWishlistTx(db, actorUserId, character.id, now);
+    return {
+      ok: true,
+      embed: buildWishlistAddedEmbed(
+        db,
+        actorUserId,
+        character,
+        result.added,
+        result.state.wishlistedCharacterIds.length
+      ),
+    };
+  }
+
+  const result = removeWishlistTx(db, actorUserId, character.id, now);
+  return {
+    ok: true,
+    embed: buildWishlistRemovedEmbed(
+      db,
+      actorUserId,
+      character,
+      result.removed,
+      result.state.wishlistedCharacterIds.length
+    ),
+  };
+}
+
 export const PREFIX_COMMAND_TOKEN = "k!";
 
 export type ParsedPrefixCommand =
@@ -898,7 +1310,10 @@ export type ParsedPrefixCommand =
   | { command: "view"; code: string }
   | { command: "burn"; code: string }
   | { command: "inventory"; tab: InventoryTab }
-  | { command: "daily" };
+  | { command: "daily" }
+  | { command: "wishlist_add"; query: string }
+  | { command: "wishlist_remove"; query: string }
+  | { command: "wishlist_list" };
 
 export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | null {
   if (typeof rawContent !== "string") return null;
@@ -956,6 +1371,18 @@ export function parsePrefixCommand(rawContent: string): ParsedPrefixCommand | nu
     }
     case "daily":
       return { command: "daily" };
+    case "wa":
+    case "wishadd":
+    case "wish":
+      return { command: "wishlist_add", query: rest.slice(0, 64) };
+    case "wr":
+    case "wishremove":
+    case "unwish":
+      return { command: "wishlist_remove", query: rest.slice(0, 64) };
+    case "wl":
+    case "w":
+    case "wishlist":
+      return { command: "wishlist_list" };
     default:
       return null;
   }
@@ -997,6 +1424,12 @@ export async function handlePrefixMessage(
       return handleInventoryCommand(db, userId, options.now, parsed.tab);
     case "daily":
       return handleDailyCommand(db, userId, options.now);
+    case "wishlist_add":
+      return handleWishlistAddCommand(db, userId, parsed.query, options.now);
+    case "wishlist_remove":
+      return handleWishlistRemoveCommand(db, userId, parsed.query, options.now);
+    case "wishlist_list":
+      return handleWishlistListCommand(db, userId, options.now);
   }
 }
 

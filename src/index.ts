@@ -16,7 +16,9 @@ import {
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
   SLASH_COMMANDS,
+  WISHLIST_SELECT_PREFIX,
   buildDiscordActionRow,
+  buildReplyComponents,
   handleBurnCommand,
   handleClaimButton,
   handleCollectionCommand,
@@ -26,9 +28,16 @@ import {
   handleInventoryTabButton,
   handlePrefixMessage,
   handleViewCommand,
+  handleWishlistAddCommand,
+  handleWishlistListCommand,
+  handleWishlistRemoveCommand,
+  handleWishlistSelectMenu,
+  matchCharactersForWishlist,
   parsePrefixCommand,
   toDiscordAttachment,
 } from "./server/discordHandlers";
+import { CHARACTERS } from "./web/data/characters";
+import { getFullState } from "./server/economyService";
 
 async function registerSlashCommands(
   token: string,
@@ -54,6 +63,53 @@ async function registerSlashCommands(
 async function handleInteraction(interaction: Interaction): Promise<void> {
   const db = getSharedKageraDatabase();
 
+  if (interaction.isAutocomplete()) {
+    if (interaction.commandName !== "wishlist") return;
+    const sub = interaction.options.getSubcommand(false);
+    const focused = interaction.options.getFocused();
+    const pool =
+      sub === "remove"
+        ? (() => {
+            const state = getFullState(db, interaction.user.id);
+            return CHARACTERS.filter((ch) => state.wishlistedCharacterIds.includes(ch.id));
+          })()
+        : CHARACTERS;
+
+    const { exact, candidates } = matchCharactersForWishlist(focused, pool);
+    const items = exact ? [exact] : candidates.slice(0, 25);
+    await interaction.respond(
+      items.map((ch) => ({
+        name: `${ch.name} (${ch.series})`.slice(0, 100),
+        value: ch.name,
+      }))
+    );
+    return;
+  }
+
+  if (interaction.isStringSelectMenu()) {
+    if (!interaction.customId.startsWith(`${WISHLIST_SELECT_PREFIX}:`)) return;
+    const selectedId = interaction.values[0] ?? "";
+    const result = handleWishlistSelectMenu(
+      db,
+      interaction.user.id,
+      interaction.customId,
+      selectedId
+    );
+    if (!result.ok) {
+      await interaction.reply({
+        content: result.ephemeralMessage ?? "Unable to update wishlist.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    await interaction.update({
+      embeds: result.embed ? [result.embed] : [],
+      components: [],
+    });
+    return;
+  }
+
   if (interaction.isButton()) {
     if (interaction.customId.startsWith(`${INVENTORY_TAB_PREFIX}:`)) {
       const invReply = handleInventoryTabButton(db, interaction.customId);
@@ -66,7 +122,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       }
       await interaction.update({
         embeds: [invReply.embed],
-        components: invReply.buttons ? [buildDiscordActionRow(invReply.buttons)] : [],
+        components: buildReplyComponents(invReply),
       });
       return;
     }
@@ -107,7 +163,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       content: reply.content,
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
-      components: reply.buttons ? [buildDiscordActionRow(reply.buttons)] : [],
+      components: buildReplyComponents(reply),
     });
     return;
   }
@@ -155,7 +211,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleInventoryCommand(db, userId, Date.now(), tab);
     await interaction.reply({
       embeds: [reply.embed],
-      components: reply.buttons ? [buildDiscordActionRow(reply.buttons)] : [],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -163,6 +219,36 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "daily") {
     const reply = handleDailyCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "wishlist") {
+    const sub = interaction.options.getSubcommand();
+    if (sub === "add") {
+      const query = interaction.options.getString("character") ?? "";
+      const reply = handleWishlistAddCommand(db, userId, query);
+      await interaction.reply({
+        embeds: [reply.embed],
+        components: buildReplyComponents(reply),
+        flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      });
+      return;
+    }
+    if (sub === "remove") {
+      const query = interaction.options.getString("character") ?? "";
+      const reply = handleWishlistRemoveCommand(db, userId, query);
+      await interaction.reply({
+        embeds: [reply.embed],
+        components: buildReplyComponents(reply),
+        flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      });
+      return;
+    }
+    const reply = handleWishlistListCommand(db, userId);
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
@@ -191,7 +277,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     content: reply.content,
     embeds: [reply.embed],
     files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
-    components: reply.buttons ? [buildDiscordActionRow(reply.buttons)] : [],
+    components: buildReplyComponents(reply),
     allowedMentions: { repliedUser: false },
   });
 }
