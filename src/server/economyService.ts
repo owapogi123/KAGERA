@@ -634,7 +634,9 @@ export function performThreeCardDropTx(
     });
 
     setGlobalDropsIssued(db, dropCount);
-    db.prepare(`UPDATE users SET last_drop_at = ? WHERE user_id = ?`).run(now, userId);
+    db.prepare(
+      `UPDATE users SET last_drop_at = ?, drops_count = drops_count + 1 WHERE user_id = ?`
+    ).run(now, userId);
 
     return consumedPass;
   });
@@ -702,7 +704,9 @@ export function claimDropSlotTx(
       `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ?`
     ).run(userId, slotIndex);
 
-    db.prepare(`UPDATE users SET last_grab_at = ? WHERE user_id = ?`).run(now, userId);
+    db.prepare(
+      `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+    ).run(now, userId);
 
     return slot.code;
   });
@@ -861,6 +865,11 @@ export function burnCardsTx(
         addItemQty(db, userId, dustSlug as ItemSlug, qty);
       }
     }
+
+    db.prepare(`UPDATE users SET burns_count = burns_count + ? WHERE user_id = ?`).run(
+      targets.length,
+      userId
+    );
 
     return { burnedCodes: targets.map((t) => t.code), payout };
   });
@@ -1486,7 +1495,9 @@ export function claimDiscordDropSlotTx(
       throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
     }
 
-    db.prepare(`UPDATE users SET last_grab_at = ? WHERE user_id = ?`).run(now, claimerUserId);
+    db.prepare(
+      `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+    ).run(now, claimerUserId);
 
     const updatedRows = db
       .prepare(
@@ -1602,7 +1613,9 @@ export function performWorkTx(
     const payout = calculateWorkPayout(counts.total, counts.five_stars);
     addItemQty(db, userId, "gold", payout.gold);
     addItemQty(db, userId, "ink_essence", payout.inkEssence);
-    db.prepare(`UPDATE users SET last_work_at = ? WHERE user_id = ?`).run(now, userId);
+    db.prepare(
+      `UPDATE users SET last_work_at = ?, works_count = works_count + 1 WHERE user_id = ?`
+    ).run(now, userId);
 
     return { payout, ownedCardCount: counts.total, fiveStarCount: counts.five_stars };
   });
@@ -1780,7 +1793,12 @@ export function answerMinigameTx(
     }
 
     db.prepare(`DELETE FROM active_minigames WHERE user_id = ?`).run(userId);
-    db.prepare(`UPDATE users SET last_minigame_at = ? WHERE user_id = ?`).run(now, userId);
+    db.prepare(
+      `UPDATE users
+       SET last_minigame_at = ?,
+           minigames_won = minigames_won + ?
+       WHERE user_id = ?`
+    ).run(now, correct ? 1 : 0, userId);
 
     return {
       correct,
@@ -1991,5 +2009,141 @@ export function collectDueRemindersTx(
 
   return tx();
 }
+
+export interface UserProfileSummary {
+  userId: string;
+  createdAt: number;
+  wallet: {
+    gold: number;
+    tickets: number;
+    gems: number;
+  };
+  collection: {
+    totalCards: number;
+    uniqueCharacters: number;
+    rosterSize: number;
+    lowPrintCount: number;
+    fiveStarCount: number;
+    naturalMintCount: number;
+    wishlistCount: number;
+    cosmeticCount: number;
+  };
+  lifetime: {
+    dropsCount: number;
+    grabsCount: number;
+    burnsCount: number;
+    worksCount: number;
+    minigamesWon: number;
+  };
+  cooldowns: {
+    dropRemainingMs: number;
+    grabRemainingMs: number;
+  };
+  topCard: OwnedCard | null;
+}
+
+export function getUserProfileSummary(
+  db: KageraDatabase,
+  userId: string,
+  options: { createIfMissing?: boolean; now?: number } = {}
+): UserProfileSummary | null {
+  const now = options.now ?? Date.now();
+  const createIfMissing = options.createIfMissing ?? true;
+
+  if (createIfMissing) {
+    ensureUserExists(db, userId, now);
+  }
+
+  const userRow = db
+    .prepare(
+      `SELECT
+         user_id,
+         created_at,
+         last_drop_at,
+         last_grab_at,
+         drops_count,
+         grabs_count,
+         burns_count,
+         works_count,
+         minigames_won
+       FROM users
+       WHERE user_id = ?`
+    )
+    .get(userId) as
+    | {
+        user_id: string;
+        created_at: number;
+        last_drop_at: number | null;
+        last_grab_at: number | null;
+        drops_count: number;
+        grabs_count: number;
+        burns_count: number;
+        works_count: number;
+        minigames_won: number;
+      }
+    | undefined;
+
+  if (!userRow) {
+    return null;
+  }
+
+  const state = getFullState(db, userId, now);
+  const uniqueCharacters = new Set(state.cards.map((c) => c.characterId)).size;
+  const lowPrintCount = state.cards.filter((c) => c.printNumber <= 9).length;
+  const fiveStarCount = state.cards.filter((c) => c.stars === 5).length;
+  const naturalMintCount = state.cards.filter((c) => c.stars === 5 && c.isNaturalMint).length;
+
+  let topCard: OwnedCard | null = null;
+  if (state.cards.length > 0) {
+    topCard = [...state.cards].sort((a, b) => {
+      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      if (a.isNaturalMint !== b.isNaturalMint) return a.isNaturalMint ? -1 : 1;
+      return a.droppedAt - b.droppedAt;
+    })[0];
+  }
+
+  const dropRemainingMs =
+    userRow.last_drop_at !== null
+      ? Math.max(0, userRow.last_drop_at + DROP_COOLDOWN_MS - now)
+      : 0;
+  const grabRemainingMs =
+    userRow.last_grab_at !== null
+      ? Math.max(0, userRow.last_grab_at + GRAB_COOLDOWN_MS - now)
+      : 0;
+
+  return {
+    userId: userRow.user_id,
+    createdAt: userRow.created_at,
+    wallet: {
+      gold: state.inventory.gold,
+      tickets: state.inventory.tickets,
+      gems: state.inventory.gems,
+    },
+    collection: {
+      totalCards: state.cards.length,
+      uniqueCharacters,
+      rosterSize: CHARACTERS.length,
+      lowPrintCount,
+      fiveStarCount,
+      naturalMintCount,
+      wishlistCount: state.wishlistedCharacterIds.length,
+      cosmeticCount: state.cosmeticInstances.length,
+    },
+    lifetime: {
+      dropsCount: userRow.drops_count,
+      grabsCount: userRow.grabs_count,
+      burnsCount: userRow.burns_count,
+      worksCount: userRow.works_count,
+      minigamesWon: userRow.minigames_won,
+    },
+    cooldowns: {
+      dropRemainingMs,
+      grabRemainingMs,
+    },
+    topCard,
+  };
+}
+
 
 

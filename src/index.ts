@@ -36,6 +36,7 @@ import {
   handlePrefixMessage,
   handleReminderButton,
   handleRemindersCommand,
+  handleUserInfoCommand,
   handleViewCommand,
   handleWishlistAddCommand,
   handleWishlistListCommand,
@@ -316,6 +317,20 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     return;
   }
 
+  if (cmd === "userinfo") {
+    const targetUser = interaction.options.getUser("user") ?? interaction.user;
+    const reply = handleUserInfoCommand(db, targetUser.id, {
+      displayName: targetUser.displayName ?? targetUser.username,
+      avatarUrl: targetUser.displayAvatarURL({ size: 256 }),
+      isSelf: targetUser.id === interaction.user.id,
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
   if (cmd === "reminders") {
     const rawAction = interaction.options.getString("action") ?? "view";
     const target = rawAction as ReminderTarget;
@@ -364,8 +379,28 @@ async function handleMessageCreate(message: Message): Promise<void> {
 
   const db = getSharedKageraDatabase();
   recordReminderChannel(db, message.author.id, message.channelId);
+
+  let targetDisplayName: string | undefined;
+  let targetAvatarUrl: string | null | undefined;
+  if (parsed.command === "userinfo") {
+    const targetId = parsed.targetUserId ?? message.author.id;
+    let resolvedUser =
+      targetId === message.author.id
+        ? message.author
+        : message.mentions.users.get(targetId);
+    if (!resolvedUser) {
+      resolvedUser = await message.client.users.fetch(targetId).catch(() => undefined);
+    }
+    if (resolvedUser) {
+      targetDisplayName = resolvedUser.displayName ?? resolvedUser.username;
+      targetAvatarUrl = resolvedUser.displayAvatarURL({ size: 256 });
+    }
+  }
+
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
+    targetDisplayName,
+    targetAvatarUrl,
   });
   if (!reply) return;
 

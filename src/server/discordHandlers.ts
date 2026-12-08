@@ -48,6 +48,7 @@ import {
   getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
   getFullState,
+  getUserProfileSummary,
   performThreeCardDropTx,
   performWorkTx,
   removeWishlistTx,
@@ -227,7 +228,16 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("cooldown")
-    .setDescription("Check remaining time on your Drop, Grab, Work, Minigame, and Daily cooldowns"),
+    .setDescription("Check remaining time on your Grab and Drop cooldowns"),
+  new SlashCommandBuilder()
+    .setName("userinfo")
+    .setDescription("View collector profile stats, wallet, collection, and activity")
+    .addUserOption((opt) =>
+      opt
+        .setName("user")
+        .setDescription("Collector to inspect (defaults to yourself)")
+        .setRequired(false)
+    ),
   new SlashCommandBuilder()
     .setName("reminders")
     .setDescription("View cooldowns and toggle automatic reminders for Drop, Grab, Work, Minigame & Daily")
@@ -1445,25 +1455,125 @@ export function handleCooldownCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
-  const primaryLines = [
-    formatCooldownStatusLine(state, "drop", now),
+  const lines = [
     formatCooldownStatusLine(state, "grab", now),
-  ];
-  const secondaryLines = [
-    formatCooldownStatusLine(state, "work", now),
-    formatCooldownStatusLine(state, "minigame", now),
-    formatCooldownStatusLine(state, "daily", now),
+    formatCooldownStatusLine(state, "drop", now),
   ];
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle("Cooldowns")
-    .setDescription(
-      `${formatOwnerDisplay(userId)}\n\n${primaryLines.join("\n")}\n\n${secondaryLines.join("\n")}`
-    )
+    .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}`)
     .setFooter({
       text: `Use ${PREFIX_COMMAND_TOKEN}rm to toggle cooldown reminders.`,
     });
+
+  return { embed };
+}
+
+export function handleUserInfoCommand(
+  db: KageraDatabase,
+  targetUserId: string,
+  options: {
+    displayName?: string;
+    avatarUrl?: string | null;
+    isSelf?: boolean;
+    now?: number;
+  } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  const isSelf = options.isSelf ?? true;
+  const profile = getUserProfileSummary(db, targetUserId, {
+    createIfMissing: isSelf,
+    now,
+  });
+
+  if (!profile) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("User Info")
+        .setDescription(
+          `${formatOwnerDisplay(targetUserId)} hasn't started playing KAGERA yet.`
+        ),
+    };
+  }
+
+  const joinedSec = Math.floor(profile.createdAt / 1000);
+  const title = options.displayName?.trim()
+    ? `User Info — ${options.displayName.trim()}`
+    : "User Info";
+
+  const walletValue = [
+    `Gold: **${profile.wallet.gold.toLocaleString()}**`,
+    `Tickets: **${profile.wallet.tickets.toLocaleString()}**`,
+    `Gems: **${profile.wallet.gems.toLocaleString()}**`,
+  ].join("\n");
+
+  const fiveStarLabel =
+    profile.collection.fiveStarCount > 0
+      ? `${profile.collection.fiveStarCount} (${profile.collection.naturalMintCount} Natural)`
+      : "0";
+
+  const collectionValue = [
+    `Cards: **${profile.collection.totalCards.toLocaleString()}**`,
+    `Characters: **${profile.collection.uniqueCharacters}/${profile.collection.rosterSize}**`,
+    `Low Prints (#1–#9): **${profile.collection.lowPrintCount}**`,
+    `5★ Cards: **${fiveStarLabel}**`,
+    `Wishlist: **${profile.collection.wishlistCount}** · Cosmetics: **${profile.collection.cosmeticCount}**`,
+  ].join("\n");
+
+  const activityValue = [
+    `Drops: **${profile.lifetime.dropsCount.toLocaleString()}**`,
+    `Grabs: **${profile.lifetime.grabsCount.toLocaleString()}**`,
+    `Burns: **${profile.lifetime.burnsCount.toLocaleString()}**`,
+    `Work Shifts: **${profile.lifetime.worksCount.toLocaleString()}**`,
+    `Minigame Wins: **${profile.lifetime.minigamesWon.toLocaleString()}**`,
+  ].join("\n");
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle(title)
+    .setDescription(
+      `${formatOwnerDisplay(profile.userId)}\nJoined KAGERA: <t:${joinedSec}:D> (<t:${joinedSec}:R>)`
+    )
+    .addFields(
+      { name: "Wallet", value: walletValue, inline: true },
+      { name: "Collection", value: collectionValue, inline: true },
+      { name: "Activity", value: activityValue, inline: true }
+    );
+
+  if (options.avatarUrl) {
+    embed.setThumbnail(options.avatarUrl);
+  }
+
+  if (profile.topCard) {
+    const ch = getCharacterById(profile.topCard.characterId);
+    const mintTag =
+      profile.topCard.stars === 5
+        ? profile.topCard.isNaturalMint
+          ? " · Natural Mint"
+          : " · Polished Mint"
+        : "";
+    embed.addFields({
+      name: "Top Card",
+      value: `**${ch.name}** \`[${profile.topCard.code}]\` · #${profile.topCard.printNumber} · ${formatStars(profile.topCard.stars)}${mintTag}`,
+      inline: false,
+    });
+  }
+
+  const grabFooter =
+    profile.cooldowns.grabRemainingMs > 0
+      ? formatDurationMs(profile.cooldowns.grabRemainingMs)
+      : "Ready";
+  const dropFooter =
+    profile.cooldowns.dropRemainingMs > 0
+      ? formatDurationMs(profile.cooldowns.dropRemainingMs)
+      : "Ready";
+
+  embed.setFooter({
+    text: `ID: ${profile.userId} · Grab: ${grabFooter} · Drop: ${dropFooter}`,
+  });
 
   return { embed };
 }
@@ -1753,6 +1863,16 @@ function parseReminderTargetArg(rawArg: string): ReminderTarget {
   return "view";
 }
 
+function parseDiscordUserIdArg(rawArg: string): string | null {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return null;
+  const mention = /^<@!?(\d{15,22})>$/.exec(trimmed);
+  if (mention) return mention[1];
+  const rawId = /^(\d{15,22})$/.exec(trimmed);
+  if (rawId) return rawId[1];
+  return null;
+}
+
 export type ParsedPrefixCommand =
   | { command: "drop"; useDropPass: boolean }
   | { command: "collection"; sort: CollectionSortMode }
@@ -1764,6 +1884,7 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_remove"; query: string }
   | { command: "wishlist_list" }
   | { command: "cooldown" }
+  | { command: "userinfo"; targetUserId: string | null }
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
   | { command: "minigame" };
@@ -1845,6 +1966,11 @@ export function parsePrefixCommand(
     case "cooldown":
     case "cooldowns":
       return { command: "cooldown" };
+    case "ui":
+    case "u":
+    case "userinfo":
+    case "profile":
+      return { command: "userinfo", targetUserId: parseDiscordUserIdArg(firstArg) };
     case "rm":
     case "remind":
     case "reminder":
@@ -1874,6 +2000,8 @@ export async function handlePrefixMessage(
     randomFn?: () => number;
     allowRemoteAutoFetch?: boolean;
     channelId?: string | null;
+    targetDisplayName?: string;
+    targetAvatarUrl?: string | null;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommand(rawContent);
@@ -1910,6 +2038,15 @@ export async function handlePrefixMessage(
       return handleWishlistListCommand(db, userId, options.now);
     case "cooldown":
       return handleCooldownCommand(db, userId, options.now);
+    case "userinfo": {
+      const targetId = parsed.targetUserId ?? userId;
+      return handleUserInfoCommand(db, targetId, {
+        displayName: options.targetDisplayName,
+        avatarUrl: options.targetAvatarUrl,
+        isSelf: targetId === userId,
+        now: options.now,
+      });
+    }
     case "reminders":
       return handleRemindersCommand(db, userId, parsed.target, {
         now: options.now,

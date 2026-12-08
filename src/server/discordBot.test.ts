@@ -50,7 +50,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 11 required KAGERA slash commands", () => {
+test("registers all 12 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
@@ -61,6 +61,7 @@ test("registers all 11 required KAGERA slash commands", () => {
     "inventory",
     "minigame",
     "reminders",
+    "userinfo",
     "view",
     "wishlist",
     "work",
@@ -687,15 +688,16 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.deepEqual(parsePrefixCommand("k!work"), { command: "work" });
   assert.deepEqual(parsePrefixCommand("k!mg"), { command: "minigame" });
 
-  // k!cd shows text-only Cooldowns with Drop and Grab ready (zero icons/emojis)
+  // k!cd shows text-only Cooldowns with ONLY Grab and Drop (zero icons/emojis)
   const cdReady = await handlePrefixMessage(db, userId, "k!cd", { now: t0 });
   assert.ok(cdReady);
   assert.equal(cdReady.embed.toJSON().title, "Cooldowns");
   assert.equal(cdReady.buttons, undefined);
   assert.equal(cdReady.buttonRows, undefined);
   const cdReadyDesc = cdReady.embed.toJSON().description ?? "";
-  assert.match(cdReadyDesc, /\*\*Drop\*\* — Ready/);
   assert.match(cdReadyDesc, /\*\*Grab\*\* — Ready/);
+  assert.match(cdReadyDesc, /\*\*Drop\*\* — Ready/);
+  assert.doesNotMatch(cdReadyDesc, /\*\*(Work|Minigame|Daily)\*\*/);
   assert.doesNotMatch(cdReadyDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
   // k!rm opens icon-free text-only panel with 5 toggle buttons + Enable/Disable All row
@@ -748,8 +750,9 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   const cdActive = await handlePrefixMessage(db, userId, "k!cooldown", { now: t0 + 60_300 });
   assert.ok(cdActive);
   const cdActiveDesc = cdActive.embed.toJSON().description ?? "";
-  assert.match(cdActiveDesc, /\*\*Drop\*\* — `4m 0s`/);
   assert.match(cdActiveDesc, /\*\*Grab\*\* — `2m 1s`/);
+  assert.match(cdActiveDesc, /\*\*Drop\*\* — `4m 0s`/);
+  assert.doesNotMatch(cdActiveDesc, /\*\*(Work|Minigame|Daily)\*\*/);
   assert.doesNotMatch(cdActiveDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
   // After 5m, due reminder triggers with clean icon-free ping text
@@ -786,6 +789,88 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
 
   db.close();
 });
+
+test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target mention lookup", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "303030303030303030";
+  const otherId = "404040404040404040";
+  const t0 = 1_700_000_000_000;
+
+  assert.deepEqual(parsePrefixCommand("k!ui"), { command: "userinfo", targetUserId: null });
+  assert.deepEqual(parsePrefixCommand("K!USERINFO"), { command: "userinfo", targetUserId: null });
+  assert.deepEqual(parsePrefixCommand("k!profile"), { command: "userinfo", targetUserId: null });
+  assert.deepEqual(parsePrefixCommand(`k!ui <@${otherId}>`), {
+    command: "userinfo",
+    targetUserId: otherId,
+  });
+  assert.deepEqual(parsePrefixCommand(`k!ui ${otherId}`), {
+    command: "userinfo",
+    targetUserId: otherId,
+  });
+
+  // Fresh self profile starts cleanly at 0 across all stats
+  const freshUi = await handlePrefixMessage(db, userId, "k!ui", {
+    now: t0,
+    targetDisplayName: "owa",
+  });
+  assert.ok(freshUi);
+  const freshJson = freshUi.embed.toJSON();
+  assert.equal(freshJson.title, "User Info — owa");
+  const freshFields = Object.fromEntries((freshJson.fields ?? []).map((f) => [f.name, f.value]));
+  assert.match(freshFields.Wallet ?? "", /Gold: \*\*0\*\*/);
+  assert.match(freshFields.Collection ?? "", /Cards: \*\*0\*\*/);
+  assert.match(freshFields.Activity ?? "", /Drops: \*\*0\*\*/);
+  assert.equal(freshFields["Top Card"], undefined);
+
+  // Inspecting an unknown user reports cleanly without creating a phantom DB row
+  const unknownUi = await handlePrefixMessage(db, userId, `k!ui <@${otherId}>`, { now: t0 + 100 });
+  assert.ok(unknownUi);
+  assert.match(unknownUi.embed.toJSON().description ?? "", /hasn't started playing KAGERA yet/i);
+  const phantomRow = db.prepare(`SELECT user_id FROM users WHERE user_id = ?`).get(otherId);
+  assert.equal(phantomRow, undefined);
+
+  // Perform real gameplay actions: drop, claim 2 cards across grab cooldown, burn 1, work, wishlist
+  const drop = await handlePrefixMessage(db, userId, "k!d", {
+    now: t0 + 1_000,
+    randomFn: () => 0.4,
+    allowRemoteAutoFetch: false,
+  });
+  const claim1 = handleClaimButton(db, userId, drop!.buttons![0].customId, t0 + 2_000);
+  assert.equal(claim1.ok, true);
+  const claim2 = handleClaimButton(
+    db,
+    userId,
+    drop!.buttons![1].customId,
+    t0 + 2_000 + GRAB_COOLDOWN_MS + 1_000
+  );
+  assert.equal(claim2.ok, true);
+
+  handleBurnCommand(db, userId, claim2.claimedCard!.code, t0 + 2_000 + GRAB_COOLDOWN_MS + 2_000);
+  await handlePrefixMessage(db, userId, "k!work", { now: t0 + 2_000 + GRAB_COOLDOWN_MS + 3_000 });
+  await handlePrefixMessage(db, userId, "k!wa satoru gojo", {
+    now: t0 + 2_000 + GRAB_COOLDOWN_MS + 4_000,
+  });
+
+  // Another user inspecting userId sees exact real SQLite stats + Top Card + live footer cooldowns
+  const updatedUi = await handlePrefixMessage(db, otherId, `k!ui <@${userId}>`, {
+    now: t0 + 2_000 + GRAB_COOLDOWN_MS + 5_000,
+    targetDisplayName: "owa",
+  });
+  assert.ok(updatedUi);
+  const json = updatedUi.embed.toJSON();
+  const fields = Object.fromEntries((json.fields ?? []).map((f) => [f.name, f.value]));
+  assert.match(fields.Collection ?? "", /Cards: \*\*1\*\*/);
+  assert.match(fields.Collection ?? "", /Wishlist: \*\*1\*\*/);
+  assert.match(fields.Activity ?? "", /Drops: \*\*1\*\*/);
+  assert.match(fields.Activity ?? "", /Grabs: \*\*2\*\*/);
+  assert.match(fields.Activity ?? "", /Burns: \*\*1\*\*/);
+  assert.match(fields.Activity ?? "", /Work Shifts: \*\*1\*\*/);
+  assert.match(fields["Top Card"] ?? "", new RegExp(`\\[${claim1.claimedCard!.code}\\]`));
+  assert.match(json.footer?.text ?? "", /Grab: 2m 56s/);
+
+  db.close();
+});
+
 
 
 

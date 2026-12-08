@@ -24,6 +24,11 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       last_work_at INTEGER,
       last_minigame_at INTEGER,
       wishlist_charm_until INTEGER,
+      drops_count INTEGER NOT NULL DEFAULT 0,
+      grabs_count INTEGER NOT NULL DEFAULT 0,
+      burns_count INTEGER NOT NULL DEFAULT 0,
+      works_count INTEGER NOT NULL DEFAULT 0,
+      minigames_won INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
 
@@ -140,6 +145,21 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!userCols.has("last_minigame_at")) {
     db.exec(`ALTER TABLE users ADD COLUMN last_minigame_at INTEGER`);
+  }
+  if (!userCols.has("drops_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN drops_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("grabs_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN grabs_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("burns_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN burns_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("works_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN works_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("minigames_won")) {
+    db.exec(`ALTER TABLE users ADD COLUMN minigames_won INTEGER NOT NULL DEFAULT 0`);
   }
 
   return db;
