@@ -33,6 +33,7 @@ import {
   DROP_COOLDOWN_MS,
   type DustSlug,
   GRAB_COOLDOWN_MS,
+  ITEM_CATALOG_MAP,
   type ItemSlug,
   MINIGAME_COOLDOWN_MS,
   MONTHLY_MAX_MILESTONE_DAYS,
@@ -40,6 +41,7 @@ import {
   REMINDER_CATALOG_MAP,
   type ReminderKind,
   WORK_COOLDOWN_MS,
+  calculateBurnPayout,
   formatMonthLabel,
   formatMonthlyRewardSummary,
   getNextMonthlyMilestone,
@@ -87,6 +89,7 @@ export const LOOKUP_SELECT_PREFIX = "kagera_lu";
 export const REMINDER_BUTTON_PREFIX = "kagera_rm";
 export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
 export const HELP_TAB_PREFIX = "kagera_help";
+export const BURN_BUTTON_PREFIX = "kagera_burn";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
 export type HelpTab = "all" | BotCommandCategoryId;
@@ -105,7 +108,7 @@ export interface DiscordButtonSpec {
   label: string;
   emoji?: string;
   disabled: boolean;
-  style: "primary" | "secondary" | "success";
+  style: "primary" | "secondary" | "success" | "danger";
 }
 
 export interface DiscordSelectOptionSpec {
@@ -526,9 +529,11 @@ export function buildDiscordActionRow(
     const style =
       spec.style === "success"
         ? ButtonStyle.Success
-        : spec.style === "secondary"
-          ? ButtonStyle.Secondary
-          : ButtonStyle.Primary;
+        : spec.style === "danger"
+          ? ButtonStyle.Danger
+          : spec.style === "secondary"
+            ? ButtonStyle.Secondary
+            : ButtonStyle.Primary;
     const btn = new ButtonBuilder()
       .setCustomId(spec.customId)
       .setLabel(spec.label)
@@ -886,26 +891,124 @@ export function handleCollectionCommand(
   };
 }
 
+export function buildBurnButtonCustomId(
+  ownerId: string,
+  action: "confirm" | "cancel",
+  cardCode: string
+): string {
+  return `${BURN_BUTTON_PREFIX}:${ownerId}:${action}:${cardCode}`;
+}
+
 export function handleBurnCommand(
   db: KageraDatabase,
   userId: string,
   rawCode: string,
-  now: number = Date.now()
+  _now: number = Date.now()
 ): DiscordCommandReply {
   const cleaned = rawCode.trim();
   if (!cleaned) {
     return errorReply("Missing Code", "Specify the card code you want to burn (e.g. `/burn k7m`).");
   }
 
-  // Look up card name before permanent deletion for clear confirmation feedback
   const existing = getCardByCode(db, cleaned);
+  if (!existing || existing.ownerId !== userId) {
+    return errorReply("Cannot Burn Card", `Card [${cleaned}] was not found in your collection.`);
+  }
+
+  const { card } = existing;
+  if (card.frameInstanceId || card.auraInstanceId) {
+    return errorReply(
+      "Cannot Burn Card",
+      `Card [${card.code}] has an equipped Frame or Aura. Unbind it with a Swap Orb before burning.`
+    );
+  }
+
+  const ch = getCharacterById(card.characterId);
+  const payout = calculateBurnPayout(card.stars, card.printNumber);
+  const highValueNote =
+    card.printNumber <= 9 || card.stars === 5 || isOgCode(card.code)
+      ? "\nWarning: This is a valuable card and cannot be recovered once burned."
+      : "";
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle("Confirm Card Burn")
+    .setDescription(
+      `Are you sure you want to permanently burn **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}${card.isNaturalMint ? " ✦" : ""}?${highValueNote}`
+    )
+    .addFields(
+      { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
+      { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
+      {
+        name: "Star Dust",
+        value: `+${payout.dustQty}× ${ITEM_CATALOG_MAP[payout.dustSlug].name}`,
+        inline: false,
+      }
+    )
+    .setFooter({ text: "Click Burn to confirm, or Cancel to keep your card." });
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: buildBurnButtonCustomId(userId, "confirm", card.code),
+        label: "Burn",
+        disabled: false,
+        style: "danger",
+      },
+      {
+        customId: buildBurnButtonCustomId(userId, "cancel", card.code),
+        label: "Cancel",
+        disabled: false,
+        style: "secondary",
+      },
+    ],
+  };
+}
+
+export function handleBurnButton(
+  db: KageraDatabase,
+  clickerId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 4 || parts[0] !== BURN_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid burn button payload." };
+  }
+  const [, ownerId, action, cardCode] = parts;
+  if (!ownerId || !cardCode || (action !== "confirm" && action !== "cancel")) {
+    return { ok: false, ephemeralMessage: "Invalid burn button payload." };
+  }
+  if (clickerId !== ownerId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the card owner who started this burn can confirm or cancel it.",
+    };
+  }
+
+  const existing = getCardByCode(db, cardCode);
   const charName = existing ? getCharacterById(existing.card.characterId).name : null;
   const printNumber = existing ? existing.card.printNumber : null;
   const stars = existing ? existing.card.stars : null;
 
+  if (action === "cancel") {
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle("Burn Cancelled")
+          .setDescription(
+            `Cancelled burning **${charName ?? "Card"}** \`[${cardCode}]\`. Your card is safe.`
+          ),
+      },
+    };
+  }
+
   try {
-    const { state, burnedCodes, payout } = burnCardsTx(db, userId, [cleaned], now);
-    const burnedCode = burnedCodes[0] ?? cleaned;
+    const { state, burnedCodes, payout } = burnCardsTx(db, ownerId, [cardCode], now);
+    const burnedCode = burnedCodes[0] ?? cardCode;
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_SUCCESS)
@@ -924,10 +1027,13 @@ export function handleBurnCommand(
         }
       );
 
-    return { embed };
+    return { ok: true, reply: { embed } };
   } catch (err) {
     if (err instanceof EconomyError) {
-      return errorReply("Cannot Burn Card", err.message);
+      return {
+        ok: true,
+        reply: errorReply("Cannot Burn Card", err.message),
+      };
     }
     throw err;
   }

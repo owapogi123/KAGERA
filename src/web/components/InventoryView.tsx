@@ -42,6 +42,7 @@ import {
   getNextMonthlyMilestone,
 } from "../engine/economy";
 import { type GachaState, selectLowStarDuplicateBurnTargets } from "../engine/gacha";
+import { ConfirmBurnModal } from "./ConfirmBurnModal";
 
 interface InventoryViewProps {
   state: GachaState;
@@ -98,6 +99,7 @@ export function InventoryView({
 }: InventoryViewProps) {
   const [tickNow, setTickNow] = useState(() => Date.now() + serverTimeOffsetMs);
   const [burnNotice, setBurnNotice] = useState<string | null>(null);
+  const [confirmQuickBurnOpen, setConfirmQuickBurnOpen] = useState(false);
 
   const lowStarDupes = useMemo(
     () => selectLowStarDuplicateBurnTargets(state.cards),
@@ -108,7 +110,7 @@ export function InventoryView({
     [lowStarDupes.targets]
   );
 
-  const handleQuickBurnLowStarDupes = async () => {
+  const handleConfirmQuickBurnLowStarDupes = async () => {
     if (lowStarDupes.codes.length === 0) return;
     const count = lowStarDupes.codes.length;
     const payout = await onBurnCards(lowStarDupes.codes);
@@ -119,6 +121,7 @@ export function InventoryView({
       setBurnNotice(
         `Melted ${count} 1★–2★ duplicate card${count === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
       );
+      setConfirmQuickBurnOpen(false);
     }
   };
 
@@ -234,7 +237,7 @@ export function InventoryView({
             type="button"
             data-testid="inventory-quick-burn-dupes-btn"
             disabled={lowStarDupes.codes.length === 0 || busyAction === "burn"}
-            onClick={() => void handleQuickBurnLowStarDupes()}
+            onClick={() => setConfirmQuickBurnOpen(true)}
             title={
               lowStarDupes.codes.length > 0
                 ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
@@ -774,6 +777,16 @@ export function InventoryView({
           })}
         </div>
       </section>
+      <ConfirmBurnModal
+        open={confirmQuickBurnOpen}
+        title="Confirm Quick-Burn (1★–2★ Dupes)"
+        subtitle={`Permanently melt ${lowStarDupes.targets.length} unequipped 1★–2★ duplicate card${lowStarDupes.targets.length === 1 ? "" : "s"}? Your best copy of every character is protected.`}
+        cards={lowStarDupes.targets}
+        payout={lowStarDupePayout}
+        isBusy={busyAction === "burn"}
+        onCancel={() => setConfirmQuickBurnOpen(false)}
+        onConfirm={() => void handleConfirmQuickBurnLowStarDupes()}
+      />
     </div>
   );
 }

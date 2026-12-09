@@ -38,6 +38,7 @@ import {
   getWishlistCount,
   selectLowStarDuplicateBurnTargets,
 } from "../engine/gacha";
+import { ConfirmBurnModal } from "./ConfirmBurnModal";
 import { PixelCardCanvas } from "./PixelCardCanvas";
 import { StarDistributionChart } from "./StarDistributionChart";
 
@@ -76,7 +77,9 @@ export function CollectionView({
   const [sort, setSort] = useState<SortMode>("newest");
   const [burnMode, setBurnMode] = useState(false);
   const [selectedForBurn, setSelectedForBurn] = useState<string[]>([]);
-  const [confirmBurnStep, setConfirmBurnStep] = useState(false);
+  const [burnConfirmTarget, setBurnConfirmTarget] = useState<"selected" | "quick_dupes" | null>(
+    null
+  );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [polishCardCode, setPolishCardCode] = useState<string | null>(null);
 
@@ -154,7 +157,7 @@ export function CollectionView({
 
   const toggleBurnSelection = (card: OwnedCard) => {
     if (card.frameInstanceId || card.auraInstanceId) return;
-    setConfirmBurnStep(false);
+    setBurnConfirmTarget(null);
     setSelectedForBurn((prev) =>
       prev.includes(card.code) ? prev.filter((c) => c !== card.code) : [...prev, card.code]
     );
@@ -162,24 +165,24 @@ export function CollectionView({
 
   const handleConfirmBurn = async () => {
     if (validBurnSelection.length === 0) return;
+    const count = validBurnSelection.length;
     const payout = await onBurnCards(validBurnSelection);
     if (payout) {
       const dustText = Object.entries(payout.dust)
         .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
         .join(", ");
       setStatusNotice(
-        `Burned ${validBurnSelection.length} card${validBurnSelection.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+        `Burned ${count} card${count === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
       );
       setSelectedForBurn([]);
-      setConfirmBurnStep(false);
+      setBurnConfirmTarget(null);
       setBurnMode(false);
     }
   };
 
-  const handleQuickBurnLowStarDupes = async () => {
+  const handleConfirmQuickBurnLowStarDupes = async () => {
     if (lowStarDupes.codes.length === 0) return;
     const targetCodes = lowStarDupes.codes;
-    setSelectedForBurn(targetCodes);
     const payout = await onBurnCards(targetCodes);
     if (payout) {
       const dustText = Object.entries(payout.dust)
@@ -189,7 +192,7 @@ export function CollectionView({
         `Melted ${targetCodes.length} 1★–2★ duplicate card${targetCodes.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
       );
       setSelectedForBurn([]);
-      setConfirmBurnStep(false);
+      setBurnConfirmTarget(null);
       setBurnMode(false);
     }
   };
@@ -225,7 +228,7 @@ export function CollectionView({
             type="button"
             data-testid="quick-burn-dupes-btn"
             disabled={lowStarDupes.codes.length === 0 || busyAction === "burn"}
-            onClick={() => void handleQuickBurnLowStarDupes()}
+            onClick={() => setBurnConfirmTarget("quick_dupes")}
             title={
               lowStarDupes.codes.length > 0
                 ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
@@ -256,7 +259,7 @@ export function CollectionView({
               onClick={() => {
                 setBurnMode((v) => !v);
                 setSelectedForBurn([]);
-                setConfirmBurnStep(false);
+                setBurnConfirmTarget(null);
               }}
               aria-pressed={burnMode}
               className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
@@ -447,7 +450,7 @@ export function CollectionView({
                 type="button"
                 onClick={() => {
                   setSelectedForBurn(lowStarDupes.codes);
-                  setConfirmBurnStep(false);
+                  setBurnConfirmTarget(null);
                 }}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#7E2D3B] bg-[#2E141B] px-3 py-1.5 text-xs font-semibold text-[#FFB5BE] hover:bg-[#3C1822] cursor-pointer"
               >
@@ -696,40 +699,50 @@ export function CollectionView({
               type="button"
               onClick={() => {
                 setSelectedForBurn([]);
-                setConfirmBurnStep(false);
+                setBurnConfirmTarget(null);
               }}
               className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#3B2630] bg-[#141017] px-3.5 py-2 text-xs font-medium text-[#D6DCE8] hover:text-white cursor-pointer"
             >
-              Clear
+              Cancel
             </button>
 
-            {!confirmBurnStep ? (
-              <button
-                type="button"
-                onClick={() => setConfirmBurnStep(true)}
-                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#E04F5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EE5D6D] cursor-pointer"
-              >
-                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Burn {validBurnSelection.length} Selected</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busyAction === "burn"}
-                onClick={() => void handleConfirmBurn()}
-                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#C92A3E] px-4 py-2 text-xs font-bold text-white hover:bg-[#DF374C] disabled:opacity-60 cursor-pointer"
-              >
-                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
-                  {busyAction === "burn"
-                    ? "Burning..."
-                    : `Confirm Permanent Burn (${validBurnSelection.length})`}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busyAction === "burn"}
+              onClick={() => setBurnConfirmTarget("selected")}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#E04F5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EE5D6D] disabled:opacity-60 cursor-pointer"
+            >
+              <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Burn {validBurnSelection.length} Selected</span>
+            </button>
           </div>
         </div>
       )}
+
+      <ConfirmBurnModal
+        open={burnConfirmTarget !== null}
+        title={
+          burnConfirmTarget === "quick_dupes"
+            ? "Confirm Quick-Burn (1★–2★ Dupes)"
+            : "Confirm Card Burn"
+        }
+        subtitle={
+          burnConfirmTarget === "quick_dupes"
+            ? `Permanently melt ${lowStarDupes.targets.length} unequipped 1★–2★ duplicate card${lowStarDupes.targets.length === 1 ? "" : "s"}? Your best copy of every character is protected.`
+            : undefined
+        }
+        cards={burnConfirmTarget === "quick_dupes" ? lowStarDupes.targets : selectedBurnCards}
+        payout={burnConfirmTarget === "quick_dupes" ? lowStarDupePayout : burnPreview}
+        isBusy={busyAction === "burn"}
+        onCancel={() => setBurnConfirmTarget(null)}
+        onConfirm={() => {
+          if (burnConfirmTarget === "quick_dupes") {
+            void handleConfirmQuickBurnLowStarDupes();
+          } else {
+            void handleConfirmBurn();
+          }
+        }}
+      />
 
       {/* Star Polishing Modal */}
       {polishCard && polishCost && (

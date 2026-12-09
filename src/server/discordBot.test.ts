@@ -10,6 +10,7 @@ import {
   buildClaimCustomId,
   buildDueReminderMessage,
   formatGrabDelta,
+  handleBurnButton,
   handleBurnCommand,
   handleCharInfoCommand,
   handleClaimButton,
@@ -296,13 +297,50 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
     new RegExp(`Equipped on \`\\[${cardCode1}\\]\``)
   );
 
-  // /burn succeeds on unequipped card 2 (case-insensitive) and awards Star Dust, Gold & Ink
+  // /burn shows Burn/Cancel confirmation first, blocks strangers, supports Cancel, and burns on Confirm
   const goldBefore = getFullState(db, ownerId, t0 + 86_400_000 + 5000).inventory.gold;
-  const burnOk = handleBurnCommand(db, ownerId, cardCode2.toUpperCase(), t0 + 86_400_000 + 5000);
-  assert.equal(burnOk.ephemeral, undefined);
-  assert.equal(burnOk.embed.toJSON().title, "Card Burned");
+  const burnPrompt = handleBurnCommand(db, ownerId, cardCode2.toUpperCase(), t0 + 86_400_000 + 5000);
+  assert.equal(burnPrompt.ephemeral, undefined);
+  assert.equal(burnPrompt.embed.toJSON().title, "Confirm Card Burn");
+  assert.deepEqual(
+    burnPrompt.buttons?.map((b) => b.label),
+    ["Burn", "Cancel"]
+  );
+  // Card is STILL owned until owner clicks Burn
+  assert.ok(getCardByCode(db, cardCode2));
+
+  // Stranger cannot click Burn or Cancel
+  const strangerClick = handleBurnButton(
+    db,
+    strangerId,
+    burnPrompt.buttons![0].customId,
+    t0 + 86_400_000 + 5050
+  );
+  assert.equal(strangerClick.ok, false);
+  assert.ok(getCardByCode(db, cardCode2));
+
+  // Owner clicking Cancel keeps the card safe
+  const cancelRes = handleBurnButton(
+    db,
+    ownerId,
+    burnPrompt.buttons![1].customId,
+    t0 + 86_400_000 + 5100
+  );
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.reply?.embed.toJSON().title, "Burn Cancelled");
+  assert.ok(getCardByCode(db, cardCode2));
+
+  // Owner clicking Burn permanently melts the card and awards Star Dust, Gold & Ink
+  const confirmRes = handleBurnButton(
+    db,
+    ownerId,
+    burnPrompt.buttons![0].customId,
+    t0 + 86_400_000 + 5200
+  );
+  assert.equal(confirmRes.ok, true);
+  assert.equal(confirmRes.reply?.embed.toJSON().title, "Card Burned");
   assert.equal(getCardByCode(db, cardCode2), null);
-  const stateAfterBurn = getFullState(db, ownerId, t0 + 86_400_000 + 5000);
+  const stateAfterBurn = getFullState(db, ownerId, t0 + 86_400_000 + 5200);
   assert.ok(stateAfterBurn.inventory.gold > goldBefore);
   assert.equal(stateAfterBurn.cards.length, 1);
 
@@ -453,7 +491,18 @@ test("/view accurately distinguishes 5★ Polished Mint from 5★ Natural Mint a
       t0 + i * 3_600_000 + 100
     );
     assert.equal(extraClaim.ok, true);
-    handleBurnCommand(db, userId, extraClaim.claimedCard!.code, t0 + i * 3_600_000 + 200);
+    const extraBurnPrompt = handleBurnCommand(
+      db,
+      userId,
+      extraClaim.claimedCard!.code,
+      t0 + i * 3_600_000 + 200
+    );
+    handleBurnButton(
+      db,
+      userId,
+      extraBurnPrompt.buttons![0].customId,
+      t0 + i * 3_600_000 + 250
+    );
   }
 
   upgradeCardStarTx(db, userId, claim.claimedCard!.code, t0 + 5 * 86_400_000);
@@ -562,12 +611,26 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   assert.ok(missingView);
   assert.equal(missingView.embed.toJSON().title, "Missing Code");
 
-  // k!b <code> permanently burns card and awards real Gold/Dust
+  // k!b <code> prompts Burn/Cancel confirmation, then Burn button awards real Gold/Dust
   const burnPrefix = await handlePrefixMessage(db, userId, `k!b ${code}`, { now: t0 + 5000 });
   assert.ok(burnPrefix);
-  assert.equal(burnPrefix.embed.toJSON().title, "Card Burned");
+  assert.equal(burnPrefix.embed.toJSON().title, "Confirm Card Burn");
+  assert.deepEqual(
+    burnPrefix.buttons?.map((b) => b.label),
+    ["Burn", "Cancel"]
+  );
+  assert.ok(getCardByCode(db, code));
+
+  const confirmedPrefixBurn = handleBurnButton(
+    db,
+    userId,
+    burnPrefix.buttons![0].customId,
+    t0 + 5500
+  );
+  assert.equal(confirmedPrefixBurn.ok, true);
+  assert.equal(confirmedPrefixBurn.reply?.embed.toJSON().title, "Card Burned");
   assert.equal(getCardByCode(db, code), null);
-  assert.ok(getFullState(db, userId, t0 + 5000).inventory.gold > 250);
+  assert.ok(getFullState(db, userId, t0 + 5500).inventory.gold > 250);
 
   db.close();
 });
@@ -857,7 +920,18 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
   );
   assert.equal(claim2.ok, true);
 
-  handleBurnCommand(db, userId, claim2.claimedCard!.code, t0 + 2_000 + GRAB_COOLDOWN_MS + 2_000);
+  const uiBurnPrompt = handleBurnCommand(
+    db,
+    userId,
+    claim2.claimedCard!.code,
+    t0 + 2_000 + GRAB_COOLDOWN_MS + 2_000
+  );
+  handleBurnButton(
+    db,
+    userId,
+    uiBurnPrompt.buttons![0].customId,
+    t0 + 2_000 + GRAB_COOLDOWN_MS + 2_100
+  );
   await handlePrefixMessage(db, userId, "k!work", { now: t0 + 2_000 + GRAB_COOLDOWN_MS + 3_000 });
   await handlePrefixMessage(db, userId, "k!wa satoru gojo", {
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 4_000,

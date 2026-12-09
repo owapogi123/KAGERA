@@ -11,6 +11,7 @@ import {
 } from "discord.js";
 import { getSharedKageraDatabase } from "./server/db";
 import {
+  BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
   HELP_TAB_PREFIX,
@@ -26,6 +27,7 @@ import {
   buildDueReminderMessage,
   buildReplyComponents,
   getEffectiveUserPrefix,
+  handleBurnButton,
   handleBurnCommand,
   handleCharInfoCommand,
   handleClaimButton,
@@ -196,6 +198,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${BURN_BUTTON_PREFIX}:`)) {
+      const result = handleBurnButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to process burn action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${HELP_TAB_PREFIX}:`)) {
       const helpReply = handleHelpTabButton(db, interaction.customId);
       if (!helpReply) {
@@ -301,6 +319,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleBurnCommand(db, userId, code);
     await interaction.reply({
       embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
