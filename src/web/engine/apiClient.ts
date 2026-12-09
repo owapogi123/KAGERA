@@ -224,3 +224,151 @@ export function setAllRemindersApi(
   });
 }
 
+export function setCardLockApi(
+  cardCode: string,
+  locked: boolean
+): Promise<{ state: GachaState; card: OwnedCard; locked: boolean }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/lock`, {
+    method: "POST",
+    body: JSON.stringify({ locked }),
+  });
+}
+
+export function setCardTagApi(
+  cardCode: string,
+  tag: string | null
+): Promise<{ state: GachaState; card: OwnedCard; tag: string | null }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/tag`, {
+    method: "POST",
+    body: JSON.stringify({ tag }),
+  });
+}
+
+export interface JobBoardSlotApiEntry {
+  slotIndex: number;
+  card: OwnedCard | null;
+  effort: number;
+  toughness: number;
+  quickness: number;
+  style: number;
+  grade: string | null;
+}
+
+export interface JobBoardSummaryApi {
+  slots: JobBoardSlotApiEntry[];
+  assignedCount: number;
+  totalEffort: number;
+  projectedPayout: WorkPayout;
+}
+
+export function fetchJobBoardApi(): Promise<{ jobBoard: JobBoardSummaryApi }> {
+  return apiRequest("/api/jobboard", { method: "GET" });
+}
+
+export function assignJobBoardSlotApi(
+  slotIndex: number,
+  cardCode: string
+): Promise<{ state: GachaState; jobBoard: JobBoardSummaryApi }> {
+  return apiRequest("/api/jobboard/assign", {
+    method: "POST",
+    body: JSON.stringify({ slotIndex, cardCode }),
+  });
+}
+
+export function clearJobBoardSlotApi(
+  slotIndex: number
+): Promise<{ state: GachaState; jobBoard: JobBoardSummaryApi }> {
+  return apiRequest("/api/jobboard/clear", {
+    method: "POST",
+    body: JSON.stringify({ slotIndex }),
+  });
+}
+
+export function autoFillJobBoardApi(): Promise<{
+  state: GachaState;
+  jobBoard: JobBoardSummaryApi;
+}> {
+  return apiRequest("/api/jobboard/auto", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export interface MarketListingApiEntry {
+  id: string;
+  cardCode: string;
+  sellerId: string;
+  priceGold: number;
+  status: "active" | "sold" | "cancelled";
+  buyerId: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+  card: OwnedCard;
+  effort: number;
+}
+
+export function fetchMarketListingsApi(): Promise<{
+  listings: MarketListingApiEntry[];
+  currentUserId: string;
+}> {
+  return apiRequest("/api/market", { method: "GET" });
+}
+
+export function listCardOnMarketApi(
+  cardCode: string,
+  priceGold: number
+): Promise<{
+  state: GachaState;
+  listing: MarketListingApiEntry;
+  listings: MarketListingApiEntry[];
+}> {
+  return apiRequest("/api/market/list", {
+    method: "POST",
+    body: JSON.stringify({ cardCode, priceGold }),
+  });
+}
+
+export function buyMarketListingApi(listingId: string): Promise<{
+  state: GachaState;
+  listing: MarketListingApiEntry;
+  listings: MarketListingApiEntry[];
+}> {
+  return apiRequest("/api/market/buy", {
+    method: "POST",
+    body: JSON.stringify({ listingId }),
+  });
+}
+
+export function cancelMarketListingApi(listingId: string): Promise<{
+  state: GachaState;
+  cancelledId: string;
+  cardCode: string;
+  listings: MarketListingApiEntry[];
+}> {
+  return apiRequest("/api/market/cancel", {
+    method: "POST",
+    body: JSON.stringify({ listingId }),
+  });
+}
+
+export type LeaderboardCategoryApi = "effort" | "mints" | "gold" | "streak" | "cards";
+
+export interface LeaderboardEntryApi {
+  rank: number;
+  userId: string;
+  primaryValue: number;
+  secondaryValue: number;
+  summaryText: string;
+}
+
+export function fetchLeaderboardApi(category: LeaderboardCategoryApi): Promise<{
+  category: LeaderboardCategoryApi;
+  entries: LeaderboardEntryApi[];
+  currentUserId: string;
+}> {
+  return apiRequest(`/api/leaderboards?category=${encodeURIComponent(category)}`, {
+    method: "GET",
+  });
+}
+
+

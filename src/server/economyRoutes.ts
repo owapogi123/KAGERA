@@ -26,6 +26,20 @@ import {
   updateRosterCropTx,
   upgradeCardStarTx,
 } from "./economyService";
+import {
+  type LeaderboardCategory,
+  assignJobBoardSlotTx,
+  autoFillJobBoardTx,
+  buyMarketListingTx,
+  cancelMarketListingTx,
+  clearJobBoardSlotTx,
+  getActiveMarketListings,
+  getJobBoardSummary,
+  getLeaderboard,
+  listCardOnMarketTx,
+  setCardLockTx,
+  setCardTagTx,
+} from "./socialService";
 
 function handleRouteError(res: Response, err: unknown): void {
   if (err instanceof EconomyError) {
@@ -256,6 +270,134 @@ export function createEconomyRouter(db: KageraDatabase): Router {
       const enabled = Boolean(req.body?.enabled);
       const result = setAllRemindersTx(db, DEFAULT_PLAYER_ID, enabled);
       res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  // Card Lock & Tag
+  router.post("/cards/:code/lock", (req, res) => {
+    try {
+      const code = getParam(req, "code");
+      const locked = Boolean(req.body?.locked);
+      const result = setCardLockTx(db, DEFAULT_PLAYER_ID, code, locked);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/cards/:code/tag", (req, res) => {
+    try {
+      const code = getParam(req, "code");
+      const tag = typeof req.body?.tag === "string" ? req.body.tag : null;
+      const result = setCardTagTx(db, DEFAULT_PLAYER_ID, code, tag);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  // Job Board (Worker Slots)
+  router.get("/jobboard", (_req, res) => {
+    try {
+      const jobBoard = getJobBoardSummary(db, DEFAULT_PLAYER_ID);
+      res.json({ jobBoard });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/jobboard/assign", (req, res) => {
+    try {
+      const slotIndex = Number(req.body?.slotIndex);
+      const cardCode = typeof req.body?.cardCode === "string" ? req.body.cardCode : "";
+      const result = assignJobBoardSlotTx(db, DEFAULT_PLAYER_ID, slotIndex, cardCode);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/jobboard/clear", (req, res) => {
+    try {
+      const slotIndex = Number(req.body?.slotIndex);
+      const result = clearJobBoardSlotTx(db, DEFAULT_PLAYER_ID, slotIndex);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/jobboard/auto", (_req, res) => {
+    try {
+      const result = autoFillJobBoardTx(db, DEFAULT_PLAYER_ID);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  // Player Marketplace
+  router.get("/market", (_req, res) => {
+    try {
+      const listings = getActiveMarketListings(db, { limit: 60 });
+      res.json({ listings, currentUserId: DEFAULT_PLAYER_ID });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/market/list", (req, res) => {
+    try {
+      const cardCode = typeof req.body?.cardCode === "string" ? req.body.cardCode : "";
+      const priceGold = Number(req.body?.priceGold);
+      const result = listCardOnMarketTx(db, DEFAULT_PLAYER_ID, cardCode, priceGold);
+      res.json({
+        ...result,
+        listings: getActiveMarketListings(db, { limit: 60 }),
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/market/buy", (req, res) => {
+    try {
+      const listingId = typeof req.body?.listingId === "string" ? req.body.listingId : "";
+      const result = buyMarketListingTx(db, DEFAULT_PLAYER_ID, listingId);
+      res.json({
+        ...result,
+        listings: getActiveMarketListings(db, { limit: 60 }),
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/market/cancel", (req, res) => {
+    try {
+      const listingId = typeof req.body?.listingId === "string" ? req.body.listingId : "";
+      const result = cancelMarketListingTx(db, DEFAULT_PLAYER_ID, listingId);
+      res.json({
+        ...result,
+        listings: getActiveMarketListings(db, { limit: 60 }),
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  // Leaderboards
+  router.get("/leaderboards", (req, res) => {
+    try {
+      const rawCat = typeof req.query.category === "string" ? req.query.category.toLowerCase() : "effort";
+      const validCats: LeaderboardCategory[] = ["effort", "mints", "gold", "streak", "cards"];
+      const category: LeaderboardCategory = validCats.includes(rawCat as LeaderboardCategory)
+        ? (rawCat as LeaderboardCategory)
+        : "effort";
+      const entries = getLeaderboard(db, category, { limit: 15 });
+      res.json({ category, entries, currentUserId: DEFAULT_PLAYER_ID });
     } catch (err) {
       handleRouteError(res, err);
     }

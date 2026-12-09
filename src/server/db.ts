@@ -137,9 +137,64 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS job_board_slots (
+      user_id TEXT NOT NULL,
+      slot_index INTEGER NOT NULL CHECK (slot_index >= 0 AND slot_index <= 4),
+      card_code TEXT NOT NULL UNIQUE,
+      assigned_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, slot_index),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS trades (
+      id TEXT PRIMARY KEY,
+      initiator_id TEXT NOT NULL,
+      partner_id TEXT NOT NULL,
+      initiator_cards_json TEXT NOT NULL DEFAULT '[]',
+      partner_cards_json TEXT NOT NULL DEFAULT '[]',
+      initiator_gold INTEGER NOT NULL DEFAULT 0 CHECK (initiator_gold >= 0),
+      partner_gold INTEGER NOT NULL DEFAULT 0 CHECK (partner_gold >= 0),
+      initiator_tickets INTEGER NOT NULL DEFAULT 0 CHECK (initiator_tickets >= 0),
+      partner_tickets INTEGER NOT NULL DEFAULT 0 CHECK (partner_tickets >= 0),
+      initiator_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (initiator_confirmed IN (0, 1)),
+      partner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (partner_confirmed IN (0, 1)),
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'completed', 'cancelled')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (initiator_id) REFERENCES users(user_id) ON DELETE CASCADE,
+      FOREIGN KEY (partner_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS market_listings (
+      id TEXT PRIMARY KEY,
+      card_code TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      price_gold INTEGER NOT NULL CHECK (price_gold >= 1),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sold', 'cancelled')),
+      buyer_id TEXT,
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE,
+      FOREIGN KEY (seller_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_burns (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      codes_json TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'multi',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (owner_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
     CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
+    CREATE INDEX IF NOT EXISTS idx_job_board_user ON job_board_slots(user_id, slot_index);
+    CREATE INDEX IF NOT EXISTS idx_trades_users ON trades(status, initiator_id, partner_id);
+    CREATE INDEX IF NOT EXISTS idx_market_status ON market_listings(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_market_card ON market_listings(card_code, status);
   `);
 
   // Safe migrations for existing kagera.db files created before grab/work/minigame timers
@@ -200,6 +255,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!cardCols.has("grabbed_at")) {
     db.exec(`ALTER TABLE cards ADD COLUMN grabbed_at INTEGER`);
+  }
+  if (!cardCols.has("tag")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN tag TEXT`);
+  }
+  if (!cardCols.has("is_locked")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0`);
   }
 
   return db;

@@ -1,4 +1,4 @@
-export type BotCommandCategoryId = "cards" | "info" | "economy" | "utility";
+export type BotCommandCategoryId = "cards" | "info" | "economy" | "social" | "utility";
 
 export interface BotCommandCategory {
   id: BotCommandCategoryId;
@@ -32,21 +32,27 @@ export interface BotCommandEntry {
 export const BOT_COMMAND_CATEGORIES: readonly BotCommandCategory[] = [
   {
     id: "cards",
-    label: "Cards & Drops",
+    label: "Cards, Tags & Burn",
     shortLabel: "Cards",
-    description: "Drop full-art cards, grab from drops, browse your vault, and burn duplicates.",
+    description: "Drop full-art cards, browse your vault, tag/lock cards, and burn with Burn/Cancel confirmation.",
   },
   {
     id: "info",
-    label: "Info & Lookup",
-    shortLabel: "Info",
-    description: "Inspect character stats, drop/grab timestamps, wishlists, and collector profiles.",
+    label: "Info & Cosmetics",
+    shortLabel: "Info & Style",
+    description: "Inspect card stats, character lookup, polish stars, and apply Frames, Morphs, and Auras.",
   },
   {
     id: "economy",
-    label: "Economy & Daily",
+    label: "Economy, Shop & Work",
     shortLabel: "Economy",
-    description: "Check balances, claim daily streaks & monthly prizes, work shifts, and play trivia.",
+    description: "Manage your wallet, shop, daily streaks, Job Board worker slots, shifts, and trivia.",
+  },
+  {
+    id: "social",
+    label: "Trading, Market & Ranks",
+    shortLabel: "Social",
+    description: "Trade or gift cards and Gold, list cards on the Marketplace, and climb server Leaderboards.",
   },
   {
     id: "utility",
@@ -57,7 +63,7 @@ export const BOT_COMMAND_CATEGORIES: readonly BotCommandCategory[] = [
 ];
 
 export const BOT_COMMANDS: readonly BotCommandEntry[] = [
-  // Cards & Drops
+  // Cards, Tags & Burn
   {
     id: "drop",
     name: "Drop Cards",
@@ -68,7 +74,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     slash: "/drop",
     summary: "Drop 3 full-art cards with Claim #1–#3 buttons. Pass `pass` to spend a Drop Pass.",
     exampleToken: "d",
-    cooldown: "10m",
+    cooldown: "5m",
   },
   {
     id: "grab",
@@ -78,7 +84,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     aliases: ["claim"],
     slash: "Claim #1–#3 buttons",
     summary: "Click a Claim button under any active drop to grab a card. Faster grabs boost Quickness & Effort stats.",
-    cooldown: "5m",
+    cooldown: "3m",
     isButtonAction: true,
   },
   {
@@ -87,9 +93,9 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     category: "cards",
     primaryToken: "collection",
     aliases: ["c", "col", "coll"],
-    args: "[print|stars|recent]",
+    args: "[print|stars|recent|locked|tag:<name>]",
     slash: "/collection",
-    summary: "Browse your owned cards and view your 1★–5★ Star Quality Distribution bar chart.",
+    summary: "Browse your owned cards, filter by tag or lock status, and view your 1★–5★ Star Quality Distribution chart.",
     exampleToken: "c stars",
   },
   {
@@ -109,13 +115,46 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     category: "cards",
     primaryToken: "burn",
     aliases: ["b"],
-    args: "<code>",
+    args: "<code... | dupes>",
     slash: "/burn",
-    summary: "Permanently dismantle an unequipped card you own for Gold, Ink Essence, and matching Star Dust.",
+    summary: "Dismantle one or more cards (or `dupes` for 1★–2★ duplicates) with Burn / Cancel confirmation for Gold, Ink & Star Dust.",
     exampleToken: "b k7m",
   },
+  {
+    id: "multiburn",
+    name: "Multi-Burn & Quick-Burn",
+    category: "cards",
+    primaryToken: "mb",
+    aliases: ["multiburn", "qburn"],
+    args: "<code1 code2... | dupes>",
+    slash: "/multiburn",
+    summary: "Burn multiple card codes at once or run `dupes` to melt all unequipped, unlocked 1★–2★ duplicates with Burn / Cancel confirmation.",
+    exampleToken: "mb dupes",
+  },
+  {
+    id: "lock",
+    name: "Lock / Unlock Card",
+    category: "cards",
+    primaryToken: "lock",
+    aliases: ["unlock", "lk"],
+    args: "<code>",
+    slash: "/lock",
+    summary: "Lock a prized card so it cannot be burned, gifted, traded, or sold on the Marketplace. Use `unlock` to release it.",
+    exampleToken: "lock k7m",
+  },
+  {
+    id: "tag",
+    name: "Tag Card",
+    category: "cards",
+    primaryToken: "tag",
+    aliases: ["t"],
+    args: "<code> [tag|clear]",
+    slash: "/tag",
+    summary: "Organize cards into custom folders (like `fav`, `fs`, `work`) or pass `clear` to remove a card's tag.",
+    exampleToken: "tag k7m fav",
+  },
 
-  // Info & Lookup
+  // Info & Cosmetics
   {
     id: "lookup",
     name: "Character Lookup",
@@ -160,8 +199,52 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     summary: "View collector profile stats, wallet totals, top card, wishlist count, and account activity.",
     exampleToken: "ui",
   },
+  {
+    id: "upgrade",
+    name: "Polish / Upgrade Star Tier",
+    category: "info",
+    primaryToken: "upgrade",
+    aliases: ["up", "polish"],
+    args: "<code>",
+    slash: "/upgrade",
+    summary: "Polish a card up 1 star tier (up to 5★ Polished Mint) using Gold, matching Star Dust, and Ink Essence.",
+    exampleToken: "upgrade k7m",
+  },
+  {
+    id: "frame",
+    name: "Equip / Remove Frame",
+    category: "info",
+    primaryToken: "frame",
+    aliases: ["fr"],
+    args: "<code> [frame|remove]",
+    slash: "/frame",
+    summary: "Equip an owned collector Frame onto a card, list your unequipped frames, or pass `remove` (uses 1 Swap Orb).",
+    exampleToken: "frame k7m obsidian",
+  },
+  {
+    id: "morph",
+    name: "Apply Color Morph",
+    category: "info",
+    primaryToken: "morph",
+    aliases: ["mo"],
+    args: "<code> [preset]",
+    slash: "/morph",
+    summary: "Apply a Standard or Mystic Color Morph onto a card using a Morph Vial from your inventory.",
+    exampleToken: "morph k7m gold",
+  },
+  {
+    id: "aura",
+    name: "Equip / Inscribe Aura",
+    category: "info",
+    primaryToken: "aura",
+    aliases: ["au"],
+    args: "<code> [aura|remove]",
+    slash: "/aura",
+    summary: "Equip an owned Aura instance or spend an Aura Scroll to inscribe a Subtle Aura onto a card.",
+    exampleToken: "aura k7m stardust",
+  },
 
-  // Economy & Daily
+  // Economy, Shop & Work
   {
     id: "inventory",
     name: "Inventory",
@@ -172,6 +255,28 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     slash: "/inventory",
     summary: "Open your Wallet, Star Dust Materials, Boosters, and Owned Cosmetics with interactive tabs.",
     exampleToken: "inv",
+  },
+  {
+    id: "shop",
+    name: "Shop & Craft Catalog",
+    category: "economy",
+    primaryToken: "shop",
+    aliases: ["sh", "store"],
+    args: "[frames|consumables|boosters]",
+    slash: "/shop",
+    summary: "Browse craftable collector Frames, Morph Vials, Aura Scrolls, Swap Orbs, Drop Passes, and Tickets.",
+    exampleToken: "shop",
+  },
+  {
+    id: "buy",
+    name: "Buy / Craft Item",
+    category: "economy",
+    primaryToken: "buy",
+    aliases: ["craft"],
+    args: "<item>",
+    slash: "/buy",
+    summary: "Buy a booster or craft a Frame / Vial / Scroll from the Shop using your Gold and Ink Essence.",
+    exampleToken: "buy drop pass",
   },
   {
     id: "daily",
@@ -185,13 +290,24 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     cooldown: "24h",
   },
   {
+    id: "jobboard",
+    name: "Job Board (5 Workers)",
+    category: "economy",
+    primaryToken: "jb",
+    aliases: ["jobboard", "jobs", "workers"],
+    args: "[set <1-5> <code> | remove <1-5> | auto]",
+    slash: "/jobboard",
+    summary: "Assign up to 5 high-Effort cards to your Job Board (or run `auto`) to boost your `work` Gold & Ink payouts.",
+    exampleToken: "jb auto",
+  },
+  {
     id: "work",
     name: "Work Shift",
     category: "economy",
     primaryToken: "work",
     aliases: ["w", "wk", "shift"],
     slash: "/work",
-    summary: "Complete a collector shift to earn Gold and Ink Essence scaled by your card collection.",
+    summary: "Complete a collector shift to earn Gold and Ink Essence scaled by your collection and Job Board Effort.",
     exampleToken: "w",
     cooldown: "1h",
   },
@@ -205,6 +321,85 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     summary: "Answer an anime trivia question with interactive buttons to win Gold, Ink Essence, and a Drop Ticket.",
     exampleToken: "mg",
     cooldown: "10m",
+  },
+
+  // Social: Trading, Market & Leaderboards
+  {
+    id: "trade",
+    name: "Player Trade",
+    category: "social",
+    primaryToken: "trade",
+    aliases: ["tr"],
+    args: "<@user | add <code> | remove <code> | gold <amt> | tickets <amt> | cancel>",
+    slash: "/trade",
+    summary: "Open a two-sided trade window with Confirm / Cancel buttons to safely swap cards, Gold, and Drop Tickets.",
+    exampleToken: "trade @friend",
+  },
+  {
+    id: "give",
+    name: "Gift Card or Currency",
+    category: "social",
+    primaryToken: "give",
+    aliases: ["gift"],
+    args: "<@user> <code | 100g | 2t>",
+    slash: "/give",
+    summary: "Directly transfer an unlocked card, Gold (e.g. `250g`), or Drop Tickets (e.g. `2t`) to another collector.",
+    exampleToken: "give @friend k7m",
+  },
+  {
+    id: "market",
+    name: "Player Marketplace",
+    category: "social",
+    primaryToken: "market",
+    aliases: ["mk", "ah"],
+    args: "[search | mine]",
+    slash: "/market",
+    summary: "Browse active player-listed cards for Gold, search by character/series, or view your own listings.",
+    exampleToken: "market",
+  },
+  {
+    id: "sell",
+    name: "Sell Card on Market",
+    category: "social",
+    primaryToken: "sell",
+    aliases: ["list"],
+    args: "<code> <price_gold>",
+    slash: "/sell",
+    summary: "List an unlocked card on the Player Marketplace for Gold so other players can buy it anytime.",
+    exampleToken: "sell k7m 500",
+  },
+  {
+    id: "mbuy",
+    name: "Buy from Market",
+    category: "social",
+    primaryToken: "mbuy",
+    aliases: ["marketbuy"],
+    args: "<listing_id | code>",
+    slash: "/market buy",
+    summary: "Purchase an active card listing from the Player Marketplace using your Gold.",
+    exampleToken: "mbuy k7m",
+  },
+  {
+    id: "mcancel",
+    name: "Cancel Market Listing",
+    category: "social",
+    primaryToken: "mcancel",
+    aliases: ["unlist"],
+    args: "<listing_id | code>",
+    slash: "/market cancel",
+    summary: "Remove one of your active Marketplace listings and return the card to your regular vault.",
+    exampleToken: "mcancel k7m",
+  },
+  {
+    id: "leaderboard",
+    name: "Leaderboards",
+    category: "social",
+    primaryToken: "lb",
+    aliases: ["top", "leaderboard", "ranks"],
+    args: "[effort|mints|gold|streak|cards]",
+    slash: "/leaderboard",
+    summary: "View server rankings for Total Effort, 5★ Natural Mints, Gold, Daily Streaks, and Collection Size.",
+    exampleToken: "lb effort",
   },
 
   // Wishlist, Timers & Settings
@@ -335,7 +530,7 @@ export function filterBotCommands(
 export function findBotCommandByQuery(rawQuery: string): BotCommandEntry | null {
   const trimmed = rawQuery.trim().toLowerCase();
   if (!trimmed) return null;
-  // Strip optional leading k! / k / /
+  // Strip optional leading k! / /
   const stripped = trimmed.replace(/^(?:k!|\/)/, "");
 
   for (const cmd of BOT_COMMANDS) {
@@ -367,9 +562,16 @@ export function findBotCommandByQuery(rawQuery: string): BotCommandEntry | null 
 export function resolveHelpCategoryQuery(rawQuery: string): BotCommandCategoryId | "all" | null {
   const q = rawQuery.trim().toLowerCase();
   if (!q || q === "all") return "all";
-  if (q === "cards" || q === "card" || q === "drops" || q === "drop") return "cards";
-  if (q === "info" || q === "lookup" || q === "stats") return "info";
-  if (q === "economy" || q === "econ" || q === "daily" || q === "money") return "economy";
+  if (q === "cards" || q === "card" || q === "drops" || q === "drop" || q === "tags") return "cards";
+  if (q === "info" || q === "lookup" || q === "stats" || q === "cosmetics" || q === "style") {
+    return "info";
+  }
+  if (q === "economy" || q === "econ" || q === "daily" || q === "money" || q === "shop" || q === "work") {
+    return "economy";
+  }
+  if (q === "social" || q === "trade" || q === "market" || q === "ranks" || q === "leaderboard" || q === "lb") {
+    return "social";
+  }
   if (q === "utility" || q === "timers" || q === "timer" || q === "settings" || q === "wishlist") {
     return "utility";
   }

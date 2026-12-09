@@ -7,10 +7,12 @@ import {
   Heart,
   Layers,
   Lock,
+  LockOpen,
   RotateCcw,
   Sliders,
   Sparkles,
   Star,
+  Tag,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -32,6 +34,7 @@ import {
   type StarTier,
   filterAndSortCards,
   getAvailableSeries,
+  getAvailableTags,
   getCardGrabTimestamp,
   getPrintTier,
   getStarLabel,
@@ -48,6 +51,8 @@ interface CollectionViewProps {
   onOpenWorkshop: (cardCode: string) => void;
   onBurnCards: (cardCodes: string[]) => Promise<AggregatedBurnPayout | null>;
   onUpgradeCardStar: (cardCode: string) => Promise<OwnedCard | null>;
+  onToggleCardLock: (cardCode: string, locked: boolean) => Promise<boolean>;
+  onSetCardTag: (cardCode: string, tag: string | null) => Promise<boolean>;
   onGoToDrop: () => void;
   onGoToInventory: () => void;
 }
@@ -59,6 +64,7 @@ const FILTER_OPTIONS: { id: CollectionFilter; label: string }[] = [
   { id: "mint", label: "5★ Mint" },
   { id: "natural_mint", label: "Natural Mint" },
   { id: "wishlisted", label: "Wishlisted" },
+  { id: "locked", label: "Locked" },
 ];
 
 export function CollectionView({
@@ -67,12 +73,15 @@ export function CollectionView({
   onOpenWorkshop,
   onBurnCards,
   onUpgradeCardStar,
+  onToggleCardLock,
+  onSetCardTag,
   onGoToDrop,
   onGoToInventory,
 }: CollectionViewProps) {
   const [filter, setFilter] = useState<CollectionFilter>("all");
   const [selectedSeries, setSelectedSeries] = useState<string>("all");
   const [selectedStarTier, setSelectedStarTier] = useState<StarTier | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string>("all");
   const [grabDateRange, setGrabDateRange] = useState<GrabDateRangeFilter>("all");
   const [sort, setSort] = useState<SortMode>("newest");
   const [burnMode, setBurnMode] = useState(false);
@@ -82,8 +91,11 @@ export function CollectionView({
   );
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [polishCardCode, setPolishCardCode] = useState<string | null>(null);
+  const [editingTagCode, setEditingTagCode] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState<string>("");
 
   const seriesOptions = useMemo(() => getAvailableSeries(state.cards), [state.cards]);
+  const tagOptions = useMemo(() => getAvailableTags(state.cards), [state.cards]);
 
   const visibleCards = useMemo(
     () =>
@@ -96,6 +108,7 @@ export function CollectionView({
         {
           series: selectedSeries,
           starTier: selectedStarTier,
+          tag: selectedTag === "all" ? null : selectedTag,
           grabDateRange,
           now: state.serverNow || Date.now(),
         }
@@ -109,6 +122,7 @@ export function CollectionView({
       sort,
       selectedSeries,
       selectedStarTier,
+      selectedTag,
       grabDateRange,
     ]
   );
@@ -117,6 +131,7 @@ export function CollectionView({
     filter !== "all" ||
     selectedSeries !== "all" ||
     selectedStarTier !== null ||
+    selectedTag !== "all" ||
     grabDateRange !== "all" ||
     sort !== "newest";
 
@@ -124,6 +139,7 @@ export function CollectionView({
     setFilter("all");
     setSelectedSeries("all");
     setSelectedStarTier(null);
+    setSelectedTag("all");
     setGrabDateRange("all");
     setSort("newest");
   };
@@ -156,11 +172,34 @@ export function CollectionView({
   const polishCost = polishCard ? getStarUpgradeCost(polishCard.stars) : null;
 
   const toggleBurnSelection = (card: OwnedCard) => {
-    if (card.frameInstanceId || card.auraInstanceId) return;
+    if (card.frameInstanceId || card.auraInstanceId || card.isLocked || card.isListedOnMarket) return;
     setBurnConfirmTarget(null);
     setSelectedForBurn((prev) =>
       prev.includes(card.code) ? prev.filter((c) => c !== card.code) : [...prev, card.code]
     );
+  };
+
+  const handleSaveTag = async (cardCode: string, nextTag: string | null) => {
+    const ok = await onSetCardTag(cardCode, nextTag);
+    if (ok) {
+      setEditingTagCode(null);
+      setTagDraft("");
+      setStatusNotice(
+        nextTag ? `Tagged [${cardCode}] with #${nextTag.toLowerCase()}.` : `Cleared tag from [${cardCode}].`
+      );
+    }
+  };
+
+  const handleToggleLockClick = async (card: OwnedCard) => {
+    const nextLocked = !card.isLocked;
+    const ok = await onToggleCardLock(card.code, nextLocked);
+    if (ok) {
+      setStatusNotice(
+        nextLocked
+          ? `Locked [${card.code}] — protected from burning, trading, and selling.`
+          : `Unlocked [${card.code}].`
+      );
+    }
   };
 
   const handleConfirmBurn = async () => {
@@ -361,6 +400,26 @@ export function CollectionView({
           </select>
         </label>
 
+        <label className="flex min-w-[140px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+          <span className="inline-flex items-center gap-1.5">
+            <Tag className="h-3 w-3 text-[#F08FA0]" aria-hidden="true" />
+            <span>Tag</span>
+          </span>
+          <select
+            aria-label="Filter by tag"
+            value={selectedTag}
+            onChange={(e) => setSelectedTag(e.target.value)}
+            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+          >
+            <option value="all">All Tags</option>
+            {tagOptions.map((opt) => (
+              <option key={opt.tag} value={opt.tag}>
+                #{opt.tag} ({opt.count})
+              </option>
+            ))}
+          </select>
+        </label>
+
         <label className="flex min-w-[155px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
           <span className="inline-flex items-center gap-1.5">
             <Calendar className="h-3 w-3 text-[#8ED4B8]" aria-hidden="true" />
@@ -500,8 +559,16 @@ export function CollectionView({
             const printTier = getPrintTier(card.printNumber);
             const og = isOgCode(card.code);
             const hasEquippedCosmetic = Boolean(card.frameInstanceId || card.auraInstanceId);
+            const isProtectedFromBurn =
+              hasEquippedCosmetic || Boolean(card.isLocked) || Boolean(card.isListedOnMarket);
+            const protectionLabel = card.isLocked
+              ? "Locked"
+              : card.isListedOnMarket
+              ? "Listed"
+              : "Equipped";
             const isBurnSelected = validBurnSelection.includes(card.code);
             const cardBurnPayout = calculateBurnPayout(card.stars, card.printNumber);
+            const isEditingTag = editingTagCode === card.code;
 
             return (
               <article
@@ -519,16 +586,16 @@ export function CollectionView({
                         onOpenWorkshop(card.code);
                       }
                     }}
-                    disabled={burnMode && hasEquippedCosmetic}
+                    disabled={burnMode && isProtectedFromBurn}
                     className={`group relative block rounded-xl transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] ${
-                      burnMode && hasEquippedCosmetic
+                      burnMode && isProtectedFromBurn
                         ? "opacity-55 cursor-not-allowed"
                         : "hover:-translate-y-1 cursor-pointer"
                     } ${isBurnSelected ? "ring-2 ring-[#E04F5F] ring-offset-2 ring-offset-[#0C0E13]" : ""}`}
                     aria-label={
                       burnMode
-                        ? hasEquippedCosmetic
-                          ? `${char.name} (${card.code}) has equipped cosmetics and cannot be burned`
+                        ? isProtectedFromBurn
+                          ? `${char.name} (${card.code}) is protected (${protectionLabel}) and cannot be burned`
                           : `${isBurnSelected ? "Deselect" : "Select"} ${char.name} (${card.code}) for burning`
                         : `Open ${char.name} (${card.code}) in Cosmetic Workshop`
                     }
@@ -543,20 +610,30 @@ export function CollectionView({
                       animate={card.cosmetics.aura !== "none" || card.stars === 5}
                     />
 
+                    {!burnMode && card.isLocked && (
+                      <span
+                        title="Card is locked"
+                        className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-md border border-[#4E4224] bg-[#11141C]/90 px-2 py-0.5 text-[10px] font-semibold text-[#FFE27A]"
+                      >
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                        <span>Locked</span>
+                      </span>
+                    )}
+
                     {burnMode && (
                       <span
                         className={`absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold shadow-sm ${
-                          hasEquippedCosmetic
+                          isProtectedFromBurn
                             ? "bg-[#11141C]/90 text-[#E8C568] border border-[#4E4224]"
                             : isBurnSelected
                             ? "bg-[#E04F5F] text-white"
                             : "bg-[#11141C]/85 text-[#D6DCE8] border border-[#2C3347]"
                         }`}
                       >
-                        {hasEquippedCosmetic ? (
+                        {isProtectedFromBurn ? (
                           <>
                             <Lock className="h-3 w-3" aria-hidden="true" />
-                            <span>Equipped</span>
+                            <span>{protectionLabel}</span>
                           </>
                         ) : isBurnSelected ? (
                           <>
@@ -620,11 +697,111 @@ export function CollectionView({
                         })}
                       </p>
                     </div>
+
+                    {!burnMode && (
+                      <button
+                        type="button"
+                        data-testid={`lock-card-${card.code}`}
+                        disabled={busyAction === `lock:${card.code}`}
+                        onClick={() => void handleToggleLockClick(card)}
+                        title={
+                          card.isLocked
+                            ? "Unlock card (allows burning, trading & selling)"
+                            : "Lock card (protects from burning, trading & selling)"
+                        }
+                        aria-label={card.isLocked ? `Unlock ${card.code}` : `Lock ${card.code}`}
+                        aria-pressed={Boolean(card.isLocked)}
+                        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                          card.isLocked
+                            ? "border-[#5E4E24] bg-[#211B10] text-[#FFE27A] hover:border-[#FFE27A]"
+                            : "border-[#252B3B] bg-[#141824] text-[#8F99AC] hover:border-[#E04F5F] hover:text-white"
+                        }`}
+                      >
+                        {card.isLocked ? (
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
                   </div>
+
+                  {/* Card Tag Row */}
+                  {!burnMode && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isEditingTag ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveTag(card.code, tagDraft.trim() || null);
+                          }}
+                          className="flex w-full items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            maxLength={16}
+                            value={tagDraft}
+                            onChange={(e) => setTagDraft(e.target.value)}
+                            placeholder="fav, fs, work..."
+                            aria-label={`Tag for ${card.code}`}
+                            data-testid={`tag-input-${card.code}`}
+                            className="min-h-[28px] min-w-0 flex-1 rounded border border-[#323A52] bg-[#0D1018] px-2 text-[11px] font-mono text-white focus-visible:outline-1 focus-visible:outline-[#E04F5F]"
+                          />
+                          <button
+                            type="submit"
+                            data-testid={`tag-save-${card.code}`}
+                            disabled={busyAction === `tag:${card.code}`}
+                            className="rounded bg-[#E04F5F] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#EE5D6D] cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTagCode(null);
+                              setTagDraft("");
+                            }}
+                            aria-label="Cancel tag edit"
+                            className="rounded border border-[#252B3B] bg-[#141824] px-1.5 py-1 text-[11px] text-[#9AA3B5] hover:text-white cursor-pointer"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`tag-edit-${card.code}`}
+                            onClick={() => {
+                              setEditingTagCode(card.code);
+                              setTagDraft(card.tag ?? "");
+                            }}
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer ${
+                              card.tag
+                                ? "border-[#3A293C] bg-[#1C1422] text-[#E6B8FF] hover:border-[#C084FC]"
+                                : "border-[#22283A] bg-[#121622] text-[#7D879D] hover:border-[#3A435C] hover:text-[#D6DCE8]"
+                            }`}
+                          >
+                            <Tag className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>{card.tag ? `#${card.tag}` : "Add Tag"}</span>
+                          </button>
+                          {card.isListedOnMarket && (
+                            <span className="rounded border border-[#4E4224] bg-[#1E1910] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FFE27A]">
+                              On Market
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   {burnMode ? (
                     <div className="flex items-center justify-between text-[11px] font-mono text-[#A6B0C3] tabular-nums">
-                      {hasEquippedCosmetic ? (
+                      {card.isLocked ? (
+                        <span className="text-[#E8C568]">Locked — unlock before burning</span>
+                      ) : card.isListedOnMarket ? (
+                        <span className="text-[#E8C568]">Listed on Market — cancel listing first</span>
+                      ) : hasEquippedCosmetic ? (
                         <span className="text-[#E8C568]">Unbind cosmetics via Swap Orb first</span>
                       ) : (
                         <span>

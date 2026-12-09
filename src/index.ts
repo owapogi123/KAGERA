@@ -17,36 +17,62 @@ import {
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
+  LEADERBOARD_TAB_PREFIX,
   LOOKUP_SELECT_PREFIX,
   MINIGAME_BUTTON_PREFIX,
+  MULTIBURN_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
   type ReminderTarget,
+  SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
+  type ShopSectionTab,
+  TRADE_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildReplyComponents,
   getEffectiveUserPrefix,
+  handleAuraCommand,
   handleBurnButton,
   handleBurnCommand,
+  handleBuyCommand,
   handleCharInfoCommand,
   handleClaimButton,
   handleCollectionCommand,
   handleCooldownCommand,
   handleDailyCommand,
   handleDropCommand,
+  handleFrameCommand,
+  handleGiveCommand,
   handleHelpCommand,
   handleHelpTabButton,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleJobBoardCommand,
+  handleLeaderboardCommand,
+  handleLeaderboardTabButton,
+  handleLockCommand,
   handleLookupCommand,
   handleLookupSelectMenu,
+  handleMarketBuyCommand,
+  handleMarketCancelCommand,
+  handleMarketCommand,
   handleMinigameButton,
   handleMinigameCommand,
+  handleMorphCommand,
+  handleMultiBurnButton,
+  handleMultiBurnCommand,
   handlePrefixCommand,
   handlePrefixMessage,
   handleReminderButton,
   handleRemindersCommand,
+  handleSellCommand,
+  handleShopCommand,
+  handleShopTabButton,
+  handleTagCommand,
+  handleTradeButton,
+  handleTradeCommand,
+  handleUpgradeCommand,
   handleUserInfoCommand,
   handleViewCommand,
   handleWishlistAddCommand,
@@ -59,6 +85,7 @@ import {
   parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
+import type { LeaderboardCategory } from "./server/socialService";
 import { CHARACTERS } from "./web/data/characters";
 import {
   collectDueRemindersTx,
@@ -214,6 +241,70 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${MULTIBURN_BUTTON_PREFIX}:`)) {
+      const result = handleMultiBurnButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to process multi-burn action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${TRADE_BUTTON_PREFIX}:`)) {
+      const result = handleTradeButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update trade.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${SHOP_TAB_PREFIX}:`)) {
+      const shopReply = handleShopTabButton(db, interaction.customId);
+      if (!shopReply) {
+        await interaction.reply({
+          content: "Invalid shop section.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [shopReply.embed],
+        components: buildReplyComponents(shopReply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${LEADERBOARD_TAB_PREFIX}:`)) {
+      const lbReply = handleLeaderboardTabButton(db, interaction.customId);
+      if (!lbReply) {
+        await interaction.reply({
+          content: "Invalid leaderboard category.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [lbReply.embed],
+        components: buildReplyComponents(lbReply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${HELP_TAB_PREFIX}:`)) {
       const helpReply = handleHelpTabButton(db, interaction.customId);
       if (!helpReply) {
@@ -303,9 +394,10 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "collection") {
     const rawSort = interaction.options.getString("sort");
+    const rawFilter = interaction.options.getString("filter") ?? "";
     const sort: CollectionSortMode =
       rawSort === "stars" || rawSort === "recent" ? rawSort : "print";
-    const reply = handleCollectionCommand(db, userId, { sort });
+    const reply = handleCollectionCommand(db, userId, { sort, filter: rawFilter });
     await interaction.reply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
@@ -488,6 +580,201 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
+    return;
+  }
+
+  if (cmd === "multiburn") {
+    const cards = interaction.options.getString("cards", true);
+    const reply = handleMultiBurnCommand(db, userId, cards);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "lock") {
+    const code = interaction.options.getString("code", true);
+    const unlock = interaction.options.getBoolean("unlock") ?? false;
+    const reply = handleLockCommand(db, userId, code, !unlock);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "tag") {
+    const code = interaction.options.getString("code", true);
+    const tag = interaction.options.getString("tag") ?? "";
+    const reply = handleTagCommand(db, userId, code, tag);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "jobboard") {
+    const sub = interaction.options.getSubcommand();
+    let args = "";
+    if (sub === "auto") args = "auto";
+    else if (sub === "set") {
+      args = `set ${interaction.options.getInteger("slot", true)} ${interaction.options.getString("code", true)}`;
+    } else if (sub === "remove") {
+      args = `remove ${interaction.options.getInteger("slot", true)}`;
+    }
+    const reply = handleJobBoardCommand(db, userId, args);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "give") {
+    const targetUser = interaction.options.getUser("user", true);
+    const item = interaction.options.getString("item", true);
+    const reply = handleGiveCommand(db, userId, targetUser.id, item);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "trade") {
+    const sub = interaction.options.getSubcommand();
+    let reply;
+    if (sub === "start") {
+      const targetUser = interaction.options.getUser("user", true);
+      reply = handleTradeCommand(db, userId, "", targetUser.id);
+    } else if (sub === "add") {
+      reply = handleTradeCommand(db, userId, `add ${interaction.options.getString("code", true)}`);
+    } else if (sub === "remove") {
+      reply = handleTradeCommand(db, userId, `remove ${interaction.options.getString("code", true)}`);
+    } else if (sub === "gold") {
+      reply = handleTradeCommand(db, userId, `gold ${interaction.options.getInteger("amount", true)}`);
+    } else if (sub === "tickets") {
+      reply = handleTradeCommand(db, userId, `tickets ${interaction.options.getInteger("amount", true)}`);
+    } else {
+      reply = handleTradeCommand(db, userId, sub);
+    }
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "shop") {
+    const rawSection = interaction.options.getString("section");
+    const section: ShopSectionTab =
+      rawSection === "frames" || rawSection === "consumables" ? rawSection : "boosters";
+    const reply = handleShopCommand(db, userId, section);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "buy") {
+    const item = interaction.options.getString("item", true);
+    const reply = handleBuyCommand(db, userId, item);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "upgrade") {
+    const code = interaction.options.getString("code", true);
+    const reply = handleUpgradeCommand(db, userId, code);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "frame") {
+    const code = interaction.options.getString("code", true);
+    const frame = interaction.options.getString("frame") ?? "";
+    const reply = handleFrameCommand(db, userId, code, frame);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "morph") {
+    const code = interaction.options.getString("code", true);
+    const morph = interaction.options.getString("morph", true);
+    const reply = handleMorphCommand(db, userId, code, morph);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "aura") {
+    const code = interaction.options.getString("code", true);
+    const aura = interaction.options.getString("aura", true);
+    const reply = handleAuraCommand(db, userId, code, aura);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "leaderboard") {
+    const rawCat = interaction.options.getString("category") ?? "effort";
+    const category = rawCat as LeaderboardCategory;
+    const reply = handleLeaderboardCommand(db, userId, category);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "market") {
+    const sub = interaction.options.getSubcommand();
+    let reply;
+    if (sub === "mine") {
+      reply = handleMarketCommand(db, userId, "mine");
+    } else if (sub === "buy") {
+      reply = handleMarketBuyCommand(db, userId, interaction.options.getString("target", true));
+    } else if (sub === "cancel") {
+      reply = handleMarketCancelCommand(db, userId, interaction.options.getString("target", true));
+    } else {
+      reply = handleMarketCommand(db, userId, interaction.options.getString("search") ?? "");
+    }
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "sell") {
+    const code = interaction.options.getString("code", true);
+    const price = interaction.options.getInteger("price", true);
+    const reply = handleSellCommand(db, userId, code, price);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
   }
 }
 

@@ -1,0 +1,1357 @@
+import { EmbedBuilder } from "discord.js";
+import { getCharacterById } from "../web/data/characters";
+import { AURAS, type AuraId, FRAMES, MORPHS, type MorphId } from "../web/data/cosmetics";
+import { isOgCode } from "../web/engine/codes";
+import {
+  type AggregatedBurnPayout,
+  type DustSlug,
+  ITEM_CATALOG_MAP,
+  JOB_BOARD_SLOT_COUNT,
+  SHOP_CATALOG,
+  type ShopItemDef,
+  calculateMultiBurnPayout,
+  getStarUpgradeCost,
+} from "../web/engine/economy";
+import {
+  type StarTier,
+  getStarLabel,
+  selectLowStarDuplicateBurnTargets,
+} from "../web/engine/gacha";
+import type { KageraDatabase } from "./db";
+import type {
+  DiscordButtonSpec,
+  DiscordCommandReply,
+  DiscordInteractiveButtonResult,
+} from "./discordHandlers";
+import {
+  DEFAULT_PLAYER_ID,
+  EconomyError,
+  applyWorkshopActionTx,
+  burnCardsTx,
+  getCardByCode,
+  getFullState,
+  purchaseShopItemTx,
+  upgradeCardStarTx,
+} from "./economyService";
+import {
+  type LeaderboardCategory,
+  type TradeRecord,
+  assignJobBoardSlotTx,
+  autoFillJobBoardTx,
+  buyMarketListingTx,
+  cancelMarketListingTx,
+  cancelTradeTx,
+  clearJobBoardSlotTx,
+  confirmTradeTx,
+  createPendingBurnTx,
+  createTradeTx,
+  deletePendingBurn,
+  getActiveMarketListings,
+  getJobBoardSummary,
+  getLeaderboard,
+  getOpenTradeForUser,
+  getPendingBurn,
+  getTradeById,
+  giveGiftTx,
+  listCardOnMarketTx,
+  setCardLockTx,
+  setCardTagTx,
+  updateTradeOfferTx,
+} from "./socialService";
+
+export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
+export const TRADE_BUTTON_PREFIX = "kagera_trade";
+export const SHOP_TAB_PREFIX = "kagera_shop";
+export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
+
+export type ShopSectionTab = "frames" | "consumables" | "boosters";
+
+const EMBED_COLOR_PRIMARY = 0xe04f5f;
+const EMBED_COLOR_GOLD = 0xf5c84c;
+const EMBED_COLOR_SUCCESS = 0x4cc99b;
+const EMBED_COLOR_ERROR = 0xd9485b;
+
+function formatStars(stars: StarTier): string {
+  return "★".repeat(stars) + "☆".repeat(5 - stars);
+}
+
+function formatOwner(ownerId: string): string {
+  if (ownerId === DEFAULT_PLAYER_ID) return "Web Studio Vault";
+  if (/^\d{15,22}$/.test(ownerId)) return `<@${ownerId}>`;
+  return `Collector \`${ownerId.slice(0, 24)}\``;
+}
+
+function errReply(title: string, description: string): DiscordCommandReply {
+  return {
+    ephemeral: true,
+    embed: new EmbedBuilder()
+      .setColor(EMBED_COLOR_ERROR)
+      .setTitle(title)
+      .setDescription(description),
+  };
+}
+
+function formatDustSummary(payout: AggregatedBurnPayout): string {
+  const entries = (Object.entries(payout.dust) as [DustSlug, number][]).filter(
+    ([, qty]) => qty > 0
+  );
+  if (entries.length === 0) return "None";
+  return entries
+    .map(([slug, qty]) => `**+${qty}×** ${ITEM_CATALOG_MAP[slug].shortName}`)
+    .join(" · ");
+}
+
+function parseUserMentionOrId(raw: string): string | null {
+  const trimmed = raw.trim();
+  const mention = /^<@!?(\d{15,22})>$/.exec(trimmed);
+  if (mention) return mention[1];
+  const rawId = /^(\d{15,22})$/.exec(trimmed);
+  if (rawId) return rawId[1];
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Card Lock & Tag (k!lock, k!unlock, k!tag)
+// ---------------------------------------------------------------------------
+
+export function handleLockCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  locked: boolean,
+  now: number = Date.now()
+): DiscordCommandReply {
+  if (!rawCode.trim()) {
+    return errReply(
+      "Missing Code",
+      `Specify a card code (for example \`k!${locked ? "lock" : "unlock"} k7m\`).`
+    );
+  }
+  try {
+    const { card } = setCardLockTx(db, userId, rawCode, locked, now);
+    const ch = getCharacterById(card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(locked ? EMBED_COLOR_GOLD : EMBED_COLOR_SUCCESS)
+        .setTitle(locked ? "Card Locked" : "Card Unlocked")
+        .setDescription(
+          locked
+            ? `🔒 Locked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.\nThis card is now protected from burning, trading, gifting, and Marketplace listings.`
+            : `🔓 Unlocked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Update Lock", err.message);
+    throw err;
+  }
+}
+
+export function handleTagCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawTag: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  if (!rawCode.trim()) {
+    return errReply("Missing Code", "Specify a card code and tag (e.g. `k!tag k7m fav` or `k!tag k7m clear`).");
+  }
+  try {
+    const { card, tag } = setCardTagTx(db, userId, rawCode, rawTag || null, now);
+    const ch = getCharacterById(card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle(tag ? "Card Tagged" : "Card Tag Cleared")
+        .setDescription(
+          tag
+            ? `🏷️ Tagged **${ch.name}** \`[${card.code}]\` with \`#${tag}\`.\nFilter your collection with \`k!c tag:${tag}\`.`
+            : `Cleared the tag from **${ch.name}** \`[${card.code}]\`.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Update Tag", err.message);
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Job Board / Worker Slots (k!jb / k!jobboard)
+// ---------------------------------------------------------------------------
+
+export function handleJobBoardCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string = "",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] ?? "").toLowerCase();
+
+  let actionBanner: string | null = null;
+
+  try {
+    if (sub === "auto" || sub === "fill" || sub === "best") {
+      const res = autoFillJobBoardTx(db, userId, now);
+      actionBanner = `Auto-assigned your top **${res.jobBoard.assignedCount}** highest-Effort cards!`;
+    } else if (sub === "set" || sub === "assign") {
+      const slotNum = Number(parts[1]);
+      const cardCode = parts[2] ?? "";
+      if (!Number.isInteger(slotNum) || slotNum < 1 || slotNum > JOB_BOARD_SLOT_COUNT || !cardCode) {
+        return errReply("Invalid Syntax", "Use `k!jb set <1-5> <code>` (for example `k!jb set 1 k7m`).");
+      }
+      assignJobBoardSlotTx(db, userId, slotNum - 1, cardCode, now);
+      actionBanner = `Assigned \`[${cardCode}]\` to Worker Slot **#${slotNum}**.`;
+    } else if (sub === "remove" || sub === "clear" || sub === "rm") {
+      const slotNum = Number(parts[1]);
+      if (!Number.isInteger(slotNum) || slotNum < 1 || slotNum > JOB_BOARD_SLOT_COUNT) {
+        return errReply("Invalid Syntax", "Use `k!jb remove <1-5>` (for example `k!jb remove 1`).");
+      }
+      clearJobBoardSlotTx(db, userId, slotNum - 1, now);
+      actionBanner = `Cleared Worker Slot **#${slotNum}**.`;
+    } else if (/^[1-5]$/.test(sub) && parts[1]) {
+      // Shortcut: `k!jb 1 k7m`
+      const slotNum = Number(sub);
+      assignJobBoardSlotTx(db, userId, slotNum - 1, parts[1], now);
+      actionBanner = `Assigned \`[${parts[1]}]\` to Worker Slot **#${slotNum}**.`;
+    }
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Job Board Error", err.message);
+    throw err;
+  }
+
+  const jb = getJobBoardSummary(db, userId, now);
+  const slotLines = jb.slots.map((slot) => {
+    const label = `**Slot #${slot.slotIndex + 1}**`;
+    if (!slot.card) {
+      return `${label} — *Empty*`;
+    }
+    const ch = getCharacterById(slot.card.characterId);
+    return `${label} — **${ch.name}** \`[${slot.card.code}]\` · ${formatStars(slot.card.stars)} · **${slot.effort} Effort** (${slot.grade})`;
+  });
+
+  const desc = [
+    actionBanner ? `${actionBanner}\n` : null,
+    `${formatOwner(userId)}'s 5-Slot Worker Team`,
+    "",
+    slotLines.join("\n"),
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(`💼 Job Board · ${jb.assignedCount}/${JOB_BOARD_SLOT_COUNT} Workers`)
+    .setDescription(desc)
+    .addFields(
+      { name: "Team Effort", value: `**${jb.totalEffort.toLocaleString()}** Effort`, inline: true },
+      {
+        name: "Worker Shift Bonus",
+        value: `+${jb.projectedPayout.workerBonusGold} Gold · +${jb.projectedPayout.workerBonusInk} Ink`,
+        inline: true,
+      },
+      {
+        name: "Projected k!work Payout",
+        value: `🪙 **${jb.projectedPayout.gold} Gold** · 🖋️ **${jb.projectedPayout.inkEssence} Ink Essence**`,
+        inline: false,
+      }
+    )
+    .setFooter({ text: "Use k!jb auto · k!jb set <1-5> <code> · k!jb remove <1-5>" });
+
+  return { embed };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Player Gifting & Two-Sided Trading (k!give, k!trade)
+// ---------------------------------------------------------------------------
+
+export function handleGiveCommand(
+  db: KageraDatabase,
+  senderId: string,
+  targetUserId: string | null,
+  rawItemArg: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  if (!targetUserId) {
+    return errReply(
+      "Missing Recipient",
+      "Mention a collector to gift to (e.g. `k!give @user k7m` or `k!give @user 250g`)."
+    );
+  }
+  const arg = rawItemArg.trim();
+  if (!arg) {
+    return errReply(
+      "Missing Item",
+      "Specify a card code, Gold (`250g`), or Drop Tickets (`2t`)."
+    );
+  }
+
+  const goldMatch = /^(\d+)\s*(?:g|gold)$/i.exec(arg);
+  const ticketMatch = /^(\d+)\s*(?:t|ticket|tickets)$/i.exec(arg);
+
+  try {
+    const result = giveGiftTx(
+      db,
+      senderId,
+      targetUserId,
+      goldMatch
+        ? { gold: Number(goldMatch[1]) }
+        : ticketMatch
+          ? { tickets: Number(ticketMatch[1]) }
+          : { cardCode: arg },
+      now
+    );
+
+    if (result.kind === "card" && result.card) {
+      const ch = getCharacterById(result.card.characterId);
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("🎁 Card Gifted")
+          .setDescription(
+            `${formatOwner(senderId)} gifted **${ch.name}** \`[${result.card.code}]\` · #${result.card.printNumber} · ${formatStars(result.card.stars)} to ${formatOwner(targetUserId)}!`
+          ),
+      };
+    }
+
+    const label = result.kind === "gold" ? "🪙 Gold" : "🎟️ Drop Tickets";
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🎁 Gift Sent")
+        .setDescription(
+          `${formatOwner(senderId)} gifted **${(result.amount ?? 0).toLocaleString()} ${label}** to ${formatOwner(targetUserId)}!`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Send Gift", err.message);
+    throw err;
+  }
+}
+
+function formatTradeSideOffer(
+  db: KageraDatabase,
+  cards: readonly string[],
+  gold: number,
+  tickets: number,
+  confirmed: boolean
+): string {
+  const lines: string[] = [];
+  if (cards.length > 0) {
+    for (const code of cards) {
+      const lookup = getCardByCode(db, code);
+      if (lookup) {
+        const ch = getCharacterById(lookup.card.characterId);
+        lines.push(`• **${ch.name}** \`[${code}]\` · #${lookup.card.printNumber} · ${formatStars(lookup.card.stars)}`);
+      } else {
+        lines.push(`• \`[${code}]\``);
+      }
+    }
+  }
+  if (gold > 0) lines.push(`• 🪙 **${gold.toLocaleString()} Gold**`);
+  if (tickets > 0) lines.push(`• 🎟️ **${tickets} Drop Ticket${tickets === 1 ? "" : "s"}**`);
+  if (lines.length === 0) lines.push("*Nothing offered yet*");
+  lines.push(confirmed ? "\n✅ **Confirmed**" : "\n⏳ *Waiting for confirmation*");
+  return lines.join("\n");
+}
+
+function buildTradeReply(
+  db: KageraDatabase,
+  trade: TradeRecord,
+  note?: string
+): DiscordCommandReply {
+  const title =
+    trade.status === "completed"
+      ? "🤝 Trade Completed"
+      : trade.status === "cancelled"
+        ? "Trade Cancelled"
+        : `🤝 Trade Window · \`${trade.id}\``;
+  const color =
+    trade.status === "completed"
+      ? EMBED_COLOR_SUCCESS
+      : trade.status === "cancelled"
+        ? EMBED_COLOR_ERROR
+        : EMBED_COLOR_GOLD;
+
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(
+      [
+        note ?? null,
+        `Between ${formatOwner(trade.initiatorId)} and ${formatOwner(trade.partnerId)}`,
+        trade.status === "open"
+          ? "Add offers: `k!trade add <code>` · `k!trade gold <amt>` · `k!trade tickets <amt>` · `k!trade remove <code>`"
+          : null,
+      ]
+        .filter((s): s is string => s !== null)
+        .join("\n")
+    )
+    .addFields(
+      {
+        name: "Initiator Offer",
+        value: formatTradeSideOffer(
+          db,
+          trade.initiatorCards,
+          trade.initiatorGold,
+          trade.initiatorTickets,
+          trade.initiatorConfirmed
+        ),
+        inline: true,
+      },
+      {
+        name: "Partner Offer",
+        value: formatTradeSideOffer(
+          db,
+          trade.partnerCards,
+          trade.partnerGold,
+          trade.partnerTickets,
+          trade.partnerConfirmed
+        ),
+        inline: true,
+      }
+    )
+    .setFooter({
+      text:
+        trade.status === "open"
+          ? "Both players must click Confirm Trade. Editing an offer resets both confirmations."
+          : `Trade ${trade.id} · ${trade.status}`,
+    });
+
+  if (trade.status !== "open") {
+    return { embed };
+  }
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${TRADE_BUTTON_PREFIX}:${trade.id}:confirm`,
+        label: "Confirm Trade",
+        disabled: false,
+        style: "success",
+      },
+      {
+        customId: `${TRADE_BUTTON_PREFIX}:${trade.id}:cancel`,
+        label: "Cancel Trade",
+        disabled: false,
+        style: "danger",
+      },
+    ],
+  };
+}
+
+export function handleTradeCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string,
+  explicitPartnerId?: string | null,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] ?? "").toLowerCase();
+
+  try {
+    if (explicitPartnerId) {
+      const trade = createTradeTx(db, userId, explicitPartnerId, now);
+      return buildTradeReply(db, trade, "Trade window opened!");
+    }
+
+    const mentionedPartner = parts[0] ? parseUserMentionOrId(parts[0]) : null;
+    if (mentionedPartner) {
+      const trade = createTradeTx(db, userId, mentionedPartner, now);
+      return buildTradeReply(db, trade, "Trade window opened!");
+    }
+
+    const active = getOpenTradeForUser(db, userId);
+    if (!active) {
+      return errReply(
+        "No Active Trade",
+        "Start a trade with `k!trade @user` (or `/trade start`)."
+      );
+    }
+
+    if (!sub || sub === "view" || sub === "status") {
+      return buildTradeReply(db, active);
+    }
+    if (sub === "add" && parts[1]) {
+      const updated = updateTradeOfferTx(db, active.id, userId, { addCardCode: parts[1] }, now);
+      return buildTradeReply(db, updated, `Added card \`[${parts[1]}]\` to your offer.`);
+    }
+    if ((sub === "remove" || sub === "rm") && parts[1]) {
+      const updated = updateTradeOfferTx(db, active.id, userId, { removeCardCode: parts[1] }, now);
+      return buildTradeReply(db, updated, `Removed card \`[${parts[1]}]\` from your offer.`);
+    }
+    if ((sub === "gold" || sub === "g") && parts[1]) {
+      const amt = Number(parts[1]);
+      const updated = updateTradeOfferTx(db, active.id, userId, { gold: amt }, now);
+      return buildTradeReply(db, updated, `Updated your Gold offer to **${amt.toLocaleString()} Gold**.`);
+    }
+    if ((sub === "tickets" || sub === "ticket" || sub === "t") && parts[1]) {
+      const amt = Number(parts[1]);
+      const updated = updateTradeOfferTx(db, active.id, userId, { tickets: amt }, now);
+      return buildTradeReply(db, updated, `Updated your Drop Tickets offer to **${amt}**.`);
+    }
+    if (sub === "confirm" || sub === "accept") {
+      const { trade, completed } = confirmTradeTx(db, active.id, userId, now);
+      return buildTradeReply(
+        db,
+        trade,
+        completed ? "Both collectors confirmed — items swapped atomically!" : "You confirmed the trade."
+      );
+    }
+    if (sub === "cancel") {
+      const cancelled = cancelTradeTx(db, active.id, userId, now);
+      return buildTradeReply(db, cancelled, `${formatOwner(userId)} cancelled the trade.`);
+    }
+
+    return errReply(
+      "Trade Usage",
+      "Use `k!trade @user`, `k!trade add <code>`, `k!trade remove <code>`, `k!trade gold <amount>`, `k!trade tickets <amount>`, or `k!trade cancel`."
+    );
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Trade Error", err.message);
+    throw err;
+  }
+}
+
+export function handleTradeButton(
+  db: KageraDatabase,
+  clickerId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== TRADE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid trade button." };
+  }
+  const [, tradeId, action] = parts;
+  const existing = getTradeById(db, tradeId);
+  if (!existing) {
+    return { ok: false, ephemeralMessage: "This trade no longer exists." };
+  }
+  if (existing.initiatorId !== clickerId && existing.partnerId !== clickerId) {
+    return { ok: false, ephemeralMessage: "Only the two players in this trade can click these buttons." };
+  }
+
+  try {
+    if (action === "cancel") {
+      const cancelled = cancelTradeTx(db, tradeId, clickerId, now);
+      return {
+        ok: true,
+        reply: buildTradeReply(db, cancelled, `${formatOwner(clickerId)} cancelled the trade.`),
+      };
+    }
+    if (action === "confirm") {
+      const { trade, completed } = confirmTradeTx(db, tradeId, clickerId, now);
+      return {
+        ok: true,
+        reply: buildTradeReply(
+          db,
+          trade,
+          completed
+            ? "Both collectors confirmed — all cards & currencies swapped!"
+            : `${formatOwner(clickerId)} confirmed. Waiting for the other collector.`
+        ),
+      };
+    }
+    return { ok: false, ephemeralMessage: "Unknown trade action." };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Discord Shop, Upgrade & Cosmetics (k!shop, k!buy, k!upgrade, k!frame, k!morph, k!aura)
+// ---------------------------------------------------------------------------
+
+function buildShopTabButtons(userId: string, active: ShopSectionTab): DiscordButtonSpec[] {
+  const tabs: { id: ShopSectionTab; label: string }[] = [
+    { id: "frames", label: "Frames" },
+    { id: "consumables", label: "Vials & Scrolls" },
+    { id: "boosters", label: "Boosters & Tickets" },
+  ];
+  return tabs.map((t) => ({
+    customId: `${SHOP_TAB_PREFIX}:${userId}:${t.id}`,
+    label: t.label,
+    disabled: t.id === active,
+    style: t.id === active ? "primary" : "secondary",
+  }));
+}
+
+function formatShopCosts(item: ShopItemDef): string {
+  return item.costs
+    .map((c) => `${c.quantity.toLocaleString()} ${ITEM_CATALOG_MAP[c.slug].shortName}`)
+    .join(" + ");
+}
+
+export function handleShopCommand(
+  db: KageraDatabase,
+  userId: string,
+  section: ShopSectionTab = "boosters",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+  const items = SHOP_CATALOG.filter((item) => item.section === section);
+  const sectionLabel =
+    section === "frames"
+      ? "Collector Frames"
+      : section === "consumables"
+        ? "Morph Vials, Aura Scrolls & Swap Orbs"
+        : "Drop Passes, Charms & Tickets";
+
+  const lines = items.map(
+    (item) =>
+      `• **${item.name}** — \`${formatShopCosts(item)}\`\n  ${item.description}\n  Buy: \`k!buy ${item.id}\``
+  );
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(`🛒 KAGERA Shop · ${sectionLabel}`)
+    .setDescription(
+      `Your Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**\n\n${lines.join("\n\n")}`
+    )
+    .setFooter({ text: "Run k!buy <item name or id> to purchase immediately." });
+
+  return {
+    embed,
+    buttons: buildShopTabButtons(userId, section),
+  };
+}
+
+export function handleShopTabButton(
+  db: KageraDatabase,
+  customId: string,
+  now: number = Date.now()
+): DiscordCommandReply | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== SHOP_TAB_PREFIX) return null;
+  const [, userId, rawTab] = parts;
+  if (rawTab !== "frames" && rawTab !== "consumables" && rawTab !== "boosters") return null;
+  return handleShopCommand(db, userId, rawTab, now);
+}
+
+function matchShopItem(rawQuery: string): ShopItemDef | null {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return null;
+  const exact = SHOP_CATALOG.find(
+    (item) => item.id.toLowerCase() === q || item.name.toLowerCase() === q
+  );
+  if (exact) return exact;
+  return (
+    SHOP_CATALOG.find(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q)
+    ) ?? null
+  );
+}
+
+export function handleBuyCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const matched = matchShopItem(rawQuery);
+  if (!matched) {
+    return errReply(
+      "Item Not Found",
+      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`. Run \`k!shop\` to see available items.`
+    );
+  }
+  try {
+    const { state, createdInstanceId } = purchaseShopItemTx(db, userId, matched.id, now);
+    const extra = createdInstanceId
+      ? `\nMinted physical frame instance \`${createdInstanceId}\` — equip it with \`k!frame <code>\`.`
+      : "";
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🛒 Purchase Complete")
+        .setDescription(
+          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`!${extra}\n\nRemaining Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Purchase Item", err.message);
+    throw err;
+  }
+}
+
+export function handleUpgradeCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const cleaned = rawCode.trim();
+  if (!cleaned) {
+    return errReply("Missing Code", "Specify a card code to polish (e.g. `k!upgrade k7m`).");
+  }
+  const existing = getCardByCode(db, cleaned);
+  if (!existing || existing.ownerId !== userId) {
+    return errReply("Card Not Found", `Card [${cleaned}] was not found in your collection.`);
+  }
+  const cost = getStarUpgradeCost(existing.card.stars);
+  if (!cost) {
+    return errReply("Already Max Stars", `Card [${existing.card.code}] is already at 5★ quality.`);
+  }
+
+  try {
+    const { card, state } = upgradeCardStarTx(db, userId, existing.card.code, now);
+    const ch = getCharacterById(card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_GOLD)
+        .setTitle("✨ Card Star Quality Polished")
+        .setDescription(
+          `Polished **${ch.name}** \`[${card.code}]\` from **${cost.fromStars}★** to **${card.stars}★ ${getStarLabel(card.stars, card.isNaturalMint)}**!`
+        )
+        .addFields(
+          {
+            name: "Materials Spent",
+            value: `${cost.gold} Gold · ${cost.dustQty}× ${ITEM_CATALOG_MAP[cost.dustSlug].shortName}${cost.inkEssence > 0 ? ` · ${cost.inkEssence} Ink` : ""}`,
+            inline: false,
+          },
+          {
+            name: "Remaining Balance",
+            value: `🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**`,
+            inline: false,
+          }
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Polish Card", err.message);
+    throw err;
+  }
+}
+
+export function handleFrameCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawFrameQuery: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const code = rawCode.trim();
+  if (!code) {
+    return errReply("Missing Code", "Use `k!frame <code> [frame name | remove]`.");
+  }
+  const existing = getCardByCode(db, code);
+  if (!existing || existing.ownerId !== userId) {
+    return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
+  }
+
+  const query = rawFrameQuery.trim().toLowerCase();
+  try {
+    if (query === "remove" || query === "unbind" || query === "clear") {
+      applyWorkshopActionTx(db, userId, existing.card.code, { action: "remove_frame" }, now);
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("🖼️ Frame Unbound")
+          .setDescription(`Unbound the frame from \`[${existing.card.code}]\` using 1 Swap Orb.`),
+      };
+    }
+
+    const state = getFullState(db, userId, now);
+    const unequippedFrames = state.cosmeticInstances.filter(
+      (inst) => inst.type === "frame" && inst.equippedCardCode === null
+    );
+    if (unequippedFrames.length === 0) {
+      return errReply(
+        "No Unequipped Frames",
+        "You don't have any unequipped Frame instances in your inventory. Craft one with `k!shop frames`!"
+      );
+    }
+
+    const chosen = query
+      ? unequippedFrames.find((inst) => {
+          const def = FRAMES.find((f) => f.id === inst.presetId);
+          return (
+            inst.id.toLowerCase() === query ||
+            inst.presetId.toLowerCase().includes(query) ||
+            (def?.name.toLowerCase().includes(query) ?? false)
+          );
+        })
+      : unequippedFrames[0];
+
+    if (!chosen) {
+      const avail = unequippedFrames
+        .map((f) => `\`${FRAMES.find((d) => d.id === f.presetId)?.name ?? f.presetId}\``)
+        .join(", ");
+      return errReply("Frame Not Found", `No unequipped frame matched \`${query}\`. Available: ${avail}`);
+    }
+
+    applyWorkshopActionTx(
+      db,
+      userId,
+      existing.card.code,
+      { action: "equip_frame", instanceId: chosen.id },
+      now
+    );
+    const frameName = FRAMES.find((f) => f.id === chosen.presetId)?.name ?? chosen.presetId;
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🖼️ Frame Equipped")
+        .setDescription(
+          `Equipped **${frameName}** onto \`[${existing.card.code}]\`! Run \`k!v ${existing.card.code}\` to view it.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Frame Error", err.message);
+    throw err;
+  }
+}
+
+export function handleMorphCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawMorphQuery: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const code = rawCode.trim();
+  const query = rawMorphQuery.trim().toLowerCase();
+  if (!code || !query) {
+    const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
+    return errReply("Morph Usage", `Use \`k!morph <code> <preset>\`.\nAvailable morphs: ${names}`);
+  }
+  const existing = getCardByCode(db, code);
+  if (!existing || existing.ownerId !== userId) {
+    return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
+  }
+
+  const matched = MORPHS.find(
+    (m) => m.id.toLowerCase() === query || m.name.toLowerCase().includes(query) || m.id.toLowerCase().includes(query)
+  );
+  if (!matched) {
+    const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
+    return errReply("Morph Not Found", `No morph matched \`${query}\`. Available: ${names}`);
+  }
+
+  try {
+    applyWorkshopActionTx(
+      db,
+      userId,
+      existing.card.code,
+      { action: "apply_morph", morphId: matched.id as MorphId },
+      now
+    );
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🧪 Color Morph Applied")
+        .setDescription(
+          `Applied **${matched.name}** morph to \`[${existing.card.code}]\`! Run \`k!v ${existing.card.code}\` to see the new trim.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Morph Error", err.message);
+    throw err;
+  }
+}
+
+export function handleAuraCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawAuraQuery: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const code = rawCode.trim();
+  const query = rawAuraQuery.trim().toLowerCase();
+  if (!code) {
+    const names = AURAS.filter((a) => a.id !== "none").map((a) => `\`${a.name}\``).join(", ");
+    return errReply("Aura Usage", `Use \`k!aura <code> <aura | remove>\`.\nAuras: ${names}`);
+  }
+  const existing = getCardByCode(db, code);
+  if (!existing || existing.ownerId !== userId) {
+    return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
+  }
+
+  try {
+    if (query === "remove" || query === "unbind" || query === "clear") {
+      applyWorkshopActionTx(db, userId, existing.card.code, { action: "remove_aura" }, now);
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("✨ Aura Unbound")
+          .setDescription(`Unbound the aura from \`[${existing.card.code}]\` using 1 Swap Orb.`),
+      };
+    }
+
+    const state = getFullState(db, userId, now);
+    const unequippedAuras = state.cosmeticInstances.filter(
+      (inst) => inst.type === "aura" && inst.equippedCardCode === null
+    );
+
+    const ownedMatch = unequippedAuras.find((inst) => {
+      const def = AURAS.find((a) => a.id === inst.presetId);
+      return (
+        !query ||
+        inst.id.toLowerCase() === query ||
+        inst.presetId.toLowerCase().includes(query) ||
+        (def?.name.toLowerCase().includes(query) ?? false)
+      );
+    });
+
+    if (ownedMatch) {
+      applyWorkshopActionTx(
+        db,
+        userId,
+        existing.card.code,
+        { action: "equip_aura_instance", instanceId: ownedMatch.id },
+        now
+      );
+      const auraName = AURAS.find((a) => a.id === ownedMatch.presetId)?.name ?? ownedMatch.presetId;
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("✨ Aura Equipped")
+          .setDescription(`Equipped owned **${auraName}** onto \`[${existing.card.code}]\`.`),
+      };
+    }
+
+    const auraDef = AURAS.find(
+      (a) =>
+        a.id !== "none" &&
+        (a.id.toLowerCase() === query ||
+          a.name.toLowerCase().includes(query) ||
+          a.id.toLowerCase().includes(query))
+    );
+    if (!auraDef || auraDef.id === "none") {
+      const names = AURAS.filter((a) => a.id !== "none").map((a) => `\`${a.name}\``).join(", ");
+      return errReply("Aura Not Found", `Specify an aura preset to inscribe with an Aura Scroll: ${names}`);
+    }
+
+    applyWorkshopActionTx(
+      db,
+      userId,
+      existing.card.code,
+      { action: "inscribe_aura", auraId: auraDef.id as Exclude<AuraId, "none"> },
+      now
+    );
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("📜 Aura Inscribed")
+        .setDescription(
+          `Used 1 Aura Scroll to inscribe **${auraDef.name}** onto \`[${existing.card.code}]\`!`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Aura Error", err.message);
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Discord Multi-Burn & Quick-Burn Dupes (k!mb, k!qburn, k!burn dupes)
+// ---------------------------------------------------------------------------
+
+export function handleMultiBurnCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const tokens = rawArgs
+    .trim()
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    return errReply(
+      "Missing Cards",
+      "Pass multiple codes (`k!mb abc def`) or run `k!mb dupes` to melt all 1★–2★ duplicates."
+    );
+  }
+
+  const isDupesMode =
+    tokens.length === 1 &&
+    ["dupes", "dupe", "duplicates", "low", "quick"].includes(tokens[0].toLowerCase());
+
+  const state = getFullState(db, userId, now);
+  let targetCards = state.cards.filter((c) =>
+    tokens.some((t) => t.toLowerCase() === c.code.toLowerCase())
+  );
+
+  if (isDupesMode) {
+    const selection = selectLowStarDuplicateBurnTargets(state.cards);
+    targetCards = selection.targets;
+    if (targetCards.length === 0) {
+      return errReply(
+        "No Eligible 1★–2★ Duplicates",
+        "You have no unequipped, unlocked 1★ or 2★ duplicate cards to melt. Your best copy of every character is always protected!"
+      );
+    }
+  } else {
+    // Validate every requested code explicitly
+    for (const token of tokens) {
+      const found = targetCards.find((c) => c.code.toLowerCase() === token.toLowerCase());
+      if (!found) {
+        return errReply("Card Not Found", `Card \`[${token}]\` was not found in your collection.`);
+      }
+      if (found.isLocked) {
+        return errReply("Card Locked", `Card \`[${found.code}]\` is locked. Unlock it first.`);
+      }
+      if (found.isListedOnMarket) {
+        return errReply(
+          "Card Listed on Market",
+          `Card \`[${found.code}]\` is listed on the Marketplace. Cancel its listing first.`
+        );
+      }
+      if (found.frameInstanceId || found.auraInstanceId) {
+        return errReply(
+          "Equipped Cosmetics",
+          `Card \`[${found.code}]\` has an equipped Frame or Aura. Unbind it with a Swap Orb first.`
+        );
+      }
+    }
+  }
+
+  const payout = calculateMultiBurnPayout(targetCards);
+  const pending = createPendingBurnTx(
+    db,
+    userId,
+    targetCards.map((c) => c.code),
+    isDupesMode ? "dupes" : "multi",
+    now
+  );
+
+  const hasValuable = targetCards.some(
+    (c) => c.printNumber <= 9 || c.stars === 5 || isOgCode(c.code)
+  );
+  const previewLines = targetCards.slice(0, 10).map((card) => {
+    const ch = getCharacterById(card.characterId);
+    return `• **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}`;
+  });
+  if (targetCards.length > 10) {
+    previewLines.push(`*…and ${targetCards.length - 10} more card(s)*`);
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(
+      isDupesMode
+        ? `Confirm Quick-Burn · ${targetCards.length} Dupes`
+        : `Confirm Multi-Burn · ${targetCards.length} Cards`
+    )
+    .setDescription(
+      [
+        isDupesMode
+          ? `Melt **${targetCards.length}** unequipped, unlocked 1★–2★ duplicate card${targetCards.length === 1 ? "" : "s"}? Your best copy of every character stays safe.`
+          : `Permanently burn **${targetCards.length}** selected card${targetCards.length === 1 ? "" : "s"}?`,
+        hasValuable
+          ? "⚠️ **Warning:** Selection includes a valuable low-print, 5★, or OG 3-char card!"
+          : null,
+        "",
+        previewLines.join("\n"),
+      ]
+        .filter((s): s is string => s !== null)
+        .join("\n")
+    )
+    .addFields(
+      { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
+      { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
+      { name: "Star Dust", value: formatDustSummary(payout), inline: false }
+    )
+    .setFooter({ text: "Click Burn to confirm, or Cancel to keep your cards." });
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${MULTIBURN_BUTTON_PREFIX}:${pending.id}:confirm`,
+        label: `Burn ${targetCards.length} Cards`,
+        disabled: false,
+        style: "danger",
+      },
+      {
+        customId: `${MULTIBURN_BUTTON_PREFIX}:${pending.id}:cancel`,
+        label: "Cancel",
+        disabled: false,
+        style: "secondary",
+      },
+    ],
+  };
+}
+
+export function handleMultiBurnButton(
+  db: KageraDatabase,
+  clickerId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== MULTIBURN_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid multi-burn payload." };
+  }
+  const [, burnId, action] = parts;
+  const pending = getPendingBurn(db, burnId);
+  if (!pending) {
+    return { ok: false, ephemeralMessage: "This burn confirmation has already expired or finished." };
+  }
+  if (pending.ownerId !== clickerId) {
+    return { ok: false, ephemeralMessage: "Only the owner who initiated this burn can confirm or cancel it." };
+  }
+
+  if (action === "cancel") {
+    deletePendingBurn(db, burnId);
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle("Burn Cancelled")
+          .setDescription(`Cancelled burning **${pending.codes.length}** card(s). Your collection is untouched.`),
+      },
+    };
+  }
+
+  try {
+    const { state, burnedCodes, payout } = burnCardsTx(db, clickerId, pending.codes, now);
+    deletePendingBurn(db, burnId);
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle(
+            pending.mode === "dupes"
+              ? `Melted ${burnedCodes.length} Duplicate Cards`
+              : `Burned ${burnedCodes.length} Cards`
+          )
+          .setDescription(
+            `Permanently burned **${burnedCodes.length}** card${burnedCodes.length === 1 ? "" : "s"}.`
+          )
+          .addFields(
+            { name: "Gold Earned", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
+            { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
+            { name: "Star Dust", value: formatDustSummary(payout), inline: false },
+            {
+              name: "Updated Vault Balance",
+              value: `Gold: **${state.inventory.gold.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
+              inline: false,
+            }
+          ),
+      },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: true, reply: errReply("Cannot Complete Burn", err.message) };
+    }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Leaderboards (k!lb / k!top / /leaderboard)
+// ---------------------------------------------------------------------------
+
+const LEADERBOARD_META: Record<LeaderboardCategory, { label: string; emoji: string }> = {
+  effort: { label: "Total Effort", emoji: "⚡" },
+  mints: { label: "5★ Natural Mints", emoji: "✦" },
+  gold: { label: "Richest Gold", emoji: "🪙" },
+  streak: { label: "Daily Streaks", emoji: "🔥" },
+  cards: { label: "Largest Vaults", emoji: "🃏" },
+};
+
+function buildLeaderboardButtons(
+  userId: string,
+  active: LeaderboardCategory
+): DiscordButtonSpec[] {
+  const cats: LeaderboardCategory[] = ["effort", "mints", "gold", "streak", "cards"];
+  return cats.map((cat) => ({
+    customId: `${LEADERBOARD_TAB_PREFIX}:${userId}:${cat}`,
+    label: LEADERBOARD_META[cat].label.replace("Total ", "").replace("Richest ", "").replace("Largest ", ""),
+    disabled: cat === active,
+    style: cat === active ? "primary" : "secondary",
+  }));
+}
+
+export function handleLeaderboardCommand(
+  db: KageraDatabase,
+  userId: string,
+  category: LeaderboardCategory = "effort",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const entries = getLeaderboard(db, category, { limit: 10, now });
+  const meta = LEADERBOARD_META[category];
+  const medals = ["🥇", "🥈", "🥉"];
+
+  const lines =
+    entries.length === 0
+      ? ["*No ranked collectors yet. Start dropping cards and claiming dailies!*"]
+      : entries.map((e) => {
+          const rankBadge = medals[e.rank - 1] ?? `\`#${e.rank}\``;
+          const youTag = e.userId === userId ? " *(You)*" : "";
+          return `${rankBadge} ${formatOwner(e.userId)}${youTag} — **${e.summaryText}**`;
+        });
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(`${meta.emoji} KAGERA Leaderboard · ${meta.label}`)
+    .setDescription(lines.join("\n"))
+    .setFooter({ text: "Switch ranking category with the buttons below." });
+
+  return {
+    embed,
+    buttons: buildLeaderboardButtons(userId, category),
+  };
+}
+
+export function handleLeaderboardTabButton(
+  db: KageraDatabase,
+  customId: string,
+  now: number = Date.now()
+): DiscordCommandReply | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== LEADERBOARD_TAB_PREFIX) return null;
+  const [, userId, rawCat] = parts;
+  const valid: LeaderboardCategory[] = ["effort", "mints", "gold", "streak", "cards"];
+  if (!valid.includes(rawCat as LeaderboardCategory)) return null;
+  return handleLeaderboardCommand(db, userId, rawCat as LeaderboardCategory, now);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Player Marketplace (k!market, k!sell, k!mbuy, k!mcancel)
+// ---------------------------------------------------------------------------
+
+export function handleMarketCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string = ""
+): DiscordCommandReply {
+  const q = rawQuery.trim().toLowerCase();
+  const mineOnly = q === "mine" || q === "my" || q === "selling";
+  let listings = getActiveMarketListings(db, {
+    sellerId: mineOnly ? userId : undefined,
+    limit: 50,
+  });
+
+  if (q && !mineOnly) {
+    listings = listings.filter((entry) => {
+      const ch = getCharacterById(entry.card.characterId);
+      return (
+        ch.name.toLowerCase().includes(q) ||
+        ch.series.toLowerCase().includes(q) ||
+        entry.cardCode.toLowerCase().includes(q) ||
+        entry.id.toLowerCase().includes(q)
+      );
+    });
+  }
+
+  const shown = listings.slice(0, 12);
+  const lines =
+    shown.length === 0
+      ? [
+          mineOnly
+            ? "*You have no active Marketplace listings. List a card with `k!sell <code> <price>`.*"
+            : "*No active Marketplace listings match right now. List a card with `k!sell <code> <price>`!*",
+        ]
+      : shown.map((entry) => {
+          const ch = getCharacterById(entry.card.characterId);
+          return `• \`${entry.id}\` · **${ch.name}** \`[${entry.cardCode}]\` · #${entry.card.printNumber} · ${formatStars(entry.card.stars)} · ⚡${entry.effort} — 🪙 **${entry.priceGold.toLocaleString()} Gold** *(by ${formatOwner(entry.sellerId)})*`;
+        });
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle(
+      mineOnly
+        ? `🏪 Your Market Listings (${listings.length})`
+        : `🏪 KAGERA Player Marketplace (${listings.length} Active)`
+    )
+    .setDescription(lines.join("\n"))
+    .setFooter({
+      text: "Sell: k!sell <code> <gold> · Buy: k!mbuy <code|id> · Cancel: k!mcancel <code|id>",
+    });
+
+  return { embed };
+}
+
+export function handleSellCommand(
+  db: KageraDatabase,
+  sellerId: string,
+  rawCode: string,
+  rawPrice: string | number,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const price = Number(rawPrice);
+  if (!rawCode.trim() || !Number.isFinite(price)) {
+    return errReply("Sell Usage", "Use `k!sell <code> <price_gold>` (for example `k!sell k7m 450`).");
+  }
+  try {
+    const { listing } = listCardOnMarketTx(db, sellerId, rawCode, price, now);
+    const ch = getCharacterById(listing.card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_GOLD)
+        .setTitle("🏪 Card Listed on Marketplace")
+        .setDescription(
+          `Listed **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} for 🪙 **${listing.priceGold.toLocaleString()} Gold**!\nListing ID: \`${listing.id}\` · Cancel anytime with \`k!mcancel ${listing.cardCode}\`.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot List Card", err.message);
+    throw err;
+  }
+}
+
+export function handleMarketBuyCommand(
+  db: KageraDatabase,
+  buyerId: string,
+  listingIdOrCode: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  if (!listingIdOrCode.trim()) {
+    return errReply("Buy Usage", "Use `k!mbuy <listing_id | card_code>` (e.g. `k!mbuy k7m`).");
+  }
+  try {
+    const { listing, state } = buyMarketListingTx(db, buyerId, listingIdOrCode, now);
+    const ch = getCharacterById(listing.card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🎉 Marketplace Purchase Complete")
+        .setDescription(
+          `${formatOwner(buyerId)} bought **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} from ${formatOwner(listing.sellerId)} for 🪙 **${listing.priceGold.toLocaleString()} Gold**!\nRemaining Gold: **${state.inventory.gold.toLocaleString()}**`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Buy Listing", err.message);
+    throw err;
+  }
+}
+
+export function handleMarketCancelCommand(
+  db: KageraDatabase,
+  sellerId: string,
+  listingIdOrCode: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  if (!listingIdOrCode.trim()) {
+    return errReply("Cancel Usage", "Use `k!mcancel <listing_id | card_code>`.");
+  }
+  try {
+    const { cardCode, cancelledId } = cancelMarketListingTx(db, sellerId, listingIdOrCode, now);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("Listing Cancelled")
+        .setDescription(
+          `Cancelled Marketplace listing \`${cancelledId}\`. Card \`[${cardCode}]\` has been returned to your vault.`
+        ),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Cannot Cancel Listing", err.message);
+    throw err;
+  }
+}

@@ -25,18 +25,31 @@ export type SortMode =
   | "series_desc"
   | "code_asc"
   | "wishlist_desc";
-export type CollectionFilter = "all" | "og" | "low_print" | "mint" | "natural_mint" | "wishlisted";
+export type CollectionFilter =
+  | "all"
+  | "og"
+  | "low_print"
+  | "mint"
+  | "natural_mint"
+  | "wishlisted"
+  | "locked";
 export type GrabDateRangeFilter = "all" | "today" | "7d" | "30d";
 
 export interface CollectionAdvancedFilters {
   series?: string | null;
   starTier?: StarTier | null;
   grabDateRange?: GrabDateRangeFilter;
+  tag?: string | null;
   now?: number;
 }
 
 export interface SeriesOptionCount {
   series: string;
+  count: number;
+}
+
+export interface TagOptionCount {
+  tag: string;
   count: number;
 }
 
@@ -61,6 +74,9 @@ export interface OwnedCard {
   auraInstanceId: string | null;
   cosmetics: CardCosmetics;
   customPortraitUrl?: string;
+  tag?: string | null;
+  isLocked?: boolean;
+  isListedOnMarket?: boolean;
 }
 
 export interface ActiveDropSlot {
@@ -102,6 +118,7 @@ export interface GachaState {
   activeDrop: ActiveDropSlot[] | null;
   rosterArtUrls: Record<string, string>;
   rosterArtCrops: Record<string, ArtCropConfig>;
+  jobBoardSlots?: (string | null)[];
 }
 
 export const DEFAULT_COSMETICS: CardCosmetics = {
@@ -144,6 +161,7 @@ export function createEmptyState(now: number = Date.now()): GachaState {
     activeDrop: null,
     rosterArtUrls: {},
     rosterArtCrops: {},
+    jobBoardSlots: [null, null, null, null, null],
   };
 }
 
@@ -232,6 +250,18 @@ export function getAvailableSeries(cards: readonly OwnedCard[]): SeriesOptionCou
     .sort((a, b) => a.series.localeCompare(b.series));
 }
 
+export function getAvailableTags(cards: readonly OwnedCard[]): TagOptionCount[] {
+  const counts = new Map<string, number>();
+  for (const card of cards) {
+    const t = card.tag?.trim().toLowerCase();
+    if (!t) continue;
+    counts.set(t, (counts.get(t) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function matchesGrabDateRange(
@@ -259,6 +289,8 @@ export function filterAndSortCards(
   const now = advanced?.now ?? Date.now();
   const targetSeries = advanced?.series && advanced.series !== "all" ? advanced.series : null;
   const targetStar = advanced?.starTier ?? null;
+  const targetTag =
+    advanced?.tag && advanced.tag !== "all" ? advanced.tag.trim().toLowerCase() : null;
   const grabDateRange = advanced?.grabDateRange ?? "all";
 
   const filtered = cards.filter((card) => {
@@ -267,10 +299,18 @@ export function filterAndSortCards(
     if (filter === "mint" && card.stars !== 5) return false;
     if (filter === "natural_mint" && !(card.stars === 5 && card.isNaturalMint)) return false;
     if (filter === "wishlisted" && !wishlistedIds.includes(card.characterId)) return false;
+    if (filter === "locked" && !card.isLocked) return false;
 
     if (targetStar !== null && card.stars !== targetStar) return false;
     if (targetSeries !== null && getCharacterById(card.characterId).series !== targetSeries) {
       return false;
+    }
+    if (targetTag !== null) {
+      if (targetTag === "__untagged__") {
+        if (card.tag && card.tag.trim().length > 0) return false;
+      } else if ((card.tag ?? "").trim().toLowerCase() !== targetTag) {
+        return false;
+      }
     }
     if (!matchesGrabDateRange(card, grabDateRange, now)) return false;
 
@@ -373,7 +413,7 @@ export function selectLowStarDuplicateBurnTargets(
     for (let i = 1; i < ranked.length; i++) {
       const extra = ranked[i];
       if (extra.stars > 2) continue;
-      if (extra.frameInstanceId || extra.auraInstanceId) {
+      if (extra.frameInstanceId || extra.auraInstanceId || extra.isLocked || extra.isListedOnMarket) {
         skippedEquippedCount += 1;
         continue;
       }

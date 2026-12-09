@@ -5,6 +5,9 @@ import { CollectionView } from "./components/CollectionView";
 import { CommandsView } from "./components/CommandsView";
 import { DropView } from "./components/DropView";
 import { InventoryView } from "./components/InventoryView";
+import { JobBoardView } from "./components/JobBoardView";
+import { LeaderboardView } from "./components/LeaderboardView";
+import { MarketView } from "./components/MarketView";
 import { RemindersView } from "./components/RemindersView";
 import { ShopView } from "./components/ShopView";
 import { WishlistView } from "./components/WishlistView";
@@ -23,6 +26,8 @@ import {
   fetchStateApi,
   runWorkApi,
   setAllRemindersApi,
+  setCardLockApi,
+  setCardTagApi,
   singlePullApi,
   startMinigameApi,
   toggleReminderApi,
@@ -41,6 +46,9 @@ import { playRetroSfx } from "./engine/sound";
 type TabId =
   | "drop"
   | "collection"
+  | "jobboard"
+  | "market"
+  | "leaderboards"
   | "inventory"
   | "workshop"
   | "shop"
@@ -52,12 +60,15 @@ type TabId =
 const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "drop", label: "Drop" },
   { id: "collection", label: "Collection" },
+  { id: "jobboard", label: "Jobs" },
+  { id: "market", label: "Market" },
+  { id: "leaderboards", label: "Ranks" },
   { id: "inventory", label: "Inventory" },
   { id: "workshop", label: "Workshop" },
   { id: "shop", label: "Shop" },
-  { id: "roster", label: "Art Roster" },
+  { id: "roster", label: "Roster" },
   { id: "wishlist", label: "Wishlist" },
-  { id: "reminders", label: "Reminders" },
+  { id: "reminders", label: "Timers" },
   { id: "commands", label: "Commands" },
 ];
 
@@ -199,6 +210,38 @@ export function App() {
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Could not polish card star tier.");
       return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleCardLock = async (cardCode: string, locked: boolean): Promise<boolean> => {
+    setBusyAction(`lock:${cardCode}`);
+    setErrorMessage(null);
+    try {
+      const res = await setCardLockApi(cardCode, locked);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+      return true;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not update card lock.");
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSetCardTag = async (cardCode: string, tag: string | null): Promise<boolean> => {
+    setBusyAction(`tag:${cardCode}`);
+    setErrorMessage(null);
+    try {
+      const res = await setCardTagApi(cardCode, tag);
+      syncState(res.state);
+      playRetroSfx("equip", soundEnabled);
+      return true;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not update card tag.");
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -395,7 +438,7 @@ export function App() {
 
           <nav
             aria-label="Primary navigation"
-            className="order-3 flex w-full items-center gap-5 overflow-x-auto border-t border-[#1A1F2B] pt-2 pb-0.5 lg:order-2 lg:w-auto lg:gap-6 lg:overflow-visible lg:border-t-0 lg:pt-0 lg:pb-0"
+            className="order-3 flex w-full items-center gap-4 overflow-x-auto border-t border-[#1A1F2B] pt-2 pb-0.5 lg:order-2 lg:w-auto lg:gap-4 lg:overflow-visible lg:border-t-0 lg:pt-0 lg:pb-0"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -408,7 +451,7 @@ export function App() {
                     setErrorMessage(null);
                   }}
                   aria-current={active ? "page" : undefined}
-                  className={`relative py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] lg:py-1 lg:text-sm ${
+                  className={`relative py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] lg:py-1 lg:text-[13px] ${
                     active ? "text-white" : "text-[#9AA3B5] hover:text-white"
                   }`}
                 >
@@ -490,10 +533,33 @@ export function App() {
                 onOpenWorkshop={handleOpenWorkshop}
                 onBurnCards={handleBurnCards}
                 onUpgradeCardStar={handleUpgradeCardStar}
+                onToggleCardLock={handleToggleCardLock}
+                onSetCardTag={handleSetCardTag}
                 onGoToDrop={() => setActiveTab("drop")}
                 onGoToInventory={() => setActiveTab("inventory")}
               />
             )}
+
+            {activeTab === "jobboard" && (
+              <JobBoardView
+                state={state}
+                serverTimeOffsetMs={serverTimeOffsetMs}
+                busyAction={busyAction}
+                onSyncState={syncState}
+                onRunWork={handleRunWork}
+                onGoToDrop={() => setActiveTab("drop")}
+              />
+            )}
+
+            {activeTab === "market" && (
+              <MarketView
+                state={state}
+                onSyncState={syncState}
+                onGoToDrop={() => setActiveTab("drop")}
+              />
+            )}
+
+            {activeTab === "leaderboards" && <LeaderboardView />}
 
             {activeTab === "inventory" && (
               <InventoryView

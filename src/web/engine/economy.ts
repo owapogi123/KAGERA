@@ -564,23 +564,38 @@ export function createEmptyReminderPreferences(): ReminderPreferences {
   };
 }
 
+export const JOB_BOARD_SLOT_COUNT = 5;
+
 export interface WorkPayout {
   gold: number;
   inkEssence: number;
   cardBonusGold: number;
   mintBonusInk: number;
+  workerBonusGold: number;
+  workerBonusInk: number;
+  workerEffortTotal: number;
 }
 
-export function calculateWorkPayout(ownedCardCount: number, fiveStarCount: number): WorkPayout {
+export function calculateWorkPayout(
+  ownedCardCount: number,
+  fiveStarCount: number,
+  workerEffortTotal: number = 0
+): WorkPayout {
   const safeCards = Math.max(0, Math.floor(ownedCardCount));
   const safeFiveStars = Math.max(0, Math.floor(fiveStarCount));
+  const safeEffort = Math.max(0, Math.floor(workerEffortTotal));
   const cardBonusGold = Math.min(160, safeCards * 8);
   const mintBonusInk = Math.min(6, safeFiveStars);
+  const workerBonusGold = Math.min(260, Math.round(safeEffort * 0.12));
+  const workerBonusInk = Math.min(12, Math.floor(safeEffort / 160));
   return {
-    gold: 60 + cardBonusGold,
-    inkEssence: 4 + mintBonusInk,
+    gold: 60 + cardBonusGold + workerBonusGold,
+    inkEssence: 4 + mintBonusInk + workerBonusInk,
     cardBonusGold,
     mintBonusInk,
+    workerBonusGold,
+    workerBonusInk,
+    workerEffortTotal: safeEffort,
   };
 }
 

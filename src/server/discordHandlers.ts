@@ -81,6 +81,64 @@ import {
   toggleReminderTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import {
+  LEADERBOARD_TAB_PREFIX,
+  MULTIBURN_BUTTON_PREFIX,
+  SHOP_TAB_PREFIX,
+  type ShopSectionTab,
+  TRADE_BUTTON_PREFIX,
+  handleAuraCommand,
+  handleBuyCommand,
+  handleFrameCommand,
+  handleGiveCommand,
+  handleJobBoardCommand,
+  handleLeaderboardCommand,
+  handleLeaderboardTabButton,
+  handleLockCommand,
+  handleMarketBuyCommand,
+  handleMarketCancelCommand,
+  handleMarketCommand,
+  handleMorphCommand,
+  handleMultiBurnButton,
+  handleMultiBurnCommand,
+  handleSellCommand,
+  handleShopCommand,
+  handleShopTabButton,
+  handleTagCommand,
+  handleTradeButton,
+  handleTradeCommand,
+  handleUpgradeCommand,
+} from "./discordSocialHandlers";
+import type { LeaderboardCategory } from "./socialService";
+
+export {
+  LEADERBOARD_TAB_PREFIX,
+  MULTIBURN_BUTTON_PREFIX,
+  SHOP_TAB_PREFIX,
+  type ShopSectionTab,
+  TRADE_BUTTON_PREFIX,
+  handleAuraCommand,
+  handleBuyCommand,
+  handleFrameCommand,
+  handleGiveCommand,
+  handleJobBoardCommand,
+  handleLeaderboardCommand,
+  handleLeaderboardTabButton,
+  handleLockCommand,
+  handleMarketBuyCommand,
+  handleMarketCancelCommand,
+  handleMarketCommand,
+  handleMorphCommand,
+  handleMultiBurnButton,
+  handleMultiBurnCommand,
+  handleSellCommand,
+  handleShopCommand,
+  handleShopTabButton,
+  handleTagCommand,
+  handleTradeButton,
+  handleTradeCommand,
+  handleUpgradeCommand,
+};
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
 export const INVENTORY_TAB_PREFIX = "kagera_inv";
@@ -197,16 +255,23 @@ export const SLASH_COMMANDS = [
           { name: "Highest Stars (5★ first)", value: "stars" },
           { name: "Most Recent", value: "recent" }
         )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("filter")
+        .setDescription("Optional filter: 'locked' or 'tag:<name>' (e.g. tag:fav)")
+        .setRequired(false)
+        .setMaxLength(32)
     ),
   new SlashCommandBuilder()
     .setName("burn")
-    .setDescription("Permanently burn an unequipped card you own for Star Dust, Gold & Ink")
+    .setDescription("Burn a card (or 'dupes' / multiple codes) for Star Dust, Gold & Ink")
     .addStringOption((opt) =>
       opt
         .setName("code")
-        .setDescription("Card code to burn (e.g. k7m)")
+        .setDescription("Card code, space-separated codes, or 'dupes' (e.g. k7m or dupes)")
         .setRequired(true)
-        .setMaxLength(16)
+        .setMaxLength(128)
     ),
   new SlashCommandBuilder()
     .setName("inventory")
@@ -348,9 +413,284 @@ export const SLASH_COMMANDS = [
     .addStringOption((opt) =>
       opt
         .setName("query")
-        .setDescription("Optional command or category (e.g. drop, rm, cards, info, economy, timers)")
+        .setDescription("Optional command or category (cards, info, economy, social, timers)")
         .setRequired(false)
         .setMaxLength(32)
+    ),
+  new SlashCommandBuilder()
+    .setName("multiburn")
+    .setDescription("Melt multiple cards or all 1★–2★ duplicates in one confirmation")
+    .addStringOption((opt) =>
+      opt
+        .setName("cards")
+        .setDescription("Space-separated card codes or 'dupes' for 1★–2★ duplicates")
+        .setRequired(true)
+        .setMaxLength(160)
+    ),
+  new SlashCommandBuilder()
+    .setName("lock")
+    .setDescription("Lock or unlock a card to protect it from burning, trading, and selling")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addBooleanOption((opt) =>
+      opt
+        .setName("unlock")
+        .setDescription("Set to true to unlock instead of lock")
+        .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("tag")
+    .setDescription("Assign or clear a custom tag on a card (e.g. fav, fs, work)")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("tag")
+        .setDescription("Tag name (leave blank or 'clear' to remove)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("jobboard")
+    .setDescription("Manage your 5-slot Worker Team to boost k!work Gold & Ink payouts")
+    .addSubcommand((sub) =>
+      sub.setName("view").setDescription("View your 5 Worker Slots and projected shift payout")
+    )
+    .addSubcommand((sub) =>
+      sub.setName("auto").setDescription("Auto-fill all 5 slots with your highest-Effort cards")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("set")
+        .setDescription("Assign a card to a specific Worker Slot (1–5)")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("slot")
+            .setDescription("Worker slot (1–5)")
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(5)
+        )
+        .addStringOption((opt) =>
+          opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("remove")
+        .setDescription("Clear a card from a Worker Slot (1–5)")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("slot")
+            .setDescription("Worker slot (1–5)")
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(5)
+        )
+    ),
+  new SlashCommandBuilder()
+    .setName("give")
+    .setDescription("Gift an unlocked card, Gold (e.g. 250g), or Drop Tickets (e.g. 2t)")
+    .addUserOption((opt) =>
+      opt.setName("user").setDescription("Recipient collector").setRequired(true)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("item")
+        .setDescription("Card code, Gold (250g), or Tickets (2t)")
+        .setRequired(true)
+        .setMaxLength(32)
+    ),
+  new SlashCommandBuilder()
+    .setName("trade")
+    .setDescription("Start or manage a two-sided player trade with Confirm/Cancel buttons")
+    .addSubcommand((sub) =>
+      sub
+        .setName("start")
+        .setDescription("Open a trade window with another collector")
+        .addUserOption((opt) =>
+          opt.setName("user").setDescription("Collector to trade with").setRequired(true)
+        )
+    )
+    .addSubcommand((sub) => sub.setName("view").setDescription("Inspect your active trade window"))
+    .addSubcommand((sub) =>
+      sub
+        .setName("add")
+        .setDescription("Add an unlocked card to your trade offer")
+        .addStringOption((opt) =>
+          opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("remove")
+        .setDescription("Remove a card from your trade offer")
+        .addStringOption((opt) =>
+          opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("gold")
+        .setDescription("Set the Gold amount in your trade offer")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("amount")
+            .setDescription("Gold amount (0 to clear)")
+            .setRequired(true)
+            .setMinValue(0)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("tickets")
+        .setDescription("Set the Drop Tickets in your trade offer")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("amount")
+            .setDescription("Drop Ticket count (0 to clear)")
+            .setRequired(true)
+            .setMinValue(0)
+        )
+    )
+    .addSubcommand((sub) => sub.setName("confirm").setDescription("Confirm your active trade"))
+    .addSubcommand((sub) => sub.setName("cancel").setDescription("Cancel your active trade")),
+  new SlashCommandBuilder()
+    .setName("shop")
+    .setDescription("Browse the KAGERA Shop for Frames, Morph Vials, Aura Scrolls & Boosters")
+    .addStringOption((opt) =>
+      opt
+        .setName("section")
+        .setDescription("Shop section")
+        .setRequired(false)
+        .addChoices(
+          { name: "Boosters & Tickets", value: "boosters" },
+          { name: "Collector Frames", value: "frames" },
+          { name: "Vials, Scrolls & Orbs", value: "consumables" }
+        )
+    ),
+  new SlashCommandBuilder()
+    .setName("buy")
+    .setDescription("Purchase an item or craft a Frame from the KAGERA Shop")
+    .addStringOption((opt) =>
+      opt
+        .setName("item")
+        .setDescription("Shop item name or ID (e.g. drop_pass, frame_sakura)")
+        .setRequired(true)
+        .setMaxLength(64)
+    ),
+  new SlashCommandBuilder()
+    .setName("upgrade")
+    .setDescription("Polish a card to the next star tier using Gold, Star Dust & Ink Essence")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code to polish").setRequired(true).setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("frame")
+    .setDescription("Equip an owned Frame onto a card or unbind with a Swap Orb")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("frame")
+        .setDescription("Frame name/ID, or 'remove' to unbind")
+        .setRequired(false)
+        .setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("morph")
+    .setDescription("Apply a Color Morph to a card using a Standard or Mystic Morph Vial")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt.setName("morph").setDescription("Morph preset name").setRequired(true).setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("aura")
+    .setDescription("Equip or inscribe an Aura onto a card (or 'remove' to unbind)")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("aura")
+        .setDescription("Aura preset name or 'remove'")
+        .setRequired(true)
+        .setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("leaderboard")
+    .setDescription("View top KAGERA collectors across Effort, 5★ Mints, Gold, Streaks & Vaults")
+    .addStringOption((opt) =>
+      opt
+        .setName("category")
+        .setDescription("Ranking category")
+        .setRequired(false)
+        .addChoices(
+          { name: "Total Effort", value: "effort" },
+          { name: "5★ Natural Mints", value: "mints" },
+          { name: "Richest Gold", value: "gold" },
+          { name: "Daily Streaks", value: "streak" },
+          { name: "Largest Vaults", value: "cards" }
+        )
+    ),
+  new SlashCommandBuilder()
+    .setName("market")
+    .setDescription("Browse, buy, or cancel cards on the Player Marketplace")
+    .addSubcommand((sub) =>
+      sub
+        .setName("browse")
+        .setDescription("Browse active player listings")
+        .addStringOption((opt) =>
+          opt
+            .setName("search")
+            .setDescription("Optional character, series, or card code filter")
+            .setRequired(false)
+            .setMaxLength(48)
+        )
+    )
+    .addSubcommand((sub) => sub.setName("mine").setDescription("View your active Market listings"))
+    .addSubcommand((sub) =>
+      sub
+        .setName("buy")
+        .setDescription("Buy a listed card with Gold")
+        .addStringOption((opt) =>
+          opt
+            .setName("target")
+            .setDescription("Listing ID or card code")
+            .setRequired(true)
+            .setMaxLength(32)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("cancel")
+        .setDescription("Cancel one of your active Market listings")
+        .addStringOption((opt) =>
+          opt
+            .setName("target")
+            .setDescription("Listing ID or card code")
+            .setRequired(true)
+            .setMaxLength(32)
+        )
+    ),
+  new SlashCommandBuilder()
+    .setName("sell")
+    .setDescription("List one of your unlocked cards for sale on the Player Marketplace")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code to list").setRequired(true).setMaxLength(16)
+    )
+    .addIntegerOption((opt) =>
+      opt
+        .setName("price")
+        .setDescription("Asking price in Gold (10–1,000,000)")
+        .setRequired(true)
+        .setMinValue(10)
+        .setMaxValue(1_000_000)
     ),
 ].map((cmd) => cmd.toJSON());
 
@@ -822,10 +1162,11 @@ export async function handleViewCommand(
 export function handleCollectionCommand(
   db: KageraDatabase,
   userId: string,
-  options: { sort?: CollectionSortMode; now?: number } = {}
+  options: { sort?: CollectionSortMode; filter?: string; now?: number } = {}
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
   const sort: CollectionSortMode = options.sort ?? "print";
+  const rawFilter = (options.filter ?? "").trim().toLowerCase();
   const state = getFullState(db, userId, now);
 
   if (state.cards.length === 0) {
@@ -839,7 +1180,29 @@ export function handleCollectionCommand(
     };
   }
 
-  const sorted = [...state.cards].sort((a, b) => {
+  let filteredCards = state.cards;
+  let filterBadge = "";
+  if (rawFilter === "locked" || rawFilter === "lock") {
+    filteredCards = state.cards.filter((c) => Boolean(c.isLocked));
+    filterBadge = " · Locked";
+  } else if (rawFilter.startsWith("tag:") || rawFilter.startsWith("#")) {
+    const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
+    filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
+    filterBadge = ` · #${tagQuery}`;
+  }
+
+  if (filteredCards.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
+        .setDescription(
+          `No cards in your collection matched \`${rawFilter}\`. Use \`k!lock <code>\` or \`k!tag <code> <name>\` to organize cards.`
+        ),
+    };
+  }
+
+  const sorted = [...filteredCards].sort((a, b) => {
     if (sort === "print") {
       if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
       if (b.stars !== a.stars) return b.stars - a.stars;
@@ -858,29 +1221,32 @@ export function handleCollectionCommand(
     const ch = getCharacterById(card.characterId);
     const ogTag = isOgCode(card.code) ? " `OG`" : "";
     const mintTag = card.isNaturalMint ? " ✦" : "";
+    const lockIcon = card.isLocked ? " 🔒" : "";
+    const marketIcon = card.isListedOnMarket ? " 🏪" : "";
+    const tagBadge = card.tag ? ` \`#${card.tag}\`` : "";
     const printBadge = card.printNumber <= 9 ? `**#${card.printNumber}**` : `#${card.printNumber}`;
     const cosmeticsCount =
       (card.frameInstanceId ? 1 : 0) +
       (card.auraInstanceId ? 1 : 0) +
       (card.cosmetics.morph !== "default_silver" ? 1 : 0);
     const cosmeticTag = cosmeticsCount > 0 ? ` · ✧${cosmeticsCount}` : "";
-    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${cosmeticTag}`;
+    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockIcon}${marketIcon} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}${cosmeticTag}`;
   });
 
   const sortLabel =
     sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
   const footerNote =
-    state.cards.length > displaySlice.length
-      ? `Showing top ${displaySlice.length} of ${state.cards.length} cards (${sortLabel}) · Use /view <code> to inspect any card`
-      : `${state.cards.length} card${state.cards.length === 1 ? "" : "s"} (${sortLabel}) · ✦ = Natural Mint · Use /view <code>`;
+    filteredCards.length > displaySlice.length
+      ? `Showing top ${displaySlice.length} of ${filteredCards.length} cards (${sortLabel}) · Use /view <code> to inspect any card`
+      : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · ✦ = Natural Mint · 🔒 = Locked · Use /view <code>`;
 
   const chartFilename = "star-distribution.png";
-  const chartBuffer = renderStarDistributionChartPng(state.cards);
+  const chartBuffer = renderStarDistributionChartPng(filteredCards);
 
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle(`KAGERA Collection · ${state.cards.length} Card${state.cards.length === 1 ? "" : "s"}`)
+      .setTitle(`KAGERA Collection${filterBadge} · ${filteredCards.length} Card${filteredCards.length === 1 ? "" : "s"}`)
       .setDescription(lines.join("\n"))
       .setImage(`attachment://${chartFilename}`)
       .setFooter({ text: footerNote }),
@@ -903,11 +1269,22 @@ export function handleBurnCommand(
   db: KageraDatabase,
   userId: string,
   rawCode: string,
-  _now: number = Date.now()
+  now: number = Date.now()
 ): DiscordCommandReply {
   const cleaned = rawCode.trim();
   if (!cleaned) {
-    return errorReply("Missing Code", "Specify the card code you want to burn (e.g. `/burn k7m`).");
+    return errorReply(
+      "Missing Code",
+      "Specify a card code (`k!b k7m`), multiple codes (`k!b c1 c2`), or `k!b dupes`."
+    );
+  }
+
+  const tokens = cleaned.split(/[\s,]+/).filter(Boolean);
+  const isDupesKeyword =
+    tokens.length === 1 &&
+    ["dupes", "dupe", "duplicates", "low", "quick"].includes(tokens[0].toLowerCase());
+  if (tokens.length > 1 || isDupesKeyword) {
+    return handleMultiBurnCommand(db, userId, cleaned, now);
   }
 
   const existing = getCardByCode(db, cleaned);
@@ -916,6 +1293,18 @@ export function handleBurnCommand(
   }
 
   const { card } = existing;
+  if (card.isLocked) {
+    return errorReply(
+      "Card Is Locked",
+      `Card [${card.code}] is locked 🔒. Run \`k!unlock ${card.code}\` before burning.`
+    );
+  }
+  if (card.isListedOnMarket) {
+    return errorReply(
+      "Card Listed on Market",
+      `Card [${card.code}] is currently listed on the Marketplace. Cancel it with \`k!mcancel ${card.code}\` first.`
+    );
+  }
   if (card.frameInstanceId || card.auraInstanceId) {
     return errorReply(
       "Cannot Burn Card",
@@ -2361,13 +2750,17 @@ export function handleWorkCommand(
     }
     const bonusLine =
       bonusBits.length > 0 ? `\n✨ **Collection Bonus:** ${bonusBits.join(" · ")}` : "";
+    const workerLine =
+      res.workerCount > 0
+        ? `\n💼 **Job Board (${res.workerCount}/5 · ${res.payout.workerEffortTotal.toLocaleString()} Effort):** +${res.payout.workerBonusGold} Gold · +${res.payout.workerBonusInk} Ink`
+        : `\n💡 *Assign up to 5 workers with \`${PREFIX_COMMAND_TOKEN}jb auto\` to earn bonus shift payouts!*`;
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
       .setTitle("💼 Collector Shift Complete")
       .setDescription(
         `${formatOwnerDisplay(userId)} completed a collector shift!\n\n` +
-          `🪙 **+${res.payout.gold.toLocaleString()} Gold** · 🖋️ **+${res.payout.inkEssence} Ink Essence**${bonusLine}`
+          `🪙 **+${res.payout.gold.toLocaleString()} Gold** · 🖋️ **+${res.payout.inkEssence} Ink Essence**${bonusLine}${workerLine}`
       )
       .setFooter({
         text: `Next shift ready in ${formatDurationMs(WORK_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm work for a ping`,
@@ -2532,9 +2925,12 @@ function parseDiscordUserIdArg(rawArg: string): string | null {
 
 export type ParsedPrefixCommand =
   | { command: "drop"; useDropPass: boolean }
-  | { command: "collection"; sort: CollectionSortMode }
+  | { command: "collection"; sort: CollectionSortMode; filter: string }
   | { command: "view"; code: string }
   | { command: "burn"; code: string }
+  | { command: "multiburn"; args: string }
+  | { command: "lock"; code: string; locked: boolean }
+  | { command: "tag"; code: string; tag: string }
   | { command: "inventory"; tab: InventoryTab }
   | { command: "daily" }
   | { command: "wishlist_add"; query: string }
@@ -2549,23 +2945,39 @@ export type ParsedPrefixCommand =
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
   | { command: "minigame" }
+  | { command: "jobboard"; args: string }
+  | { command: "give"; targetUserId: string | null; itemArg: string }
+  | { command: "trade"; args: string }
+  | { command: "shop"; section: ShopSectionTab }
+  | { command: "buy"; query: string }
+  | { command: "upgrade"; code: string }
+  | { command: "frame"; code: string; query: string }
+  | { command: "morph"; code: string; query: string }
+  | { command: "aura"; code: string; query: string }
+  | { command: "leaderboard"; category: LeaderboardCategory }
+  | { command: "market"; query: string }
+  | { command: "sell"; code: string; price: string }
+  | { command: "mbuy"; target: string }
+  | { command: "mcancel"; target: string }
   | { command: "help"; query: string };
 
 const HELP_TAB_BUTTONS: readonly { id: HelpTab; label: string }[] = [
   { id: "all", label: "All" },
   { id: "cards", label: "Cards" },
-  { id: "info", label: "Info" },
+  { id: "info", label: "Info & Style" },
   { id: "economy", label: "Economy" },
+  { id: "social", label: "Social" },
   { id: "utility", label: "Timers" },
 ];
 
-function buildHelpTabButtons(userId: string, activeTab: HelpTab): DiscordButtonSpec[] {
-  return HELP_TAB_BUTTONS.map((tab) => ({
+function buildHelpTabButtonRows(userId: string, activeTab: HelpTab): DiscordButtonSpec[][] {
+  const allButtons = HELP_TAB_BUTTONS.map((tab) => ({
     customId: `${HELP_TAB_PREFIX}:${userId}:${tab.id}`,
     label: tab.label,
     disabled: tab.id === activeTab,
-    style: tab.id === activeTab ? "primary" : "secondary",
+    style: (tab.id === activeTab ? "primary" : "secondary") as DiscordButtonSpec["style"],
   }));
+  return [allButtons.slice(0, 3), allButtons.slice(3)];
 }
 
 export function handleHelpCommand(
@@ -2640,12 +3052,12 @@ export function handleHelpCommand(
           return `${shortToken} — ${c.name}${cdTag}`;
         })
         .join("\n");
-      embed.addFields({ name: cat.label, value, inline: false });
+      embed.addFields({ name: cat.label, value: value.slice(0, 1024), inline: false });
     }
 
     return {
       embed,
-      buttons: buildHelpTabButtons(userId, "all"),
+      buttonRows: buildHelpTabButtonRows(userId, "all"),
     };
   }
 
@@ -2665,11 +3077,11 @@ export function handleHelpCommand(
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
       .setTitle(`KAGERA Commands — ${categoryMeta.label}`)
-      .setDescription(lines.join("\n\n"))
+      .setDescription(lines.join("\n\n").slice(0, 4000))
       .setFooter({
         text: `Active prefix: ${prefix} · Use ${prefix}help <command> for details`,
       }),
-    buttons: buildHelpTabButtons(userId, activeTab),
+    buttonRows: buildHelpTabButtonRows(userId, activeTab),
   };
 }
 
@@ -2686,11 +3098,21 @@ export function handleHelpTabButton(
     rawTab !== "cards" &&
     rawTab !== "info" &&
     rawTab !== "economy" &&
+    rawTab !== "social" &&
     rawTab !== "utility"
   ) {
     return null;
   }
   return handleHelpCommand(db, userId, rawTab);
+}
+
+function parseLeaderboardCategoryArg(raw: string): LeaderboardCategory {
+  const q = raw.trim().toLowerCase();
+  if (q === "mint" || q === "mints" || q === "5" || q === "5star") return "mints";
+  if (q === "gold" || q === "g" || q === "rich" || q === "bal") return "gold";
+  if (q === "streak" || q === "streaks" || q === "daily") return "streak";
+  if (q === "cards" || q === "card" || q === "vault" || q === "collection") return "cards";
+  return "effort";
 }
 
 export function parsePrefixCommand(
@@ -2709,7 +3131,9 @@ export function parsePrefixCommand(
 
   const alias = match[1].toLowerCase();
   const rest = (match[2] ?? "").trim();
-  const firstArg = rest.split(/\s+/)[0] ?? "";
+  const tokens = rest.split(/\s+/).filter(Boolean);
+  const firstArg = tokens[0] ?? "";
+  const afterFirstArg = tokens.slice(1).join(" ");
 
   switch (alias) {
     case "d":
@@ -2723,19 +3147,41 @@ export function parsePrefixCommand(
     case "col":
     case "coll":
     case "collection": {
-      const argLower = firstArg.toLowerCase();
-      const sort: CollectionSortMode =
-        argLower === "stars" || argLower === "recent" || argLower === "print"
-          ? argLower
-          : "print";
-      return { command: "collection", sort };
+      let sort: CollectionSortMode = "print";
+      let filter = "";
+      for (const tok of tokens) {
+        const lower = tok.toLowerCase();
+        if (lower === "stars" || lower === "recent" || lower === "print") {
+          sort = lower;
+        } else if (lower === "locked" || lower === "lock" || lower.startsWith("tag:") || lower.startsWith("#")) {
+          filter = lower;
+        }
+      }
+      return { command: "collection", sort, filter };
     }
     case "v":
     case "view":
       return { command: "view", code: firstArg.slice(0, 16) };
     case "b":
     case "burn":
-      return { command: "burn", code: firstArg.slice(0, 16) };
+      return { command: "burn", code: rest.slice(0, 160) };
+    case "mb":
+    case "multiburn":
+    case "qburn":
+    case "quickburn":
+      return {
+        command: "multiburn",
+        args: (alias === "qburn" || alias === "quickburn") && !rest ? "dupes" : rest.slice(0, 160),
+      };
+    case "lock":
+    case "lk":
+      return { command: "lock", code: firstArg.slice(0, 16), locked: true };
+    case "unlock":
+    case "ulk":
+      return { command: "lock", code: firstArg.slice(0, 16), locked: false };
+    case "tag":
+    case "t":
+      return { command: "tag", code: firstArg.slice(0, 16), tag: afterFirstArg.slice(0, 24) };
     case "i":
     case "inv":
     case "bag":
@@ -2808,6 +3254,67 @@ export function parsePrefixCommand(
     case "game":
     case "trivia":
       return { command: "minigame" };
+    case "jb":
+    case "jobboard":
+    case "jobs":
+    case "workers":
+      return { command: "jobboard", args: rest.slice(0, 64) };
+    case "give":
+    case "gift":
+      return {
+        command: "give",
+        targetUserId: parseDiscordUserIdArg(firstArg),
+        itemArg: afterFirstArg.slice(0, 32),
+      };
+    case "trade":
+    case "tr":
+      return { command: "trade", args: rest.slice(0, 64) };
+    case "shop":
+    case "sh":
+    case "store": {
+      const argLower = firstArg.toLowerCase();
+      const section: ShopSectionTab =
+        argLower === "frames" || argLower === "frame"
+          ? "frames"
+          : argLower === "consumables" || argLower === "vials" || argLower === "scrolls"
+            ? "consumables"
+            : "boosters";
+      return { command: "shop", section };
+    }
+    case "buy":
+    case "craft":
+      return { command: "buy", query: rest.slice(0, 64) };
+    case "upgrade":
+    case "up":
+    case "polish":
+      return { command: "upgrade", code: firstArg.slice(0, 16) };
+    case "frame":
+    case "fr":
+      return { command: "frame", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
+    case "morph":
+    case "mo":
+      return { command: "morph", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
+    case "aura":
+    case "au":
+      return { command: "aura", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
+    case "lb":
+    case "top":
+    case "leaderboard":
+    case "ranks":
+      return { command: "leaderboard", category: parseLeaderboardCategoryArg(firstArg) };
+    case "market":
+    case "mk":
+    case "ah":
+      return { command: "market", query: rest.slice(0, 48) };
+    case "sell":
+    case "list":
+      return { command: "sell", code: firstArg.slice(0, 16), price: tokens[1] ?? "" };
+    case "mbuy":
+    case "marketbuy":
+      return { command: "mbuy", target: firstArg.slice(0, 32) };
+    case "mcancel":
+    case "unlist":
+      return { command: "mcancel", target: firstArg.slice(0, 32) };
     case "h":
     case "help":
     case "commands":
@@ -2864,6 +3371,7 @@ export async function handlePrefixMessage(
     case "collection":
       return handleCollectionCommand(db, userId, {
         sort: parsed.sort,
+        filter: parsed.filter,
         now: options.now,
       });
     case "view":
@@ -2872,6 +3380,12 @@ export async function handlePrefixMessage(
       });
     case "burn":
       return handleBurnCommand(db, userId, parsed.code, options.now);
+    case "multiburn":
+      return handleMultiBurnCommand(db, userId, parsed.args, options.now);
+    case "lock":
+      return handleLockCommand(db, userId, parsed.code, parsed.locked, options.now);
+    case "tag":
+      return handleTagCommand(db, userId, parsed.code, parsed.tag, options.now);
     case "inventory":
       return handleInventoryCommand(db, userId, options.now, parsed.tab);
     case "daily":
@@ -2916,6 +3430,34 @@ export async function handlePrefixMessage(
         now: options.now,
         randomFn: options.randomFn,
       });
+    case "jobboard":
+      return handleJobBoardCommand(db, userId, parsed.args, options.now);
+    case "give":
+      return handleGiveCommand(db, userId, parsed.targetUserId, parsed.itemArg, options.now);
+    case "trade":
+      return handleTradeCommand(db, userId, parsed.args, null, options.now);
+    case "shop":
+      return handleShopCommand(db, userId, parsed.section, options.now);
+    case "buy":
+      return handleBuyCommand(db, userId, parsed.query, options.now);
+    case "upgrade":
+      return handleUpgradeCommand(db, userId, parsed.code, options.now);
+    case "frame":
+      return handleFrameCommand(db, userId, parsed.code, parsed.query, options.now);
+    case "morph":
+      return handleMorphCommand(db, userId, parsed.code, parsed.query, options.now);
+    case "aura":
+      return handleAuraCommand(db, userId, parsed.code, parsed.query, options.now);
+    case "leaderboard":
+      return handleLeaderboardCommand(db, userId, parsed.category, options.now);
+    case "market":
+      return handleMarketCommand(db, userId, parsed.query);
+    case "sell":
+      return handleSellCommand(db, userId, parsed.code, parsed.price, options.now);
+    case "mbuy":
+      return handleMarketBuyCommand(db, userId, parsed.target, options.now);
+    case "mcancel":
+      return handleMarketCancelCommand(db, userId, parsed.target, options.now);
     case "help":
       return handleHelpCommand(db, userId, parsed.query);
   }

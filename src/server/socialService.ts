@@ -1,0 +1,1204 @@
+import crypto from "node:crypto";
+import { computeCardStats } from "../web/engine/cardStats";
+import {
+  JOB_BOARD_SLOT_COUNT,
+  type WorkPayout,
+  calculateWorkPayout,
+  computeEffectiveDailyStreak,
+} from "../web/engine/economy";
+import type { GachaState, OwnedCard } from "../web/engine/gacha";
+import type { KageraDatabase } from "./db";
+import {
+  DEFAULT_PLAYER_ID,
+  EconomyError,
+  addItemQty,
+  consumeItemQty,
+  ensureUserExists,
+  getCardByCode,
+  getFullState,
+  getItemQty,
+} from "./economyService";
+
+// ---------------------------------------------------------------------------
+// Shared atomic card ownership transfer (used by Give, Trade, and Marketplace)
+// ---------------------------------------------------------------------------
+
+function isCardListedOnMarket(db: KageraDatabase, cardCode: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 FROM market_listings WHERE card_code = ? AND status = 'active'`)
+    .get(cardCode);
+  return Boolean(row);
+}
+
+function transferCardOwnershipInternal(
+  db: KageraDatabase,
+  cardCode: string,
+  fromUserId: string,
+  toUserId: string,
+  options: { allowListedMarketTransfer?: boolean } = {}
+): void {
+  const row = db
+    .prepare(
+      `SELECT code, owner_id, frame_instance_id, aura_instance_id, is_locked
+       FROM cards WHERE LOWER(code) = LOWER(?)`
+    )
+    .get(cardCode) as
+    | {
+        code: string;
+        owner_id: string;
+        frame_instance_id: string | null;
+        aura_instance_id: string | null;
+        is_locked: number;
+      }
+    | undefined;
+
+  if (!row || row.owner_id !== fromUserId) {
+    throw new EconomyError(404, `Card [${cardCode}] is not owned by the sender.`);
+  }
+  if (row.is_locked === 1) {
+    throw new EconomyError(400, `Card [${row.code}] is locked. Unlock it before transferring.`);
+  }
+  if (!options.allowListedMarketTransfer && isCardListedOnMarket(db, row.code)) {
+    throw new EconomyError(
+      400,
+      `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing first.`
+    );
+  }
+
+  // Remove from previous owner's job board and clear personal tag/lock
+  db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(row.code);
+
+  // Transfer any equipped physical cosmetic instances along with the card
+  if (row.frame_instance_id) {
+    db.prepare(`UPDATE cosmetic_instances SET owner_id = ? WHERE id = ?`).run(
+      toUserId,
+      row.frame_instance_id
+    );
+  }
+  if (row.aura_instance_id) {
+    db.prepare(`UPDATE cosmetic_instances SET owner_id = ? WHERE id = ?`).run(
+      toUserId,
+      row.aura_instance_id
+    );
+  }
+
+  db.prepare(
+    `UPDATE cards
+     SET owner_id = ?, tag = NULL, is_locked = 0
+     WHERE code = ? AND owner_id = ?`
+  ).run(toUserId, row.code, fromUserId);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Card Tags & Burn Lock (k!tag, k!lock, k!unlock)
+// ---------------------------------------------------------------------------
+
+export function validateCardTag(rawTag: string | null | undefined): string | null {
+  if (rawTag == null) return null;
+  const cleaned = rawTag.trim().toLowerCase().replace(/^#+/, "");
+  if (!cleaned || cleaned === "none" || cleaned === "clear" || cleaned === "remove") {
+    return null;
+  }
+  if (cleaned.length > 20) {
+    throw new EconomyError(400, "Tag must be 20 characters or fewer.");
+  }
+  if (!/^[a-z0-9_-]+$/.test(cleaned)) {
+    throw new EconomyError(
+      400,
+      "Tag can only contain letters, numbers, dashes (-), and underscores (_)."
+    );
+  }
+  return cleaned;
+}
+
+export function setCardLockTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  rawCardCode: string,
+  locked: boolean,
+  now: number = Date.now()
+): { state: GachaState; card: OwnedCard; locked: boolean } {
+  const cleaned = rawCardCode.trim();
+  if (!cleaned) {
+    throw new EconomyError(400, "Provide a card code.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const row = db
+      .prepare(`SELECT code FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`)
+      .get(cleaned, userId) as { code: string } | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
+    }
+    if (locked && isCardListedOnMarket(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is listed on the Marketplace. Cancel the listing before locking.`
+      );
+    }
+
+    db.prepare(`UPDATE cards SET is_locked = ? WHERE code = ? AND owner_id = ?`).run(
+      locked ? 1 : 0,
+      row.code,
+      userId
+    );
+    return row.code;
+  });
+
+  const code = tx();
+  const state = getFullState(db, userId, now);
+  const card = state.cards.find((c) => c.code === code)!;
+  return { state, card, locked };
+}
+
+export function setCardTagTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  rawCardCode: string,
+  rawTag: string | null | undefined,
+  now: number = Date.now()
+): { state: GachaState; card: OwnedCard; tag: string | null } {
+  const cleaned = rawCardCode.trim();
+  if (!cleaned) {
+    throw new EconomyError(400, "Provide a card code.");
+  }
+  const normalizedTag = validateCardTag(rawTag);
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const row = db
+      .prepare(`SELECT code FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`)
+      .get(cleaned, userId) as { code: string } | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
+    }
+
+    db.prepare(`UPDATE cards SET tag = ? WHERE code = ? AND owner_id = ?`).run(
+      normalizedTag,
+      row.code,
+      userId
+    );
+    return row.code;
+  });
+
+  const code = tx();
+  const state = getFullState(db, userId, now);
+  const card = state.cards.find((c) => c.code === code)!;
+  return { state, card, tag: normalizedTag };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Job Board / Worker Slots (k!jb / k!jobboard)
+// ---------------------------------------------------------------------------
+
+export interface JobBoardSlotEntry {
+  slotIndex: number;
+  card: OwnedCard | null;
+  effort: number;
+  toughness: number;
+  quickness: number;
+  style: number;
+  grade: string | null;
+}
+
+export interface JobBoardSummary {
+  slots: JobBoardSlotEntry[];
+  assignedCount: number;
+  totalEffort: number;
+  projectedPayout: WorkPayout;
+}
+
+export function getJobBoardSummary(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): JobBoardSummary {
+  const state = getFullState(db, userId, now);
+  const cardMap = new Map(state.cards.map((c) => [c.code, c]));
+  const rawSlots = state.jobBoardSlots ?? Array.from({ length: JOB_BOARD_SLOT_COUNT }, () => null);
+
+  let totalEffort = 0;
+  let assignedCount = 0;
+  const slots: JobBoardSlotEntry[] = [];
+
+  for (let i = 0; i < JOB_BOARD_SLOT_COUNT; i++) {
+    const code = rawSlots[i] ?? null;
+    const card = code ? cardMap.get(code) ?? null : null;
+    if (card) {
+      const stats = computeCardStats(card);
+      totalEffort += stats.effort;
+      assignedCount += 1;
+      slots.push({
+        slotIndex: i,
+        card,
+        effort: stats.effort,
+        toughness: stats.toughness,
+        quickness: stats.quickness,
+        style: stats.style,
+        grade: stats.overallGrade,
+      });
+    } else {
+      slots.push({
+        slotIndex: i,
+        card: null,
+        effort: 0,
+        toughness: 0,
+        quickness: 0,
+        style: 0,
+        grade: null,
+      });
+    }
+  }
+
+  const fiveStarCount = state.cards.filter((c) => c.stars === 5).length;
+  const projectedPayout = calculateWorkPayout(state.cards.length, fiveStarCount, totalEffort);
+
+  return {
+    slots,
+    assignedCount,
+    totalEffort,
+    projectedPayout,
+  };
+}
+
+export function assignJobBoardSlotTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  slotIndex: number,
+  rawCardCode: string,
+  now: number = Date.now()
+): { state: GachaState; jobBoard: JobBoardSummary } {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= JOB_BOARD_SLOT_COUNT) {
+    throw new EconomyError(400, `Worker slot must be between 1 and ${JOB_BOARD_SLOT_COUNT}.`);
+  }
+  const cleaned = rawCardCode.trim();
+  if (!cleaned) {
+    throw new EconomyError(400, "Provide a card code to assign.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const row = db
+      .prepare(`SELECT code FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`)
+      .get(cleaned, userId) as { code: string } | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
+    }
+    if (isCardListedOnMarket(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is listed on the Marketplace and cannot work on your Job Board.`
+      );
+    }
+
+    // Move card cleanly if already assigned to another slot
+    db.prepare(`DELETE FROM job_board_slots WHERE user_id = ? AND card_code = ?`).run(
+      userId,
+      row.code
+    );
+    db.prepare(
+      `INSERT INTO job_board_slots (user_id, slot_index, card_code, assigned_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, slot_index)
+       DO UPDATE SET card_code = excluded.card_code, assigned_at = excluded.assigned_at`
+    ).run(userId, slotIndex, row.code, now);
+  });
+
+  tx();
+  return {
+    state: getFullState(db, userId, now),
+    jobBoard: getJobBoardSummary(db, userId, now),
+  };
+}
+
+export function clearJobBoardSlotTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  slotIndex: number,
+  now: number = Date.now()
+): { state: GachaState; jobBoard: JobBoardSummary } {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= JOB_BOARD_SLOT_COUNT) {
+    throw new EconomyError(400, `Worker slot must be between 1 and ${JOB_BOARD_SLOT_COUNT}.`);
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(`DELETE FROM job_board_slots WHERE user_id = ? AND slot_index = ?`).run(
+      userId,
+      slotIndex
+    );
+  });
+
+  tx();
+  return {
+    state: getFullState(db, userId, now),
+    jobBoard: getJobBoardSummary(db, userId, now),
+  };
+}
+
+export function autoFillJobBoardTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): { state: GachaState; jobBoard: JobBoardSummary } {
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const state = getFullState(db, userId, now);
+    const eligible = state.cards
+      .filter((c) => !c.isListedOnMarket)
+      .map((card) => ({ card, effort: computeCardStats(card).effort }))
+      .sort(
+        (a, b) =>
+          b.effort - a.effort ||
+          b.card.stars - a.card.stars ||
+          a.card.printNumber - b.card.printNumber
+      )
+      .slice(0, JOB_BOARD_SLOT_COUNT);
+
+    db.prepare(`DELETE FROM job_board_slots WHERE user_id = ?`).run(userId);
+    const insert = db.prepare(
+      `INSERT INTO job_board_slots (user_id, slot_index, card_code, assigned_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    eligible.forEach((entry, idx) => {
+      insert.run(userId, idx, entry.card.code, now);
+    });
+  });
+
+  tx();
+  return {
+    state: getFullState(db, userId, now),
+    jobBoard: getJobBoardSummary(db, userId, now),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Player Trading & Gifting (k!give, k!trade)
+// ---------------------------------------------------------------------------
+
+export interface GiftResult {
+  kind: "card" | "gold" | "tickets";
+  senderId: string;
+  recipientId: string;
+  card?: OwnedCard;
+  amount?: number;
+}
+
+export function giveGiftTx(
+  db: KageraDatabase,
+  senderId: string,
+  recipientId: string,
+  payload: { cardCode?: string; gold?: number; tickets?: number },
+  now: number = Date.now()
+): GiftResult {
+  const cleanRecipient = recipientId.trim();
+  if (!cleanRecipient) {
+    throw new EconomyError(400, "Specify a valid recipient.");
+  }
+  if (cleanRecipient === senderId) {
+    throw new EconomyError(400, "You cannot gift items or cards to yourself.");
+  }
+
+  const tx = db.transaction((): GiftResult => {
+    ensureUserExists(db, senderId, now);
+    ensureUserExists(db, cleanRecipient, now);
+
+    if (payload.cardCode && payload.cardCode.trim().length > 0) {
+      const lookup = getCardByCode(db, payload.cardCode.trim());
+      if (!lookup || lookup.ownerId !== senderId) {
+        throw new EconomyError(404, `Card [${payload.cardCode.trim()}] was not found in your collection.`);
+      }
+      transferCardOwnershipInternal(db, lookup.card.code, senderId, cleanRecipient);
+      return {
+        kind: "card",
+        senderId,
+        recipientId: cleanRecipient,
+        card: lookup.card,
+      };
+    }
+
+    if (typeof payload.gold === "number" && payload.gold > 0) {
+      const amt = Math.floor(payload.gold);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > 10_000_000) {
+        throw new EconomyError(400, "Gold gift amount must be a positive whole number.");
+      }
+      consumeItemQty(db, senderId, "gold", amt, "Gold");
+      addItemQty(db, cleanRecipient, "gold", amt);
+      return { kind: "gold", senderId, recipientId: cleanRecipient, amount: amt };
+    }
+
+    if (typeof payload.tickets === "number" && payload.tickets > 0) {
+      const amt = Math.floor(payload.tickets);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > 10_000) {
+        throw new EconomyError(400, "Ticket gift amount must be a positive whole number.");
+      }
+      consumeItemQty(db, senderId, "tickets", amt, "Drop Tickets");
+      addItemQty(db, cleanRecipient, "tickets", amt);
+      return { kind: "tickets", senderId, recipientId: cleanRecipient, amount: amt };
+    }
+
+    throw new EconomyError(400, "Specify a card code, Gold amount (e.g. 200g), or Tickets (e.g. 2t).");
+  });
+
+  return tx();
+}
+
+export interface TradeRecord {
+  id: string;
+  initiatorId: string;
+  partnerId: string;
+  initiatorCards: string[];
+  partnerCards: string[];
+  initiatorGold: number;
+  partnerGold: number;
+  initiatorTickets: number;
+  partnerTickets: number;
+  initiatorConfirmed: boolean;
+  partnerConfirmed: boolean;
+  status: "open" | "completed" | "cancelled";
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface TradeRow {
+  id: string;
+  initiator_id: string;
+  partner_id: string;
+  initiator_cards_json: string;
+  partner_cards_json: string;
+  initiator_gold: number;
+  partner_gold: number;
+  initiator_tickets: number;
+  partner_tickets: number;
+  initiator_confirmed: number;
+  partner_confirmed: number;
+  status: "open" | "completed" | "cancelled";
+  created_at: number;
+  updated_at: number;
+}
+
+function mapTradeRow(row: TradeRow): TradeRecord {
+  const parseCodes = (raw: string): string[] => {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  return {
+    id: row.id,
+    initiatorId: row.initiator_id,
+    partnerId: row.partner_id,
+    initiatorCards: parseCodes(row.initiator_cards_json),
+    partnerCards: parseCodes(row.partner_cards_json),
+    initiatorGold: row.initiator_gold,
+    partnerGold: row.partner_gold,
+    initiatorTickets: row.initiator_tickets,
+    partnerTickets: row.partner_tickets,
+    initiatorConfirmed: row.initiator_confirmed === 1,
+    partnerConfirmed: row.partner_confirmed === 1,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function getTradeById(db: KageraDatabase, tradeId: string): TradeRecord | null {
+  const row = db
+    .prepare(`SELECT * FROM trades WHERE id = ?`)
+    .get(tradeId.trim()) as TradeRow | undefined;
+  return row ? mapTradeRow(row) : null;
+}
+
+export function getOpenTradeForUser(db: KageraDatabase, userId: string): TradeRecord | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM trades
+       WHERE status = 'open' AND (initiator_id = ? OR partner_id = ?)
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(userId, userId) as TradeRow | undefined;
+  return row ? mapTradeRow(row) : null;
+}
+
+export function createTradeTx(
+  db: KageraDatabase,
+  initiatorId: string,
+  partnerId: string,
+  now: number = Date.now()
+): TradeRecord {
+  const cleanPartner = partnerId.trim();
+  if (!cleanPartner) {
+    throw new EconomyError(400, "Mention a player to start a trade.");
+  }
+  if (cleanPartner === initiatorId) {
+    throw new EconomyError(400, "You cannot trade with yourself.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, initiatorId, now);
+    ensureUserExists(db, cleanPartner, now);
+
+    const existingMine = getOpenTradeForUser(db, initiatorId);
+    if (existingMine) {
+      throw new EconomyError(
+        409,
+        `You already have an open trade (\`${existingMine.id}\`). Finish or cancel it first.`
+      );
+    }
+    const existingPartner = getOpenTradeForUser(db, cleanPartner);
+    if (existingPartner) {
+      throw new EconomyError(
+        409,
+        `That player already has an open trade (\`${existingPartner.id}\`).`
+      );
+    }
+
+    const id = `tr_${crypto.randomBytes(4).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO trades (id, initiator_id, partner_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(id, initiatorId, cleanPartner, now, now);
+
+    return getTradeById(db, id)!;
+  });
+
+  return tx();
+}
+
+export function updateTradeOfferTx(
+  db: KageraDatabase,
+  tradeId: string,
+  actorId: string,
+  update: {
+    addCardCode?: string;
+    removeCardCode?: string;
+    gold?: number;
+    tickets?: number;
+  },
+  now: number = Date.now()
+): TradeRecord {
+  const tx = db.transaction(() => {
+    const trade = getTradeById(db, tradeId);
+    if (!trade) {
+      throw new EconomyError(404, "Trade not found.");
+    }
+    if (trade.status !== "open") {
+      throw new EconomyError(400, `Trade \`${trade.id}\` is already ${trade.status}.`);
+    }
+    const isInitiator = trade.initiatorId === actorId;
+    const isPartner = trade.partnerId === actorId;
+    if (!isInitiator && !isPartner) {
+      throw new EconomyError(403, "Only participants in this trade can modify offers.");
+    }
+
+    const myCards = [...(isInitiator ? trade.initiatorCards : trade.partnerCards)];
+    let myGold = isInitiator ? trade.initiatorGold : trade.partnerGold;
+    let myTickets = isInitiator ? trade.initiatorTickets : trade.partnerTickets;
+
+    if (update.addCardCode) {
+      const lookup = getCardByCode(db, update.addCardCode.trim());
+      if (!lookup || lookup.ownerId !== actorId) {
+        throw new EconomyError(404, `Card [${update.addCardCode.trim()}] was not found in your collection.`);
+      }
+      if (lookup.card.isLocked) {
+        throw new EconomyError(400, `Card [${lookup.card.code}] is locked. Unlock it before trading.`);
+      }
+      if (lookup.card.isListedOnMarket) {
+        throw new EconomyError(
+          400,
+          `Card [${lookup.card.code}] is listed on the Marketplace. Cancel its listing before trading.`
+        );
+      }
+      if (myCards.includes(lookup.card.code)) {
+        throw new EconomyError(400, `Card [${lookup.card.code}] is already in your trade offer.`);
+      }
+      if (myCards.length >= 10) {
+        throw new EconomyError(400, "You can offer up to 10 cards per trade.");
+      }
+      myCards.push(lookup.card.code);
+    }
+
+    if (update.removeCardCode) {
+      const target = update.removeCardCode.trim().toLowerCase();
+      const idx = myCards.findIndex((c) => c.toLowerCase() === target);
+      if (idx === -1) {
+        throw new EconomyError(404, `Card [${update.removeCardCode.trim()}] is not in your offer.`);
+      }
+      myCards.splice(idx, 1);
+    }
+
+    if (typeof update.gold === "number") {
+      const amt = Math.floor(update.gold);
+      if (!Number.isFinite(amt) || amt < 0 || amt > 10_000_000) {
+        throw new EconomyError(400, "Gold offer must be 0 or a positive whole number.");
+      }
+      const owned = getItemQty(db, actorId, "gold");
+      if (amt > owned) {
+        throw new EconomyError(400, `Insufficient Gold. Owned: ${owned.toLocaleString()}.`);
+      }
+      myGold = amt;
+    }
+
+    if (typeof update.tickets === "number") {
+      const amt = Math.floor(update.tickets);
+      if (!Number.isFinite(amt) || amt < 0 || amt > 10_000) {
+        throw new EconomyError(400, "Tickets offer must be 0 or a positive whole number.");
+      }
+      const owned = getItemQty(db, actorId, "tickets");
+      if (amt > owned) {
+        throw new EconomyError(400, `Insufficient Drop Tickets. Owned: ${owned}.`);
+      }
+      myTickets = amt;
+    }
+
+    // Security safeguard: any edit resets BOTH confirmations to prevent bait-and-switch
+    if (isInitiator) {
+      db.prepare(
+        `UPDATE trades
+         SET initiator_cards_json = ?, initiator_gold = ?, initiator_tickets = ?,
+             initiator_confirmed = 0, partner_confirmed = 0, updated_at = ?
+         WHERE id = ?`
+      ).run(JSON.stringify(myCards), myGold, myTickets, now, trade.id);
+    } else {
+      db.prepare(
+        `UPDATE trades
+         SET partner_cards_json = ?, partner_gold = ?, partner_tickets = ?,
+             initiator_confirmed = 0, partner_confirmed = 0, updated_at = ?
+         WHERE id = ?`
+      ).run(JSON.stringify(myCards), myGold, myTickets, now, trade.id);
+    }
+
+    return getTradeById(db, trade.id)!;
+  });
+
+  return tx();
+}
+
+export function confirmTradeTx(
+  db: KageraDatabase,
+  tradeId: string,
+  actorId: string,
+  now: number = Date.now()
+): { trade: TradeRecord; completed: boolean } {
+  const tx = db.transaction(() => {
+    const trade = getTradeById(db, tradeId);
+    if (!trade) {
+      throw new EconomyError(404, "Trade not found.");
+    }
+    if (trade.status !== "open") {
+      throw new EconomyError(400, `Trade \`${trade.id}\` is already ${trade.status}.`);
+    }
+    const isInitiator = trade.initiatorId === actorId;
+    const isPartner = trade.partnerId === actorId;
+    if (!isInitiator && !isPartner) {
+      throw new EconomyError(403, "Only participants in this trade can confirm it.");
+    }
+
+    const nextInitiatorConfirmed = isInitiator ? true : trade.initiatorConfirmed;
+    const nextPartnerConfirmed = isPartner ? true : trade.partnerConfirmed;
+
+    const totalItems =
+      trade.initiatorCards.length +
+      trade.partnerCards.length +
+      trade.initiatorGold +
+      trade.partnerGold +
+      trade.initiatorTickets +
+      trade.partnerTickets;
+
+    if (totalItems === 0) {
+      throw new EconomyError(400, "Add at least one card, Gold, or Ticket before confirming.");
+    }
+
+    if (!nextInitiatorConfirmed || !nextPartnerConfirmed) {
+      db.prepare(
+        `UPDATE trades
+         SET initiator_confirmed = ?, partner_confirmed = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(nextInitiatorConfirmed ? 1 : 0, nextPartnerConfirmed ? 1 : 0, now, trade.id);
+      return { trade: getTradeById(db, trade.id)!, completed: false };
+    }
+
+    // Both confirmed — execute atomic swap inside this transaction
+    if (trade.initiatorGold > 0) {
+      consumeItemQty(db, trade.initiatorId, "gold", trade.initiatorGold, "Gold");
+      addItemQty(db, trade.partnerId, "gold", trade.initiatorGold);
+    }
+    if (trade.partnerGold > 0) {
+      consumeItemQty(db, trade.partnerId, "gold", trade.partnerGold, "Gold");
+      addItemQty(db, trade.initiatorId, "gold", trade.partnerGold);
+    }
+    if (trade.initiatorTickets > 0) {
+      consumeItemQty(db, trade.initiatorId, "tickets", trade.initiatorTickets, "Drop Tickets");
+      addItemQty(db, trade.partnerId, "tickets", trade.initiatorTickets);
+    }
+    if (trade.partnerTickets > 0) {
+      consumeItemQty(db, trade.partnerId, "tickets", trade.partnerTickets, "Drop Tickets");
+      addItemQty(db, trade.initiatorId, "tickets", trade.partnerTickets);
+    }
+
+    for (const code of trade.initiatorCards) {
+      transferCardOwnershipInternal(db, code, trade.initiatorId, trade.partnerId);
+    }
+    for (const code of trade.partnerCards) {
+      transferCardOwnershipInternal(db, code, trade.partnerId, trade.initiatorId);
+    }
+
+    db.prepare(
+      `UPDATE trades
+       SET initiator_confirmed = 1, partner_confirmed = 1, status = 'completed', updated_at = ?
+       WHERE id = ?`
+    ).run(now, trade.id);
+
+    return { trade: getTradeById(db, trade.id)!, completed: true };
+  });
+
+  return tx();
+}
+
+export function cancelTradeTx(
+  db: KageraDatabase,
+  tradeId: string,
+  actorId: string,
+  now: number = Date.now()
+): TradeRecord {
+  const tx = db.transaction(() => {
+    const trade = getTradeById(db, tradeId);
+    if (!trade) {
+      throw new EconomyError(404, "Trade not found.");
+    }
+    if (trade.status !== "open") {
+      throw new EconomyError(400, `Trade \`${trade.id}\` is already ${trade.status}.`);
+    }
+    if (trade.initiatorId !== actorId && trade.partnerId !== actorId) {
+      throw new EconomyError(403, "Only participants in this trade can cancel it.");
+    }
+    db.prepare(`UPDATE trades SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(
+      now,
+      trade.id
+    );
+    return getTradeById(db, trade.id)!;
+  });
+  return tx();
+}
+
+// ---------------------------------------------------------------------------
+// 4. Player Marketplace (k!market, k!sell, k!mbuy, k!mcancel)
+// ---------------------------------------------------------------------------
+
+export interface MarketListingEntry {
+  id: string;
+  cardCode: string;
+  sellerId: string;
+  priceGold: number;
+  status: "active" | "sold" | "cancelled";
+  buyerId: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+  card: OwnedCard;
+  effort: number;
+}
+
+export function getActiveMarketListings(
+  db: KageraDatabase,
+  options: { sellerId?: string; query?: string; limit?: number } = {}
+): MarketListingEntry[] {
+  const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+  const rows = options.sellerId
+    ? (db
+        .prepare(
+          `SELECT id, card_code, seller_id, price_gold, status, buyer_id, created_at, resolved_at
+           FROM market_listings
+           WHERE status = 'active' AND seller_id = ?
+           ORDER BY created_at DESC LIMIT ?`
+        )
+        .all(options.sellerId, limit) as {
+        id: string;
+        card_code: string;
+        seller_id: string;
+        price_gold: number;
+        status: "active" | "sold" | "cancelled";
+        buyer_id: string | null;
+        created_at: number;
+        resolved_at: number | null;
+      }[])
+    : (db
+        .prepare(
+          `SELECT id, card_code, seller_id, price_gold, status, buyer_id, created_at, resolved_at
+           FROM market_listings
+           WHERE status = 'active'
+           ORDER BY created_at DESC LIMIT ?`
+        )
+        .all(limit) as {
+        id: string;
+        card_code: string;
+        seller_id: string;
+        price_gold: number;
+        status: "active" | "sold" | "cancelled";
+        buyer_id: string | null;
+        created_at: number;
+        resolved_at: number | null;
+      }[]);
+
+  const entries: MarketListingEntry[] = [];
+  for (const row of rows) {
+    const lookup = getCardByCode(db, row.card_code);
+    if (!lookup) continue;
+    const stats = computeCardStats(lookup.card);
+    entries.push({
+      id: row.id,
+      cardCode: row.card_code,
+      sellerId: row.seller_id,
+      priceGold: row.price_gold,
+      status: row.status,
+      buyerId: row.buyer_id,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+      card: lookup.card,
+      effort: stats.effort,
+    });
+  }
+
+  return entries;
+}
+
+export function listCardOnMarketTx(
+  db: KageraDatabase,
+  sellerId: string = DEFAULT_PLAYER_ID,
+  rawCardCode: string,
+  priceGold: number,
+  now: number = Date.now()
+): { state: GachaState; listing: MarketListingEntry } {
+  const cleaned = rawCardCode.trim();
+  const safePrice = Math.floor(priceGold);
+  if (!cleaned) {
+    throw new EconomyError(400, "Specify a card code to list on the Marketplace.");
+  }
+  if (!Number.isFinite(safePrice) || safePrice < 10 || safePrice > 1_000_000) {
+    throw new EconomyError(400, "Listing price must be between 10 and 1,000,000 Gold.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, sellerId, now);
+    const lookup = getCardByCode(db, cleaned);
+    if (!lookup || lookup.ownerId !== sellerId) {
+      throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
+    }
+    if (lookup.card.isLocked) {
+      throw new EconomyError(400, `Card [${lookup.card.code}] is locked. Unlock it before selling.`);
+    }
+    if (isCardListedOnMarket(db, lookup.card.code)) {
+      throw new EconomyError(409, `Card [${lookup.card.code}] is already listed on the Marketplace.`);
+    }
+
+    // Pull card off job board while listed
+    db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(lookup.card.code);
+
+    const id = `mk_${crypto.randomBytes(4).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO market_listings (id, card_code, seller_id, price_gold, status, created_at)
+       VALUES (?, ?, ?, ?, 'active', ?)`
+    ).run(id, lookup.card.code, sellerId, safePrice, now);
+
+    return id;
+  });
+
+  const listingId = tx();
+  const listing = getActiveMarketListings(db).find((l) => l.id === listingId)!;
+  return { state: getFullState(db, sellerId, now), listing };
+}
+
+export function buyMarketListingTx(
+  db: KageraDatabase,
+  buyerId: string = DEFAULT_PLAYER_ID,
+  listingIdOrCode: string,
+  now: number = Date.now()
+): { state: GachaState; listing: MarketListingEntry } {
+  const key = listingIdOrCode.trim();
+  if (!key) {
+    throw new EconomyError(400, "Specify a listing ID or card code to buy.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, buyerId, now);
+    const row = db
+      .prepare(
+        `SELECT id, card_code, seller_id, price_gold, status, created_at
+         FROM market_listings
+         WHERE status = 'active' AND (LOWER(id) = LOWER(?) OR LOWER(card_code) = LOWER(?))
+         LIMIT 1`
+      )
+      .get(key, key) as
+      | {
+          id: string;
+          card_code: string;
+          seller_id: string;
+          price_gold: number;
+          status: "active";
+          created_at: number;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Active marketplace listing \`${key}\` was not found.`);
+    }
+    if (row.seller_id === buyerId) {
+      throw new EconomyError(400, "You cannot buy your own listing. Cancel it instead.");
+    }
+
+    ensureUserExists(db, row.seller_id, now);
+    consumeItemQty(db, buyerId, "gold", row.price_gold, "Gold");
+    addItemQty(db, row.seller_id, "gold", row.price_gold);
+
+    transferCardOwnershipInternal(db, row.card_code, row.seller_id, buyerId, {
+      allowListedMarketTransfer: true,
+    });
+
+    db.prepare(
+      `UPDATE market_listings
+       SET status = 'sold', buyer_id = ?, resolved_at = ?
+       WHERE id = ? AND status = 'active'`
+    ).run(buyerId, now, row.id);
+
+    const lookup = getCardByCode(db, row.card_code)!;
+    const stats = computeCardStats(lookup.card);
+    return {
+      id: row.id,
+      cardCode: row.card_code,
+      sellerId: row.seller_id,
+      priceGold: row.price_gold,
+      status: "sold" as const,
+      buyerId,
+      createdAt: row.created_at,
+      resolvedAt: now,
+      card: lookup.card,
+      effort: stats.effort,
+    };
+  });
+
+  const listing = tx();
+  return { state: getFullState(db, buyerId, now), listing };
+}
+
+export function cancelMarketListingTx(
+  db: KageraDatabase,
+  sellerId: string = DEFAULT_PLAYER_ID,
+  listingIdOrCode: string,
+  now: number = Date.now()
+): { state: GachaState; cancelledId: string; cardCode: string } {
+  const key = listingIdOrCode.trim();
+  if (!key) {
+    throw new EconomyError(400, "Specify a listing ID or card code to cancel.");
+  }
+
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT id, card_code, seller_id
+         FROM market_listings
+         WHERE status = 'active' AND (LOWER(id) = LOWER(?) OR LOWER(card_code) = LOWER(?))
+         LIMIT 1`
+      )
+      .get(key, key) as { id: string; card_code: string; seller_id: string } | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Active listing \`${key}\` was not found.`);
+    }
+    if (row.seller_id !== sellerId) {
+      throw new EconomyError(403, "Only the seller can cancel this marketplace listing.");
+    }
+
+    db.prepare(
+      `UPDATE market_listings SET status = 'cancelled', resolved_at = ? WHERE id = ?`
+    ).run(now, row.id);
+
+    return { cancelledId: row.id, cardCode: row.card_code };
+  });
+
+  const result = tx();
+  return { state: getFullState(db, sellerId, now), ...result };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Leaderboards & Server Ranks (k!lb / k!top)
+// ---------------------------------------------------------------------------
+
+export type LeaderboardCategory = "effort" | "mints" | "gold" | "streak" | "cards";
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  primaryValue: number;
+  secondaryValue: number;
+  summaryText: string;
+}
+
+export function getLeaderboard(
+  db: KageraDatabase,
+  category: LeaderboardCategory = "effort",
+  options: { limit?: number; now?: number } = {}
+): LeaderboardEntry[] {
+  const limit = Math.min(25, Math.max(1, options.limit ?? 10));
+  const now = options.now ?? Date.now();
+
+  const users = db
+    .prepare(
+      `SELECT user_id, daily_streak, best_daily_streak, last_daily_at FROM users`
+    )
+    .all() as {
+    user_id: string;
+    daily_streak: number;
+    best_daily_streak: number;
+    last_daily_at: number | null;
+  }[];
+
+  const entries: Omit<LeaderboardEntry, "rank">[] = [];
+
+  for (const user of users) {
+    const state = getFullState(db, user.user_id, now);
+    if (category === "gold") {
+      const gold = state.inventory.gold;
+      const tickets = state.inventory.tickets;
+      if (gold <= 0 && state.cards.length === 0) continue;
+      entries.push({
+        userId: user.user_id,
+        primaryValue: gold,
+        secondaryValue: tickets,
+        summaryText: `${gold.toLocaleString()} Gold · ${tickets} Tickets`,
+      });
+    } else if (category === "mints") {
+      const naturalMints = state.cards.filter((c) => c.stars === 5 && c.isNaturalMint).length;
+      const totalFiveStars = state.cards.filter((c) => c.stars === 5).length;
+      if (totalFiveStars === 0 && state.cards.length === 0) continue;
+      entries.push({
+        userId: user.user_id,
+        primaryValue: naturalMints,
+        secondaryValue: totalFiveStars,
+        summaryText: `${naturalMints} Natural 5★ · ${totalFiveStars} Total 5★`,
+      });
+    } else if (category === "streak") {
+      const activeStreak = computeEffectiveDailyStreak(
+        user.daily_streak,
+        user.last_daily_at,
+        now
+      );
+      const bestStreak = Math.max(user.best_daily_streak, activeStreak);
+      if (bestStreak === 0 && activeStreak === 0) continue;
+      entries.push({
+        userId: user.user_id,
+        primaryValue: bestStreak,
+        secondaryValue: activeStreak,
+        summaryText: `Best ${bestStreak}d · Active ${activeStreak}d`,
+      });
+    } else if (category === "cards") {
+      const totalCards = state.cards.length;
+      const lowPrints = state.cards.filter((c) => c.printNumber <= 9).length;
+      if (totalCards === 0) continue;
+      entries.push({
+        userId: user.user_id,
+        primaryValue: totalCards,
+        secondaryValue: lowPrints,
+        summaryText: `${totalCards} Cards · ${lowPrints} Low-Print`,
+      });
+    } else {
+      // effort
+      let totalEffort = 0;
+      for (const card of state.cards) {
+        totalEffort += computeCardStats(card).effort;
+      }
+      if (totalEffort === 0 && state.cards.length === 0) continue;
+      entries.push({
+        userId: user.user_id,
+        primaryValue: totalEffort,
+        secondaryValue: state.cards.length,
+        summaryText: `${totalEffort.toLocaleString()} Total Effort · ${state.cards.length} Cards`,
+      });
+    }
+  }
+
+  return entries
+    .sort(
+      (a, b) =>
+        b.primaryValue - a.primaryValue ||
+        b.secondaryValue - a.secondaryValue ||
+        a.userId.localeCompare(b.userId)
+    )
+    .slice(0, limit)
+    .map((entry, idx) => ({
+      rank: idx + 1,
+      ...entry,
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// 6. Pending Multi-Burn Batches (Discord k!mb / k!burn dupes confirmation)
+// ---------------------------------------------------------------------------
+
+export interface PendingBurnRecord {
+  id: string;
+  ownerId: string;
+  codes: string[];
+  mode: "multi" | "dupes";
+  createdAt: number;
+}
+
+export function createPendingBurnTx(
+  db: KageraDatabase,
+  ownerId: string,
+  codes: readonly string[],
+  mode: "multi" | "dupes" = "multi",
+  now: number = Date.now()
+): PendingBurnRecord {
+  const uniqueCodes = Array.from(new Set(codes.map((c) => c.trim()).filter(Boolean)));
+  if (uniqueCodes.length === 0) {
+    throw new EconomyError(400, "No eligible cards selected for burning.");
+  }
+
+  const id = `mb_${crypto.randomBytes(5).toString("hex")}`;
+  const tx = db.transaction(() => {
+    ensureUserExists(db, ownerId, now);
+    // Clean stale pending burns older than 24h
+    db.prepare(`DELETE FROM pending_burns WHERE created_at < ?`).run(now - 24 * 60 * 60 * 1000);
+    db.prepare(
+      `INSERT INTO pending_burns (id, owner_id, codes_json, mode, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(id, ownerId, JSON.stringify(uniqueCodes), mode, now);
+  });
+  tx();
+
+  return { id, ownerId, codes: uniqueCodes, mode, createdAt: now };
+}
+
+export function getPendingBurn(db: KageraDatabase, burnId: string): PendingBurnRecord | null {
+  const row = db
+    .prepare(`SELECT id, owner_id, codes_json, mode, created_at FROM pending_burns WHERE id = ?`)
+    .get(burnId.trim()) as
+    | { id: string; owner_id: string; codes_json: string; mode: string; created_at: number }
+    | undefined;
+  if (!row) return null;
+  let codes: string[] = [];
+  try {
+    const parsed = JSON.parse(row.codes_json);
+    if (Array.isArray(parsed)) {
+      codes = parsed.filter((c): c is string => typeof c === "string");
+    }
+  } catch {
+    codes = [];
+  }
+  return {
+    id: row.id,
+    ownerId: row.owner_id,
+    codes,
+    mode: row.mode === "dupes" ? "dupes" : "multi",
+    createdAt: row.created_at,
+  };
+}
+
+export function deletePendingBurn(db: KageraDatabase, burnId: string): void {
+  db.prepare(`DELETE FROM pending_burns WHERE id = ?`).run(burnId.trim());
+}

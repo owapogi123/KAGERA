@@ -11,7 +11,7 @@ import {
   resolveHelpCategoryQuery,
 } from "./commands";
 
-test("BOT_COMMANDS includes all core Karuta-style commands across all 4 categories", () => {
+test("BOT_COMMANDS includes all core and social Karuta-style commands across all 5 categories", () => {
   const ids = new Set(BOT_COMMANDS.map((c) => c.id));
   for (const required of [
     "drop",
@@ -19,14 +19,31 @@ test("BOT_COMMANDS includes all core Karuta-style commands across all 4 categori
     "collection",
     "view",
     "burn",
+    "multiburn",
+    "lock",
+    "tag",
     "lookup",
     "charinfo",
     "workerinfo",
     "userinfo",
+    "upgrade",
+    "frame",
+    "morph",
+    "aura",
     "inventory",
+    "shop",
+    "buy",
     "daily",
     "work",
+    "jobboard",
     "minigame",
+    "trade",
+    "give",
+    "market",
+    "sell",
+    "mbuy",
+    "mcancel",
+    "leaderboard",
     "wishlist_add",
     "wishlist_remove",
     "wishlist_list",
@@ -38,6 +55,7 @@ test("BOT_COMMANDS includes all core Karuta-style commands across all 4 categori
     assert.ok(ids.has(required), `Expected command ${required} in BOT_COMMANDS`);
   }
 
+  assert.equal(BOT_COMMAND_CATEGORIES.length, 5);
   for (const cat of BOT_COMMAND_CATEGORIES) {
     assert.ok(
       BOT_COMMANDS.some((c) => c.category === cat.id),
@@ -65,14 +83,23 @@ test("filterBotCommands and findBotCommandByQuery match aliases, slash names, an
 
   const economyOnly = filterBotCommands("economy", "");
   assert.ok(economyOnly.every((c) => c.category === "economy"));
-  assert.ok(economyOnly.some((c) => c.id === "work"));
+  assert.ok(economyOnly.some((c) => c.id === "jobboard"));
+
+  const socialOnly = filterBotCommands("social", "");
+  assert.ok(socialOnly.every((c) => c.category === "social"));
+  assert.ok(socialOnly.some((c) => c.id === "trade"));
+  assert.ok(socialOnly.some((c) => c.id === "market"));
 
   assert.equal(findBotCommandByQuery("k!rm")?.id, "reminders");
   assert.equal(findBotCommandByQuery("wi")?.id, "workerinfo");
+  assert.equal(findBotCommandByQuery("jb")?.id, "jobboard");
+  assert.equal(findBotCommandByQuery("lb")?.id, "leaderboard");
   assert.equal(findBotCommandByQuery("/collection")?.id, "collection");
   assert.equal(findBotCommandByQuery("doesnotexist"), null);
 
   assert.equal(resolveHelpCategoryQuery("cards"), "cards");
+  assert.equal(resolveHelpCategoryQuery("social"), "social");
+  assert.equal(resolveHelpCategoryQuery("market"), "social");
   assert.equal(resolveHelpCategoryQuery("timers"), "utility");
   assert.equal(resolveHelpCategoryQuery("unknown"), null);
 });

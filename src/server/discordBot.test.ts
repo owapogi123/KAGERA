@@ -58,21 +58,36 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 17 required KAGERA slash commands", () => {
+test("registers all 32 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
+    "aura",
     "burn",
+    "buy",
     "charinfo",
     "collection",
     "cooldown",
     "daily",
     "drop",
+    "frame",
+    "give",
     "help",
     "inventory",
+    "jobboard",
+    "leaderboard",
+    "lock",
     "lookup",
+    "market",
     "minigame",
+    "morph",
+    "multiburn",
     "prefix",
     "reminders",
+    "sell",
+    "shop",
+    "tag",
+    "trade",
+    "upgrade",
     "userinfo",
     "view",
     "wishlist",
@@ -520,10 +535,11 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.deepEqual(parsePrefixCommand("k!d"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("K!DROP"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("k!d pass"), { command: "drop", useDropPass: true });
-  assert.deepEqual(parsePrefixCommand("k!c"), { command: "collection", sort: "print" });
+  assert.deepEqual(parsePrefixCommand("k!c"), { command: "collection", sort: "print", filter: "" });
   assert.deepEqual(parsePrefixCommand("K!Collection stars"), {
     command: "collection",
     sort: "stars",
+    filter: "",
   });
   assert.deepEqual(parsePrefixCommand("k!v K7M"), { command: "view", code: "K7M" });
   assert.deepEqual(parsePrefixCommand("K!view q9x"), { command: "view", code: "q9x" });
@@ -535,7 +551,7 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
     command: "inventory",
     tab: "materials",
   });
-  assert.deepEqual(parsePrefixCommand("k!col"), { command: "collection", sort: "print" });
+  assert.deepEqual(parsePrefixCommand("k!col"), { command: "collection", sort: "print", filter: "" });
   assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory", tab: "wallet" });
   assert.deepEqual(parsePrefixCommand("k!i materials"), { command: "inventory", tab: "materials" });
   assert.deepEqual(parsePrefixCommand("k!i cosmetics"), { command: "inventory", tab: "cosmetics" });
@@ -1314,11 +1330,14 @@ test("k!help, khelp, /help, and help category tabs show Karuta-style commands wi
   assert.ok(defaultHelp);
   const defaultJson = defaultHelp.embed.toJSON();
   assert.equal(defaultJson.title, "KAGERA Commands");
-  assert.equal(defaultJson.fields?.length, 4);
+  assert.equal(defaultJson.fields?.length, 5);
   assert.match(defaultJson.fields![0].value, /`k!drop`/);
-  assert.match(defaultJson.fields![3].value, /`k!rm`/);
-  assert.equal(defaultHelp.buttons?.length, 5);
-  assert.equal(defaultHelp.buttons?.[0].disabled, true);
+  assert.match(defaultJson.fields![3].value, /`k!trade`/);
+  assert.match(defaultJson.fields![4].value, /`k!rm`/);
+  assert.equal(defaultHelp.buttonRows?.length, 2);
+  assert.equal(defaultHelp.buttonRows?.[0].length, 3);
+  assert.equal(defaultHelp.buttonRows?.[1].length, 3);
+  assert.equal(defaultHelp.buttonRows?.[0][0].disabled, true);
 
   // Switch to custom prefix 'k' and verify kh / khelp adapt dynamically
   await handlePrefixMessage(db, player, "k!prefix k");
@@ -1335,16 +1354,22 @@ test("k!help, khelp, /help, and help category tabs show Karuta-style commands wi
   assert.match(rescueHelp.embed.toJSON().description ?? "", /Usage — `krm/);
   assert.match(rescueHelp.embed.toJSON().description ?? "", /`kremind`/);
 
-  // Interactive category tab button switches cleanly
-  const cardsBtn = defaultHelp.buttons![1];
+  // Interactive category tab button switches cleanly (including Social)
+  const cardsBtn = defaultHelp.buttonRows![0][1];
   const cardsReply = handleHelpTabButton(db, cardsBtn.customId);
   assert.ok(cardsReply);
-  assert.equal(cardsReply.embed.toJSON().title, "KAGERA Commands — Cards & Drops");
-  assert.equal(cardsReply.buttons?.[1].disabled, true);
+  assert.equal(cardsReply.embed.toJSON().title, "KAGERA Commands — Cards, Tags & Burn");
+  assert.equal(cardsReply.buttonRows?.[0][1].disabled, true);
+
+  const socialBtn = defaultHelp.buttonRows![1][1];
+  const socialReply = handleHelpTabButton(db, socialBtn.customId);
+  assert.ok(socialReply);
+  assert.equal(socialReply.embed.toJSON().title, "KAGERA Commands — Trading, Market & Ranks");
+  assert.equal(socialReply.buttonRows?.[1][1].disabled, true);
 
   // Direct slash /help command
   const slashHelp = handleHelpCommand(db, player, "economy");
-  assert.equal(slashHelp.embed.toJSON().title, "KAGERA Commands — Economy & Daily");
+  assert.equal(slashHelp.embed.toJSON().title, "KAGERA Commands — Economy, Shop & Work");
 
   db.close();
 });

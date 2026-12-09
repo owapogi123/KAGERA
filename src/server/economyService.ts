@@ -13,6 +13,7 @@ import {
   DEFAULT_ART_CROP,
   normalizeArtCrop,
 } from "../web/engine/cardLayout";
+import { computeCardStats } from "../web/engine/cardStats";
 import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
 import {
   ALL_ITEM_SLUGS,
@@ -25,6 +26,7 @@ import {
   GRAB_COOLDOWN_MS,
   type InventoryQuantities,
   type ItemSlug,
+  JOB_BOARD_SLOT_COUNT,
   MINIGAME_CONSOLATION_REWARD,
   MINIGAME_COOLDOWN_MS,
   MINIGAME_WIN_REWARD,
@@ -165,6 +167,9 @@ interface CardRow {
   dropped_by: string | null;
   grabbed_by: string | null;
   grabbed_at: number | null;
+  tag: string | null;
+  is_locked: number;
+  is_listed?: number;
 }
 
 interface ActiveSlotRow {
@@ -178,7 +183,7 @@ interface ActiveSlotRow {
   claimed: number;
 }
 
-function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
+export function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
   db.prepare(
     `INSERT OR IGNORE INTO users
        (user_id, last_daily_at, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until, created_at)
@@ -198,14 +203,14 @@ function ensureUserExists(db: KageraDatabase, userId: string, now: number): User
   return row;
 }
 
-function getItemQty(db: KageraDatabase, userId: string, slug: ItemSlug): number {
+export function getItemQty(db: KageraDatabase, userId: string, slug: ItemSlug): number {
   const row = db
     .prepare(`SELECT quantity FROM user_inventory WHERE user_id = ? AND item_slug = ?`)
     .get(userId, slug) as { quantity: number } | undefined;
   return row ? row.quantity : 0;
 }
 
-function addItemQty(db: KageraDatabase, userId: string, slug: ItemSlug, delta: number): void {
+export function addItemQty(db: KageraDatabase, userId: string, slug: ItemSlug, delta: number): void {
   if (delta <= 0) return;
   db.prepare(
     `INSERT INTO user_inventory (user_id, item_slug, quantity)
@@ -215,7 +220,7 @@ function addItemQty(db: KageraDatabase, userId: string, slug: ItemSlug, delta: n
   ).run(userId, slug, delta);
 }
 
-function consumeItemQty(
+export function consumeItemQty(
   db: KageraDatabase,
   userId: string,
   slug: ItemSlug,
@@ -342,6 +347,9 @@ function mapCardRow(row: CardRow): OwnedCard {
       artFinish,
     },
     customPortraitUrl: row.custom_portrait_url ?? undefined,
+    tag: row.tag ?? null,
+    isLocked: row.is_locked === 1,
+    isListedOnMarket: row.is_listed === 1,
   };
 }
 
@@ -407,7 +415,13 @@ export function getFullState(
          c.dropped_at,
          c.dropped_by,
          c.grabbed_by,
-         c.grabbed_at
+         c.grabbed_at,
+         c.tag,
+         c.is_locked,
+         EXISTS(
+           SELECT 1 FROM market_listings ml
+           WHERE ml.card_code = c.code AND ml.status = 'active'
+         ) AS is_listed
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
@@ -417,6 +431,18 @@ export function getFullState(
     .all(userId) as CardRow[];
 
   const cards = cardRows.map(mapCardRow);
+
+  const jobBoardSlots: (string | null)[] = Array.from({ length: JOB_BOARD_SLOT_COUNT }, () => null);
+  const jobRows = db
+    .prepare(
+      `SELECT slot_index, card_code FROM job_board_slots WHERE user_id = ? ORDER BY slot_index ASC`
+    )
+    .all(userId) as { slot_index: number; card_code: string }[];
+  for (const row of jobRows) {
+    if (row.slot_index >= 0 && row.slot_index < JOB_BOARD_SLOT_COUNT) {
+      jobBoardSlots[row.slot_index] = row.card_code;
+    }
+  }
 
   const printCounters: Record<string, number> = {};
   for (const ch of CHARACTERS) {
@@ -564,6 +590,7 @@ export function getFullState(
     activeDrop,
     rosterArtUrls,
     rosterArtCrops,
+    jobBoardSlots,
   };
 }
 
@@ -918,8 +945,18 @@ export function burnCardsTx(
 
     const targets: { code: string; stars: StarTier; printNumber: number }[] = [];
     const getCard = db.prepare(
-      `SELECT code, stars, print_number, frame_instance_id, aura_instance_id
-       FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`
+      `SELECT
+         c.code,
+         c.stars,
+         c.print_number,
+         c.frame_instance_id,
+         c.aura_instance_id,
+         c.is_locked,
+         EXISTS(
+           SELECT 1 FROM market_listings ml
+           WHERE ml.card_code = c.code AND ml.status = 'active'
+         ) AS is_listed
+       FROM cards c WHERE LOWER(c.code) = LOWER(?) AND c.owner_id = ?`
     );
 
     for (const code of uniqueCodes) {
@@ -930,11 +967,25 @@ export function burnCardsTx(
             print_number: number;
             frame_instance_id: string | null;
             aura_instance_id: string | null;
+            is_locked: number;
+            is_listed: number;
           }
         | undefined;
 
       if (!row) {
         throw new EconomyError(404, `Card [${code}] was not found in your collection.`);
+      }
+      if (row.is_locked === 1) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] is locked. Unlock it first before burning.`
+        );
+      }
+      if (row.is_listed === 1) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing before burning.`
+        );
       }
       if (row.frame_instance_id || row.aura_instance_id) {
         throw new EconomyError(
@@ -1494,7 +1545,13 @@ export function getCardByCode(
          c.dropped_at,
          c.dropped_by,
          c.grabbed_by,
-         c.grabbed_at
+         c.grabbed_at,
+         c.tag,
+         c.is_locked,
+         EXISTS(
+           SELECT 1 FROM market_listings ml
+           WHERE ml.card_code = c.code AND ml.status = 'active'
+         ) AS is_listed
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
@@ -1719,7 +1776,13 @@ export function performWorkTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   now: number = Date.now()
-): { state: GachaState; payout: WorkPayout; ownedCardCount: number; fiveStarCount: number } {
+): {
+  state: GachaState;
+  payout: WorkPayout;
+  ownedCardCount: number;
+  fiveStarCount: number;
+  workerCount: number;
+} {
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
     if (user.last_work_at !== null) {
@@ -1740,22 +1803,64 @@ export function performWorkTx(
       )
       .get(userId) as { total: number; five_stars: number };
 
-    const payout = calculateWorkPayout(counts.total, counts.five_stars);
+    const workerRows = db
+      .prepare(
+        `SELECT
+           c.code,
+           c.owner_id,
+           c.character_id,
+           c.print_number,
+           c.stars,
+           c.is_natural_mint,
+           c.frame_instance_id,
+           cf.preset_id AS frame_preset_id,
+           c.morph_preset_id,
+           c.aura_instance_id,
+           ca.preset_id AS aura_preset_id,
+           c.art_finish,
+           c.custom_portrait_url,
+           c.dropped_at,
+           c.dropped_by,
+           c.grabbed_by,
+           c.grabbed_at,
+           c.tag,
+           c.is_locked
+         FROM job_board_slots jb
+         JOIN cards c ON c.code = jb.card_code AND c.owner_id = jb.user_id
+         LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
+         LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+         WHERE jb.user_id = ?`
+      )
+      .all(userId) as CardRow[];
+
+    let workerEffortTotal = 0;
+    for (const workerRow of workerRows) {
+      const card = mapCardRow(workerRow);
+      workerEffortTotal += computeCardStats(card).effort;
+    }
+
+    const payout = calculateWorkPayout(counts.total, counts.five_stars, workerEffortTotal);
     addItemQty(db, userId, "gold", payout.gold);
     addItemQty(db, userId, "ink_essence", payout.inkEssence);
     db.prepare(
       `UPDATE users SET last_work_at = ?, works_count = works_count + 1 WHERE user_id = ?`
     ).run(now, userId);
 
-    return { payout, ownedCardCount: counts.total, fiveStarCount: counts.five_stars };
+    return {
+      payout,
+      ownedCardCount: counts.total,
+      fiveStarCount: counts.five_stars,
+      workerCount: workerRows.length,
+    };
   });
 
-  const { payout, ownedCardCount, fiveStarCount } = tx();
+  const { payout, ownedCardCount, fiveStarCount, workerCount } = tx();
   return {
     state: getFullState(db, userId, now),
     payout,
     ownedCardCount,
     fiveStarCount,
+    workerCount,
   };
 }
 
