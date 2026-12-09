@@ -2,6 +2,7 @@ import { Coins, Loader2, Ticket } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ArtRosterView } from "./components/ArtRosterView";
 import { CollectionView } from "./components/CollectionView";
+import { CommandsView } from "./components/CommandsView";
 import { DropView } from "./components/DropView";
 import { InventoryView } from "./components/InventoryView";
 import { RemindersView } from "./components/RemindersView";
@@ -45,7 +46,8 @@ type TabId =
   | "shop"
   | "roster"
   | "wishlist"
-  | "reminders";
+  | "reminders"
+  | "commands";
 
 const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "drop", label: "Drop" },
@@ -56,6 +58,7 @@ const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "roster", label: "Art Roster" },
   { id: "wishlist", label: "Wishlist" },
   { id: "reminders", label: "Reminders" },
+  { id: "commands", label: "Commands" },
 ];
 
 export function App() {
@@ -556,6 +559,8 @@ export function App() {
                 onGoToInventory={() => setActiveTab("inventory")}
               />
             )}
+
+            {activeTab === "commands" && <CommandsView />}
           </>
         )}
       </main>

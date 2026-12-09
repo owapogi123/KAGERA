@@ -16,6 +16,8 @@ import {
   handleCollectionCommand,
   handleDailyCommand,
   handleDropCommand,
+  handleHelpCommand,
+  handleHelpTabButton,
   handleInventoryCommand,
   handleInventoryTabButton,
   handleLookupSelectMenu,
@@ -55,7 +57,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 16 required KAGERA slash commands", () => {
+test("registers all 17 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "burn",
@@ -64,6 +66,7 @@ test("registers all 16 required KAGERA slash commands", () => {
     "cooldown",
     "daily",
     "drop",
+    "help",
     "inventory",
     "lookup",
     "minigame",
@@ -1191,6 +1194,83 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   // Inspecting earlier Mint card by code still works accurately
   const mintByCode = handleWorkerInfoCommand(db, player, mintCode);
   assert.match(mintByCode.embed.toJSON().description ?? "", /Effort: \*\*196\*\*/);
+
+  db.close();
+});
+
+test("kc and /collection attach a rendered Star Quality Distribution bar chart PNG", async () => {
+  const db = openKageraDatabase(":memory:");
+  const player = "777666555444333222";
+  const t0 = 1_700_600_000_000;
+
+  const emptyCol = handleCollectionCommand(db, player, { now: t0 });
+  assert.equal(emptyCol.attachment, undefined);
+
+  await handlePrefixMessage(db, player, "k!prefix k", { now: t0 });
+
+  const dropReply = await handlePrefixMessage(db, player, "kd", {
+    now: t0,
+    randomFn: () => 0.99,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropReply);
+  const claimRes = handleClaimButton(db, player, dropReply.buttons![0].customId, t0 + 1_200);
+  assert.equal(claimRes.ok, true);
+
+  const colReply = await handlePrefixMessage(db, player, "kc", { now: t0 + 2_000 });
+  assert.ok(colReply);
+  assert.ok(colReply.attachment, "expected star-distribution.png attachment on kc");
+  assert.equal(colReply.attachment.filename, "star-distribution.png");
+  assert.equal(
+    colReply.embed.toJSON().image?.url,
+    "attachment://star-distribution.png"
+  );
+  const dims = readPngDimensions(colReply.attachment.buffer);
+  assert.deepEqual(dims, { width: 720, height: 260 });
+
+  db.close();
+});
+
+test("k!help, khelp, /help, and help category tabs show Karuta-style commands with user's active prefix", async () => {
+  const db = openKageraDatabase(":memory:");
+  const player = "888777666555444333";
+
+  // Default k! prefix overview
+  const defaultHelp = await handlePrefixMessage(db, player, "k!help");
+  assert.ok(defaultHelp);
+  const defaultJson = defaultHelp.embed.toJSON();
+  assert.equal(defaultJson.title, "KAGERA Commands");
+  assert.equal(defaultJson.fields?.length, 4);
+  assert.match(defaultJson.fields![0].value, /`k!drop`/);
+  assert.match(defaultJson.fields![3].value, /`k!rm`/);
+  assert.equal(defaultHelp.buttons?.length, 5);
+  assert.equal(defaultHelp.buttons?.[0].disabled, true);
+
+  // Switch to custom prefix 'k' and verify kh / khelp adapt dynamically
+  await handlePrefixMessage(db, player, "k!prefix k");
+  const customHelp = await handlePrefixMessage(db, player, "kh");
+  assert.ok(customHelp);
+  const customJson = customHelp.embed.toJSON();
+  assert.match(customJson.description ?? "", /Active prefix: `k`/);
+  assert.match(customJson.fields![0].value, /`kdrop`/);
+
+  // Default k!help rescue still works even with custom prefix set
+  const rescueHelp = await handlePrefixMessage(db, player, "k!help rm");
+  assert.ok(rescueHelp);
+  assert.equal(rescueHelp.embed.toJSON().title, "Command Help — Cooldown Reminders");
+  assert.match(rescueHelp.embed.toJSON().description ?? "", /Usage — `krm/);
+  assert.match(rescueHelp.embed.toJSON().description ?? "", /`kremind`/);
+
+  // Interactive category tab button switches cleanly
+  const cardsBtn = defaultHelp.buttons![1];
+  const cardsReply = handleHelpTabButton(db, cardsBtn.customId);
+  assert.ok(cardsReply);
+  assert.equal(cardsReply.embed.toJSON().title, "KAGERA Commands — Cards & Drops");
+  assert.equal(cardsReply.buttons?.[1].disabled, true);
+
+  // Direct slash /help command
+  const slashHelp = handleHelpCommand(db, player, "economy");
+  assert.equal(slashHelp.embed.toJSON().title, "KAGERA Commands — Economy & Daily");
 
   db.close();
 });

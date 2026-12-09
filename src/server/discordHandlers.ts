@@ -12,6 +12,16 @@ import {
 } from "discord.js";
 import { renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
 import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/characters";
+import {
+  BOT_COMMANDS,
+  BOT_COMMAND_CATEGORIES,
+  type BotCommandCategoryId,
+  findBotCommandByQuery,
+  formatCommandAliases,
+  formatCommandExample,
+  formatCommandSyntax,
+  resolveHelpCategoryQuery,
+} from "../web/data/commands";
 import { AURAS, FRAMES, getMorphById } from "../web/data/cosmetics";
 import { computeCardStats, formatGrabSpeedText } from "../web/engine/cardStats";
 import { isOgCode } from "../web/engine/codes";
@@ -42,6 +52,7 @@ import {
 } from "../web/engine/gacha";
 import { ART_FINISHES } from "../web/engine/painterlyPost";
 import type { KageraDatabase } from "./db";
+import { renderStarDistributionChartPng } from "./starChartRenderer";
 import {
   DEFAULT_PLAYER_ID,
   type DueReminder,
@@ -75,8 +86,10 @@ export const WISHLIST_SELECT_PREFIX = "kagera_wish";
 export const LOOKUP_SELECT_PREFIX = "kagera_lu";
 export const REMINDER_BUTTON_PREFIX = "kagera_rm";
 export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
+export const HELP_TAB_PREFIX = "kagera_help";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
+export type HelpTab = "all" | BotCommandCategoryId;
 export type WishlistAction = "add" | "remove";
 export type ReminderTarget = ReminderKind | "all_on" | "all_off" | "view";
 
@@ -326,6 +339,16 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("minigame")
     .setDescription("Play an anime trivia minigame to win Gold, Ink Essence & a Drop Ticket (10m cooldown)"),
+  new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("Show the KAGERA Karuta-style command list or inspect a specific command")
+    .addStringOption((opt) =>
+      opt
+        .setName("query")
+        .setDescription("Optional command or category (e.g. drop, rm, cards, info, economy, timers)")
+        .setRequired(false)
+        .setMaxLength(32)
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -846,12 +869,20 @@ export function handleCollectionCommand(
       ? `Showing top ${displaySlice.length} of ${state.cards.length} cards (${sortLabel}) · Use /view <code> to inspect any card`
       : `${state.cards.length} card${state.cards.length === 1 ? "" : "s"} (${sortLabel}) · ✦ = Natural Mint · Use /view <code>`;
 
+  const chartFilename = "star-distribution.png";
+  const chartBuffer = renderStarDistributionChartPng(state.cards);
+
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
       .setTitle(`KAGERA Collection · ${state.cards.length} Card${state.cards.length === 1 ? "" : "s"}`)
       .setDescription(lines.join("\n"))
+      .setImage(`attachment://${chartFilename}`)
       .setFooter({ text: footerNote }),
+    attachment: {
+      buffer: chartBuffer,
+      filename: chartFilename,
+    },
   };
 }
 
@@ -2411,7 +2442,150 @@ export type ParsedPrefixCommand =
   | { command: "prefix"; arg: string }
   | { command: "reminders"; target: ReminderTarget }
   | { command: "work" }
-  | { command: "minigame" };
+  | { command: "minigame" }
+  | { command: "help"; query: string };
+
+const HELP_TAB_BUTTONS: readonly { id: HelpTab; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "cards", label: "Cards" },
+  { id: "info", label: "Info" },
+  { id: "economy", label: "Economy" },
+  { id: "utility", label: "Timers" },
+];
+
+function buildHelpTabButtons(userId: string, activeTab: HelpTab): DiscordButtonSpec[] {
+  return HELP_TAB_BUTTONS.map((tab) => ({
+    customId: `${HELP_TAB_PREFIX}:${userId}:${tab.id}`,
+    label: tab.label,
+    disabled: tab.id === activeTab,
+    style: tab.id === activeTab ? "primary" : "secondary",
+  }));
+}
+
+export function handleHelpCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string = ""
+): DiscordCommandReply {
+  const prefix = getEffectiveUserPrefix(db, userId);
+  const trimmed = rawQuery.trim();
+
+  // Check if user requested a specific command (e.g. `k!help drop` or `k!help rm`)
+  if (trimmed) {
+    const categoryMatch = resolveHelpCategoryQuery(trimmed);
+    if (!categoryMatch) {
+      const cmdMatch = findBotCommandByQuery(trimmed);
+      if (cmdMatch) {
+        const syntax = formatCommandSyntax(cmdMatch, prefix);
+        const aliases = formatCommandAliases(cmdMatch, prefix);
+        const example = formatCommandExample(cmdMatch, prefix);
+        const cat = BOT_COMMAND_CATEGORIES.find((c) => c.id === cmdMatch.category);
+
+        const lines = [
+          cmdMatch.summary,
+          "",
+          `Usage — \`${syntax}\``,
+          !cmdMatch.isButtonAction ? `Slash — \`${cmdMatch.slash}\`` : null,
+          aliases.length > 0 ? `Aliases — ${aliases.map((a) => `\`${a}\``).join(", ")}` : null,
+          cmdMatch.cooldown ? `Cooldown — \`${cmdMatch.cooldown}\`` : null,
+          `Example — \`${example}\``,
+        ].filter((line): line is string => line !== null);
+
+        return {
+          embed: new EmbedBuilder()
+            .setColor(EMBED_COLOR_PRIMARY)
+            .setTitle(`Command Help — ${cmdMatch.name}`)
+            .setDescription(lines.join("\n"))
+            .setFooter({
+              text: `${cat?.label ?? "Commands"} · Active prefix: ${prefix} · Use ${prefix}help for all commands`,
+            }),
+          buttons: [
+            {
+              customId: `${HELP_TAB_PREFIX}:${userId}:all`,
+              label: "All Commands",
+              disabled: false,
+              style: "secondary",
+            },
+          ],
+        };
+      }
+    }
+  }
+
+  const activeTab: HelpTab = trimmed ? resolveHelpCategoryQuery(trimmed) ?? "all" : "all";
+
+  if (activeTab === "all") {
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle("KAGERA Commands")
+      .setDescription(
+        `Active prefix: \`${prefix}\` (or use \`/\` slash commands). Change anytime with \`${prefix}prefix k\`.\nUse \`${prefix}help <command>\` for aliases & examples.`
+      )
+      .setFooter({ text: `KAGERA Help · ${BOT_COMMANDS.length} commands · Click a category tab below` });
+
+    for (const cat of BOT_COMMAND_CATEGORIES) {
+      const entries = BOT_COMMANDS.filter((c) => c.category === cat.id);
+      const value = entries
+        .map((c) => {
+          const shortToken = c.isButtonAction
+            ? "Claim #1–#3"
+            : `\`${prefix}${c.primaryToken}\`${c.aliases[0] ? ` (\`${prefix}${c.aliases[0]}\`)` : ""}`;
+          const cdTag = c.cooldown ? ` · *${c.cooldown}*` : "";
+          return `${shortToken} — ${c.name}${cdTag}`;
+        })
+        .join("\n");
+      embed.addFields({ name: cat.label, value, inline: false });
+    }
+
+    return {
+      embed,
+      buttons: buildHelpTabButtons(userId, "all"),
+    };
+  }
+
+  const categoryMeta =
+    BOT_COMMAND_CATEGORIES.find((c) => c.id === activeTab) ?? BOT_COMMAND_CATEGORIES[0];
+  const entries = BOT_COMMANDS.filter((c) => c.category === categoryMeta.id);
+
+  const lines = entries.map((c) => {
+    const syntax = formatCommandSyntax(c, prefix);
+    const aliases = formatCommandAliases(c, prefix);
+    const aliasText = aliases.length > 0 ? ` · Aliases: ${aliases.map((a) => `\`${a}\``).join(", ")}` : "";
+    const cdText = c.cooldown ? ` · Cooldown: \`${c.cooldown}\`` : "";
+    return `\`${syntax}\` — **${c.name}**${cdText}\n${c.summary}${aliasText}`;
+  });
+
+  return {
+    embed: new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle(`KAGERA Commands — ${categoryMeta.label}`)
+      .setDescription(lines.join("\n\n"))
+      .setFooter({
+        text: `Active prefix: ${prefix} · Use ${prefix}help <command> for details`,
+      }),
+    buttons: buildHelpTabButtons(userId, activeTab),
+  };
+}
+
+export function handleHelpTabButton(
+  db: KageraDatabase,
+  customId: string
+): DiscordCommandReply | null {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== HELP_TAB_PREFIX) return null;
+  const [, userId, rawTab] = parts;
+  if (!userId) return null;
+  if (
+    rawTab !== "all" &&
+    rawTab !== "cards" &&
+    rawTab !== "info" &&
+    rawTab !== "economy" &&
+    rawTab !== "utility"
+  ) {
+    return null;
+  }
+  return handleHelpCommand(db, userId, rawTab);
+}
 
 export function parsePrefixCommand(
   rawContent: string,
@@ -2528,6 +2702,11 @@ export function parsePrefixCommand(
     case "game":
     case "trivia":
       return { command: "minigame" };
+    case "h":
+    case "help":
+    case "commands":
+    case "cmds":
+      return { command: "help", query: rest.slice(0, 32) };
     default:
       return null;
   }
@@ -2542,10 +2721,10 @@ export function parsePrefixCommandForUser(
   const direct = parsePrefixCommand(rawContent, activePrefix);
   if (direct) return direct;
 
-  // Always allow default prefix specifically for `prefix` so a player can never lock themselves out
+  // Always allow default prefix for `prefix` and `help` so a player can never get stuck
   if (activePrefix.toLowerCase() !== PREFIX_COMMAND_TOKEN.toLowerCase()) {
     const rescue = parsePrefixCommand(rawContent, PREFIX_COMMAND_TOKEN);
-    if (rescue?.command === "prefix") {
+    if (rescue?.command === "prefix" || rescue?.command === "help") {
       return rescue;
     }
   }
@@ -2631,6 +2810,8 @@ export async function handlePrefixMessage(
         now: options.now,
         randomFn: options.randomFn,
       });
+    case "help":
+      return handleHelpCommand(db, userId, parsed.query);
   }
 }
 

@@ -13,6 +13,7 @@ import { getSharedKageraDatabase } from "./server/db";
 import {
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
+  HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
   LOOKUP_SELECT_PREFIX,
@@ -32,6 +33,8 @@ import {
   handleCooldownCommand,
   handleDailyCommand,
   handleDropCommand,
+  handleHelpCommand,
+  handleHelpTabButton,
   handleInventoryCommand,
   handleInventoryTabButton,
   handleLookupCommand,
@@ -193,6 +196,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${HELP_TAB_PREFIX}:`)) {
+      const helpReply = handleHelpTabButton(db, interaction.customId);
+      if (!helpReply) {
+        await interaction.reply({
+          content: "Invalid help category.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [helpReply.embed],
+        components: buildReplyComponents(helpReply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${INVENTORY_TAB_PREFIX}:`)) {
       const invReply = handleInventoryTabButton(db, interaction.customId);
       if (!invReply) {
@@ -271,6 +290,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleCollectionCommand(db, userId, { sort });
     await interaction.reply({
       embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -433,6 +453,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "minigame") {
     const reply = handleMinigameCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "help") {
+    const query = interaction.options.getString("query") ?? "";
+    const reply = handleHelpCommand(db, userId, query);
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
