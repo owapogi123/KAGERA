@@ -25,12 +25,14 @@ import {
   type GachaState,
   type OwnedCard,
   type SortMode,
+  type StarTier,
   filterAndSortCards,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
 } from "../engine/gacha";
 import { PixelCardCanvas } from "./PixelCardCanvas";
+import { StarDistributionChart } from "./StarDistributionChart";
 
 interface CollectionViewProps {
   state: GachaState;
@@ -61,6 +63,7 @@ export function CollectionView({
   onGoToInventory,
 }: CollectionViewProps) {
   const [filter, setFilter] = useState<CollectionFilter>("all");
+  const [selectedStarTier, setSelectedStarTier] = useState<StarTier | null>(null);
   const [sort, setSort] = useState<SortMode>("newest");
   const [burnMode, setBurnMode] = useState(false);
   const [selectedForBurn, setSelectedForBurn] = useState<string[]>([]);
@@ -74,7 +77,14 @@ export function CollectionView({
     sort,
     state.wishlistedCharacterIds,
     state.wishlistCounts
-  );
+  ).filter((card) => selectedStarTier === null || card.stars === selectedStarTier);
+
+  const handleSelectStarTier = (stars: StarTier | null) => {
+    setSelectedStarTier((prev) => (stars === null || prev === stars ? null : stars));
+    if (stars !== null && stars !== 5 && (filter === "mint" || filter === "natural_mint")) {
+      setFilter("all");
+    }
+  };
 
   // Clean out any codes no longer in collection
   const ownedCodeSet = new Set(state.cards.map((c) => c.code));
@@ -167,7 +177,10 @@ export function CollectionView({
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setFilter(opt.id)}
+                onClick={() => {
+                  setFilter(opt.id);
+                  setSelectedStarTier(null);
+                }}
                 aria-pressed={filter === opt.id}
                 className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   filter === opt.id
@@ -237,6 +250,12 @@ export function CollectionView({
         </div>
       )}
 
+      <StarDistributionChart
+        cards={state.cards}
+        selectedStarTier={selectedStarTier}
+        onSelectStarTier={handleSelectStarTier}
+      />
+
       {visibleCards.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-[#1E2330] bg-[#11141C] px-6 py-16 text-center">
           <h2 className="text-base font-semibold text-[#F5F7FB]">
@@ -249,7 +268,14 @@ export function CollectionView({
           </p>
           <button
             type="button"
-            onClick={state.cards.length === 0 ? onGoToDrop : () => setFilter("all")}
+            onClick={
+              state.cards.length === 0
+                ? onGoToDrop
+                : () => {
+                    setFilter("all");
+                    setSelectedStarTier(null);
+                  }
+            }
             className="mt-4 inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#E04F5F] px-4 py-2 text-sm font-semibold text-white hover:bg-[#EE5D6D] cursor-pointer"
           >
             {state.cards.length === 0 ? "Go to Drop Screen" : "Show All Cards"}
