@@ -5,12 +5,14 @@ import {
   type OwnedCard,
   createEmptyState,
   filterAndSortCards,
+  getAvailableSeries,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
   resolveCharacterArtCrop,
   resolveCharacterArtUrl,
   rollStarQuality,
+  selectLowStarDuplicateBurnTargets,
 } from "./gacha";
 
 test("print tiers classify #1-#9 gold, #10-#99 silver, and #100+ standard", () => {
@@ -141,4 +143,158 @@ test("resolveCharacterArtUrl and resolveCharacterArtCrop follow custom > roster 
     panY: 100,
     zoom: 2.2,
   });
+});
+
+test("filterAndSortCards supports series, starTier, and grabDateRange filters plus series/star/date sorting", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = 1_750_000_000_000;
+
+  const cards: OwnedCard[] = [
+    {
+      code: "aaa",
+      characterId: "gojo", // Jujutsu Kaisen
+      printNumber: 4,
+      stars: 5,
+      isNaturalMint: true,
+      droppedAt: now - 40 * DAY,
+      grabbedAt: now - 40 * DAY + 1500,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+    {
+      code: "bbb",
+      characterId: "levi", // Attack on Titan
+      printNumber: 12,
+      stars: 2,
+      isNaturalMint: false,
+      droppedAt: now - 3 * DAY,
+      grabbedAt: now - 3 * DAY + 2000,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+    {
+      code: "ccc",
+      characterId: "denji", // Chainsaw Man
+      printNumber: 20,
+      stars: 4,
+      isNaturalMint: false,
+      droppedAt: now - 2 * 60 * 60 * 1000,
+      grabbedAt: now - 2 * 60 * 60 * 1000 + 1000,
+      frameInstanceId: null,
+      auraInstanceId: null,
+      cosmetics: { ...DEFAULT_COSMETICS },
+    },
+  ];
+
+  // Series filter
+  const jjkOnly = filterAndSortCards(cards, "all", "newest", [], undefined, {
+    series: "Jujutsu Kaisen",
+    now,
+  });
+  assert.deepEqual(
+    jjkOnly.map((c) => c.code),
+    ["aaa"]
+  );
+
+  // Star tier filter
+  const fourStarOnly = filterAndSortCards(cards, "all", "newest", [], undefined, {
+    starTier: 4,
+    now,
+  });
+  assert.deepEqual(
+    fourStarOnly.map((c) => c.code),
+    ["ccc"]
+  );
+
+  // Grab date range filters
+  const todayOnly = filterAndSortCards(cards, "all", "newest", [], undefined, {
+    grabDateRange: "today",
+    now,
+  });
+  assert.deepEqual(
+    todayOnly.map((c) => c.code),
+    ["ccc"]
+  );
+
+  const last7Days = filterAndSortCards(cards, "all", "newest", [], undefined, {
+    grabDateRange: "7d",
+    now,
+  });
+  assert.deepEqual(
+    last7Days.map((c) => c.code),
+    ["ccc", "bbb"]
+  );
+
+  // Sort by Grab Date Oldest
+  const oldestFirst = filterAndSortCards(cards, "all", "oldest", [], undefined, { now });
+  assert.deepEqual(
+    oldestFirst.map((c) => c.code),
+    ["aaa", "bbb", "ccc"]
+  );
+
+  // Sort by Star Tier Lowest -> Highest
+  const starsAsc = filterAndSortCards(cards, "all", "stars_asc", [], undefined, { now });
+  assert.deepEqual(
+    starsAsc.map((c) => c.code),
+    ["bbb", "ccc", "aaa"]
+  );
+
+  // Sort by Series A -> Z and Z -> A
+  const seriesAsc = filterAndSortCards(cards, "all", "series_asc", [], undefined, { now });
+  assert.deepEqual(
+    seriesAsc.map((c) => c.code),
+    ["bbb", "ccc", "aaa"] // Attack on Titan, Chainsaw Man, Jujutsu Kaisen
+  );
+  const seriesDesc = filterAndSortCards(cards, "all", "series_desc", [], undefined, { now });
+  assert.deepEqual(
+    seriesDesc.map((c) => c.code),
+    ["aaa", "ccc", "bbb"]
+  );
+
+  // Available series counts
+  const seriesList = getAvailableSeries(cards);
+  const jjkCount = seriesList.find((s) => s.series === "Jujutsu Kaisen")?.count;
+  const aotCount = seriesList.find((s) => s.series === "Attack on Titan")?.count;
+  assert.equal(jjkCount, 1);
+  assert.equal(aotCount, 1);
+});
+
+test("selectLowStarDuplicateBurnTargets selects only unequipped 1★ and 2★ duplicates while protecting the best copy", () => {
+  const mk = (
+    code: string,
+    characterId: string,
+    stars: 1 | 2 | 3 | 4 | 5,
+    printNumber: number,
+    equipped = false
+  ): OwnedCard => ({
+    code,
+    characterId,
+    printNumber,
+    stars,
+    isNaturalMint: stars === 5,
+    droppedAt: 1000,
+    frameInstanceId: equipped ? "frm_1" : null,
+    auraInstanceId: null,
+    cosmetics: { ...DEFAULT_COSMETICS },
+  });
+
+  const cards: OwnedCard[] = [
+    // Unique 1★ character — NOT a duplicate, must be kept
+    mk("u1", "levi", 1, 50),
+    // Gojo group: 5★ best copy + 3★ extra (too high) + 2★ dupe + 1★ dupe + 1★ equipped dupe
+    mk("g5", "gojo", 5, 3),
+    mk("g3", "gojo", 3, 12),
+    mk("g2", "gojo", 2, 20),
+    mk("g1", "gojo", 1, 45),
+    mk("g1eq", "gojo", 1, 60, true),
+    // Denji group: two 2★ cards — keep lower print #4, burn #18
+    mk("d2a", "denji", 2, 4),
+    mk("d2b", "denji", 2, 18),
+  ];
+
+  const selection = selectLowStarDuplicateBurnTargets(cards);
+  assert.deepEqual(selection.codes.sort(), ["d2b", "g1", "g2"]);
+  assert.equal(selection.skippedEquippedCount, 1);
 });

@@ -15,8 +15,30 @@ import { type ArtFinishId, DEFAULT_ART_FINISH } from "./painterlyPost";
 
 export type StarTier = 1 | 2 | 3 | 4 | 5;
 export type PrintTier = "gold" | "silver" | "standard";
-export type SortMode = "newest" | "print_asc" | "stars_desc" | "code_asc" | "wishlist_desc";
+export type SortMode =
+  | "newest"
+  | "oldest"
+  | "print_asc"
+  | "stars_desc"
+  | "stars_asc"
+  | "series_asc"
+  | "series_desc"
+  | "code_asc"
+  | "wishlist_desc";
 export type CollectionFilter = "all" | "og" | "low_print" | "mint" | "natural_mint" | "wishlisted";
+export type GrabDateRangeFilter = "all" | "today" | "7d" | "30d";
+
+export interface CollectionAdvancedFilters {
+  series?: string | null;
+  starTier?: StarTier | null;
+  grabDateRange?: GrabDateRangeFilter;
+  now?: number;
+}
+
+export interface SeriesOptionCount {
+  series: string;
+  count: number;
+}
 
 export interface CardCosmetics {
   frame: FrameId;
@@ -188,19 +210,70 @@ export function getWishlistCount(
   return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
 }
 
+export function getCardGrabTimestamp(card: OwnedCard): number {
+  return typeof card.grabbedAt === "number" && Number.isFinite(card.grabbedAt)
+    ? card.grabbedAt
+    : card.droppedAt;
+}
+
+export function getAvailableSeries(cards: readonly OwnedCard[]): SeriesOptionCount[] {
+  const counts = new Map<string, number>();
+  for (const ch of CHARACTERS) {
+    if (!counts.has(ch.series)) {
+      counts.set(ch.series, 0);
+    }
+  }
+  for (const card of cards) {
+    const series = getCharacterById(card.characterId).series;
+    counts.set(series, (counts.get(series) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([series, count]) => ({ series, count }))
+    .sort((a, b) => a.series.localeCompare(b.series));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function matchesGrabDateRange(
+  card: OwnedCard,
+  range: GrabDateRangeFilter | undefined,
+  now: number
+): boolean {
+  if (!range || range === "all") return true;
+  const grabbedAt = getCardGrabTimestamp(card);
+  const ageMs = Math.max(0, now - grabbedAt);
+  if (range === "today") return ageMs <= DAY_MS;
+  if (range === "7d") return ageMs <= 7 * DAY_MS;
+  if (range === "30d") return ageMs <= 30 * DAY_MS;
+  return true;
+}
+
 export function filterAndSortCards(
   cards: readonly OwnedCard[],
   filter: CollectionFilter,
   sort: SortMode,
   wishlistedIds: readonly string[],
-  wishlistCounts?: Readonly<Record<string, number>>
+  wishlistCounts?: Readonly<Record<string, number>>,
+  advanced?: CollectionAdvancedFilters
 ): OwnedCard[] {
+  const now = advanced?.now ?? Date.now();
+  const targetSeries = advanced?.series && advanced.series !== "all" ? advanced.series : null;
+  const targetStar = advanced?.starTier ?? null;
+  const grabDateRange = advanced?.grabDateRange ?? "all";
+
   const filtered = cards.filter((card) => {
-    if (filter === "og") return isOgCode(card.code);
-    if (filter === "low_print") return card.printNumber <= 9;
-    if (filter === "mint") return card.stars === 5;
-    if (filter === "natural_mint") return card.stars === 5 && card.isNaturalMint;
-    if (filter === "wishlisted") return wishlistedIds.includes(card.characterId);
+    if (filter === "og" && !isOgCode(card.code)) return false;
+    if (filter === "low_print" && card.printNumber > 9) return false;
+    if (filter === "mint" && card.stars !== 5) return false;
+    if (filter === "natural_mint" && !(card.stars === 5 && card.isNaturalMint)) return false;
+    if (filter === "wishlisted" && !wishlistedIds.includes(card.characterId)) return false;
+
+    if (targetStar !== null && card.stars !== targetStar) return false;
+    if (targetSeries !== null && getCharacterById(card.characterId).series !== targetSeries) {
+      return false;
+    }
+    if (!matchesGrabDateRange(card, grabDateRange, now)) return false;
+
     return true;
   });
 
@@ -214,6 +287,30 @@ export function filterAndSortCards(
           Number(b.isNaturalMint) - Number(a.isNaturalMint) ||
           a.printNumber - b.printNumber
         );
+      case "stars_asc":
+        return (
+          a.stars - b.stars ||
+          Number(a.isNaturalMint) - Number(b.isNaturalMint) ||
+          a.printNumber - b.printNumber
+        );
+      case "series_asc": {
+        const chA = getCharacterById(a.characterId);
+        const chB = getCharacterById(b.characterId);
+        return (
+          chA.series.localeCompare(chB.series) ||
+          chA.name.localeCompare(chB.name) ||
+          a.printNumber - b.printNumber
+        );
+      }
+      case "series_desc": {
+        const chA = getCharacterById(a.characterId);
+        const chB = getCharacterById(b.characterId);
+        return (
+          chB.series.localeCompare(chA.series) ||
+          chA.name.localeCompare(chB.name) ||
+          a.printNumber - b.printNumber
+        );
+      }
       case "code_asc":
         return a.code.length - b.code.length || a.code.localeCompare(b.code);
       case "wishlist_desc": {
@@ -221,9 +318,72 @@ export function filterAndSortCards(
         const wlB = getWishlistCount(b.characterId, wishlistCounts);
         return wlB - wlA || a.printNumber - b.printNumber;
       }
+      case "oldest":
+        return getCardGrabTimestamp(a) - getCardGrabTimestamp(b) || a.printNumber - b.printNumber;
       case "newest":
       default:
-        return b.droppedAt - a.droppedAt;
+        return getCardGrabTimestamp(b) - getCardGrabTimestamp(a) || a.printNumber - b.printNumber;
     }
   });
+}
+
+export interface LowStarDuplicateSelection {
+  targets: OwnedCard[];
+  codes: string[];
+  skippedEquippedCount: number;
+}
+
+/**
+ * Selects all unequipped 1★ and 2★ duplicate cards across a player's collection.
+ * Always keeps at least the single best copy of each character (prioritizing equipped,
+ * highest star tier, Natural Mint, and lowest print number).
+ */
+export function selectLowStarDuplicateBurnTargets(
+  cards: readonly OwnedCard[]
+): LowStarDuplicateSelection {
+  const byCharacter = new Map<string, OwnedCard[]>();
+  for (const card of cards) {
+    const bucket = byCharacter.get(card.characterId);
+    if (bucket) {
+      bucket.push(card);
+    } else {
+      byCharacter.set(card.characterId, [card]);
+    }
+  }
+
+  const targets: OwnedCard[] = [];
+  let skippedEquippedCount = 0;
+
+  for (const group of byCharacter.values()) {
+    if (group.length <= 1) continue;
+
+    const ranked = [...group].sort((a, b) => {
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      if (Number(b.isNaturalMint) !== Number(a.isNaturalMint)) {
+        return Number(b.isNaturalMint) - Number(a.isNaturalMint);
+      }
+      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+      const aEquipped = Number(Boolean(a.frameInstanceId || a.auraInstanceId));
+      const bEquipped = Number(Boolean(b.frameInstanceId || b.auraInstanceId));
+      if (bEquipped !== aEquipped) return bEquipped - aEquipped;
+      return a.droppedAt - b.droppedAt || a.code.localeCompare(b.code);
+    });
+
+    // Keep index 0 as the primary copy of this character; evaluate all extras
+    for (let i = 1; i < ranked.length; i++) {
+      const extra = ranked[i];
+      if (extra.stars > 2) continue;
+      if (extra.frameInstanceId || extra.auraInstanceId) {
+        skippedEquippedCount += 1;
+        continue;
+      }
+      targets.push(extra);
+    }
+  }
+
+  return {
+    targets,
+    codes: targets.map((c) => c.code),
+    skippedEquippedCount,
+  };
 }

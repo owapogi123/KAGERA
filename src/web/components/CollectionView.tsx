@@ -1,16 +1,19 @@
 import {
   ArrowDownWideNarrow,
+  Calendar,
   Check,
   CheckCircle2,
   Flame,
   Heart,
+  Layers,
   Lock,
+  RotateCcw,
   Sliders,
   Sparkles,
   Star,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { getCharacterById } from "../data/characters";
 import { isOgCode } from "../engine/codes";
 import {
@@ -23,13 +26,17 @@ import {
 import {
   type CollectionFilter,
   type GachaState,
+  type GrabDateRangeFilter,
   type OwnedCard,
   type SortMode,
   type StarTier,
   filterAndSortCards,
+  getAvailableSeries,
+  getCardGrabTimestamp,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
+  selectLowStarDuplicateBurnTargets,
 } from "../engine/gacha";
 import { PixelCardCanvas } from "./PixelCardCanvas";
 import { StarDistributionChart } from "./StarDistributionChart";
@@ -63,7 +70,9 @@ export function CollectionView({
   onGoToInventory,
 }: CollectionViewProps) {
   const [filter, setFilter] = useState<CollectionFilter>("all");
+  const [selectedSeries, setSelectedSeries] = useState<string>("all");
   const [selectedStarTier, setSelectedStarTier] = useState<StarTier | null>(null);
+  const [grabDateRange, setGrabDateRange] = useState<GrabDateRangeFilter>("all");
   const [sort, setSort] = useState<SortMode>("newest");
   const [burnMode, setBurnMode] = useState(false);
   const [selectedForBurn, setSelectedForBurn] = useState<string[]>([]);
@@ -71,13 +80,50 @@ export function CollectionView({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [polishCardCode, setPolishCardCode] = useState<string | null>(null);
 
-  const visibleCards = filterAndSortCards(
-    state.cards,
-    filter,
-    sort,
-    state.wishlistedCharacterIds,
-    state.wishlistCounts
-  ).filter((card) => selectedStarTier === null || card.stars === selectedStarTier);
+  const seriesOptions = useMemo(() => getAvailableSeries(state.cards), [state.cards]);
+
+  const visibleCards = useMemo(
+    () =>
+      filterAndSortCards(
+        state.cards,
+        filter,
+        sort,
+        state.wishlistedCharacterIds,
+        state.wishlistCounts,
+        {
+          series: selectedSeries,
+          starTier: selectedStarTier,
+          grabDateRange,
+          now: state.serverNow || Date.now(),
+        }
+      ),
+    [
+      state.cards,
+      state.wishlistedCharacterIds,
+      state.wishlistCounts,
+      state.serverNow,
+      filter,
+      sort,
+      selectedSeries,
+      selectedStarTier,
+      grabDateRange,
+    ]
+  );
+
+  const hasActiveFilters =
+    filter !== "all" ||
+    selectedSeries !== "all" ||
+    selectedStarTier !== null ||
+    grabDateRange !== "all" ||
+    sort !== "newest";
+
+  const handleResetAllFilters = () => {
+    setFilter("all");
+    setSelectedSeries("all");
+    setSelectedStarTier(null);
+    setGrabDateRange("all");
+    setSort("newest");
+  };
 
   const handleSelectStarTier = (stars: StarTier | null) => {
     setSelectedStarTier((prev) => (stars === null || prev === stars ? null : stars));
@@ -91,6 +137,15 @@ export function CollectionView({
   const validBurnSelection = selectedForBurn.filter((code) => ownedCodeSet.has(code));
   const selectedBurnCards = state.cards.filter((c) => validBurnSelection.includes(c.code));
   const burnPreview = calculateMultiBurnPayout(selectedBurnCards);
+
+  const lowStarDupes = useMemo(
+    () => selectLowStarDuplicateBurnTargets(state.cards),
+    [state.cards]
+  );
+  const lowStarDupePayout = useMemo(
+    () => calculateMultiBurnPayout(lowStarDupes.targets),
+    [lowStarDupes.targets]
+  );
 
   const polishCard = polishCardCode
     ? state.cards.find((c) => c.code === polishCardCode) ?? null
@@ -114,6 +169,24 @@ export function CollectionView({
         .join(", ");
       setStatusNotice(
         `Burned ${validBurnSelection.length} card${validBurnSelection.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+      );
+      setSelectedForBurn([]);
+      setConfirmBurnStep(false);
+      setBurnMode(false);
+    }
+  };
+
+  const handleQuickBurnLowStarDupes = async () => {
+    if (lowStarDupes.codes.length === 0) return;
+    const targetCodes = lowStarDupes.codes;
+    setSelectedForBurn(targetCodes);
+    const payout = await onBurnCards(targetCodes);
+    if (payout) {
+      const dustText = Object.entries(payout.dust)
+        .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
+        .join(", ");
+      setStatusNotice(
+        `Melted ${targetCodes.length} 1★–2★ duplicate card${targetCodes.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
       );
       setSelectedForBurn([]);
       setConfirmBurnStep(false);
@@ -147,7 +220,36 @@ export function CollectionView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            data-testid="quick-burn-dupes-btn"
+            disabled={lowStarDupes.codes.length === 0 || busyAction === "burn"}
+            onClick={() => void handleQuickBurnLowStarDupes()}
+            title={
+              lowStarDupes.codes.length > 0
+                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
+                : "No unequipped 1★ or 2★ duplicate cards to melt (best copy of every character is always protected)"
+            }
+            aria-label={
+              lowStarDupes.codes.length > 0
+                ? `Melt ${lowStarDupes.codes.length} 1-star and 2-star duplicate cards`
+                : "Melt 1-star and 2-star duplicates (0 eligible)"
+            }
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              lowStarDupes.codes.length > 0
+                ? "border-[#8C2B3B] bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
+                : "border-[#252B3B] bg-[#12151E] text-[#6E788E] cursor-not-allowed"
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {busyAction === "burn" && lowStarDupes.codes.length > 0
+                ? "Melting..."
+                : `Quick-Burn 1★–2★ Dupes (${lowStarDupes.codes.length})`}
+            </span>
+          </button>
+
           {state.cards.length > 0 && (
             <button
               type="button"
@@ -179,7 +281,11 @@ export function CollectionView({
                 type="button"
                 onClick={() => {
                   setFilter(opt.id);
-                  setSelectedStarTier(null);
+                  if (opt.id === "mint" || opt.id === "natural_mint") {
+                    setSelectedStarTier(5);
+                  } else if (opt.id === "all") {
+                    setSelectedStarTier(null);
+                  }
                 }}
                 aria-pressed={filter === opt.id}
                 className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -192,24 +298,117 @@ export function CollectionView({
               </button>
             ))}
           </div>
-
-          <label className="inline-flex items-center gap-2 text-xs text-[#9AA3B5]">
-            <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only">Sort cards</span>
-            <select
-              aria-label="Sort collection"
-              value={sort}
-              onChange={(e) => setSort(e.target.value as SortMode)}
-              className="min-h-[38px] rounded-lg border border-[#252B3B] bg-[#12151E] px-3 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-            >
-              <option value="newest">Newest Pulled</option>
-              <option value="print_asc">Print # (Lowest)</option>
-              <option value="stars_desc">Stars (Highest)</option>
-              <option value="code_asc">Code (Shortest / A–Z)</option>
-              <option value="wishlist_desc">Wishlists (Highest)</option>
-            </select>
-          </label>
         </div>
+      </section>
+
+      {/* Advanced Filter & Sort Toolbar (Series, Star Tier, Grab Date, Sort) */}
+      <section
+        aria-label="Advanced sorting and filtering"
+        data-testid="collection-advanced-controls"
+        className="flex flex-wrap items-center gap-3 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-3"
+      >
+        <label className="flex min-w-[175px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+          <span className="inline-flex items-center gap-1.5">
+            <Layers className="h-3 w-3 text-[#9AA3B5]" aria-hidden="true" />
+            <span>Series</span>
+          </span>
+          <select
+            aria-label="Filter by series"
+            value={selectedSeries}
+            onChange={(e) => setSelectedSeries(e.target.value)}
+            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+          >
+            <option value="all">All Series</option>
+            {seriesOptions.map((opt) => (
+              <option key={opt.series} value={opt.series}>
+                {opt.series} ({opt.count})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex min-w-[145px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+          <span className="inline-flex items-center gap-1.5">
+            <Star className="h-3 w-3 text-[#F5D378]" aria-hidden="true" />
+            <span>Star Tier</span>
+          </span>
+          <select
+            aria-label="Filter by star tier"
+            value={selectedStarTier === null ? "all" : String(selectedStarTier)}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "all") {
+                setSelectedStarTier(null);
+              } else {
+                const parsed = Number(val) as StarTier;
+                setSelectedStarTier(parsed);
+                if (parsed !== 5 && (filter === "mint" || filter === "natural_mint")) {
+                  setFilter("all");
+                }
+              }
+            }}
+            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+          >
+            <option value="all">All Star Tiers</option>
+            <option value="5">5★ Mint</option>
+            <option value="4">4★ Near Mint</option>
+            <option value="3">3★ Clean</option>
+            <option value="2">2★ Weathered</option>
+            <option value="1">1★ Worn</option>
+          </select>
+        </label>
+
+        <label className="flex min-w-[155px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+          <span className="inline-flex items-center gap-1.5">
+            <Calendar className="h-3 w-3 text-[#8ED4B8]" aria-hidden="true" />
+            <span>Grab Date</span>
+          </span>
+          <select
+            aria-label="Filter by grab date"
+            value={grabDateRange}
+            onChange={(e) => setGrabDateRange(e.target.value as GrabDateRangeFilter)}
+            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+          >
+            <option value="all">Any Grab Date</option>
+            <option value="today">Last 24 Hours</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+          </select>
+        </label>
+
+        <label className="flex min-w-[185px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:ml-auto sm:flex-initial">
+          <span className="inline-flex items-center gap-1.5">
+            <ArrowDownWideNarrow className="h-3 w-3 text-[#C2B8FF]" aria-hidden="true" />
+            <span>Sort By</span>
+          </span>
+          <select
+            aria-label="Sort collection"
+            value={sort}
+            onChange={(e) => setSort(e.target.value as SortMode)}
+            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+          >
+            <option value="newest">Grab Date (Newest)</option>
+            <option value="oldest">Grab Date (Oldest)</option>
+            <option value="stars_desc">Star Tier (5★ → 1★)</option>
+            <option value="stars_asc">Star Tier (1★ → 5★)</option>
+            <option value="series_asc">Series (A → Z)</option>
+            <option value="series_desc">Series (Z → A)</option>
+            <option value="print_asc">Print # (Lowest)</option>
+            <option value="code_asc">Code (Shortest / A–Z)</option>
+            <option value="wishlist_desc">Wishlists (Highest)</option>
+          </select>
+        </label>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={handleResetAllFilters}
+            className="inline-flex min-h-[36px] items-center gap-1.5 self-end rounded-lg border border-[#2B3245] bg-[#161B28] px-3 py-1.5 text-xs font-medium text-[#D6DCE8] transition-colors hover:border-[#E04F5F] hover:text-white cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Reset</span>
+          </button>
+        )}
       </section>
 
       {statusNotice && (
@@ -242,11 +441,26 @@ export function CollectionView({
               payouts for low prints #1–#99). Cards with equipped Frames or Auras are protected.
             </p>
           </div>
-          {validBurnSelection.length > 0 && (
-            <span className="font-mono font-semibold text-white tabular-nums">
-              {validBurnSelection.length} selected
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {lowStarDupes.codes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedForBurn(lowStarDupes.codes);
+                  setConfirmBurnStep(false);
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#7E2D3B] bg-[#2E141B] px-3 py-1.5 text-xs font-semibold text-[#FFB5BE] hover:bg-[#3C1822] cursor-pointer"
+              >
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Select 1★–2★ Dupes ({lowStarDupes.codes.length})</span>
+              </button>
+            )}
+            {validBurnSelection.length > 0 && (
+              <span className="font-mono font-semibold text-white tabular-nums">
+                {validBurnSelection.length} selected
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -268,14 +482,7 @@ export function CollectionView({
           </p>
           <button
             type="button"
-            onClick={
-              state.cards.length === 0
-                ? onGoToDrop
-                : () => {
-                    setFilter("all");
-                    setSelectedStarTier(null);
-                  }
-            }
+            onClick={state.cards.length === 0 ? onGoToDrop : handleResetAllFilters}
             className="mt-4 inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#E04F5F] px-4 py-2 text-sm font-semibold text-white hover:bg-[#EE5D6D] cursor-pointer"
           >
             {state.cards.length === 0 ? "Go to Drop Screen" : "Show All Cards"}
@@ -401,6 +608,13 @@ export function CollectionView({
                         >
                           {card.stars}★ {getStarLabel(card.stars, card.isNaturalMint)}
                         </span>
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-[#7D879D]">
+                        {char.series} · Grabbed{" "}
+                        {new Date(getCardGrabTimestamp(card)).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })}
                       </p>
                     </div>
                   </div>

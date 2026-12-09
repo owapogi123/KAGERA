@@ -1,5 +1,6 @@
 import {
   Check,
+  CheckCircle2,
   Clock,
   Coins,
   Flame,
@@ -14,18 +15,21 @@ import {
   Trophy,
   Wand2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AURAS, FRAMES } from "../data/cosmetics";
 import {
+  type AggregatedBurnPayout,
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
   DAILY_STREAK_CYCLE_DAYS,
   ITEM_CATALOG,
+  ITEM_CATALOG_MAP,
   type ItemCatalogEntry,
   MONTHLY_BADGE_SHEET_PATH,
   MONTHLY_MAX_MILESTONE_DAYS,
   MONTHLY_PRIZE_TIERS,
   type MonthlyPrizeTierId,
+  calculateMultiBurnPayout,
   computeEffectiveDailyStreak,
   computeEffectiveMonthlyProgress,
   formatCountdown,
@@ -37,7 +41,7 @@ import {
   getMonthEndTimestampMs,
   getNextMonthlyMilestone,
 } from "../engine/economy";
-import type { GachaState } from "../engine/gacha";
+import { type GachaState, selectLowStarDuplicateBurnTargets } from "../engine/gacha";
 
 interface InventoryViewProps {
   state: GachaState;
@@ -45,6 +49,7 @@ interface InventoryViewProps {
   busyAction: string | null;
   onClaimDaily: () => Promise<void>;
   onActivateWishlistCharm: () => Promise<void>;
+  onBurnCards: (cardCodes: string[]) => Promise<AggregatedBurnPayout | null>;
   onOpenWorkshop: (cardCode: string) => void;
   onGoToShop: () => void;
   onGoToDrop: () => void;
@@ -86,11 +91,36 @@ export function InventoryView({
   busyAction,
   onClaimDaily,
   onActivateWishlistCharm,
+  onBurnCards,
   onOpenWorkshop,
   onGoToShop,
   onGoToDrop,
 }: InventoryViewProps) {
   const [tickNow, setTickNow] = useState(() => Date.now() + serverTimeOffsetMs);
+  const [burnNotice, setBurnNotice] = useState<string | null>(null);
+
+  const lowStarDupes = useMemo(
+    () => selectLowStarDuplicateBurnTargets(state.cards),
+    [state.cards]
+  );
+  const lowStarDupePayout = useMemo(
+    () => calculateMultiBurnPayout(lowStarDupes.targets),
+    [lowStarDupes.targets]
+  );
+
+  const handleQuickBurnLowStarDupes = async () => {
+    if (lowStarDupes.codes.length === 0) return;
+    const count = lowStarDupes.codes.length;
+    const payout = await onBurnCards(lowStarDupes.codes);
+    if (payout) {
+      const dustText = Object.entries(payout.dust)
+        .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
+        .join(", ");
+      setBurnNotice(
+        `Melted ${count} 1★–2★ duplicate card${count === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+      );
+    }
+  };
 
   useEffect(() => {
     setTickNow(Date.now() + serverTimeOffsetMs);
@@ -202,6 +232,34 @@ export function InventoryView({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            data-testid="inventory-quick-burn-dupes-btn"
+            disabled={lowStarDupes.codes.length === 0 || busyAction === "burn"}
+            onClick={() => void handleQuickBurnLowStarDupes()}
+            title={
+              lowStarDupes.codes.length > 0
+                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
+                : "No unequipped 1★ or 2★ duplicate cards to melt (best copy of every character is always protected)"
+            }
+            aria-label={
+              lowStarDupes.codes.length > 0
+                ? `Melt ${lowStarDupes.codes.length} 1-star and 2-star duplicate cards`
+                : "Melt 1-star and 2-star duplicates (0 eligible)"
+            }
+            className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              lowStarDupes.codes.length > 0
+                ? "border-[#8C2B3B] bg-[#2D141C] text-[#FFB5BE] hover:bg-[#3D1A25] hover:text-white cursor-pointer"
+                : "border-[#252B3B] bg-[#12151E] text-[#6E788E] cursor-not-allowed"
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5 text-[#E04F5F]" aria-hidden="true" />
+            <span>
+              {busyAction === "burn" && lowStarDupes.codes.length > 0
+                ? "Melting..."
+                : `Quick-Burn 1★–2★ Dupes (${lowStarDupes.codes.length})`}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={onGoToShop}
             className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-[#E04F5F] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#EE5D6D] whitespace-nowrap cursor-pointer"
           >
@@ -218,6 +276,26 @@ export function InventoryView({
           </button>
         </div>
       </section>
+
+      {burnNotice && (
+        <div
+          role="status"
+          data-testid="inventory-burn-notice"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#273E31] bg-[#121F18] px-4 py-3 text-xs text-[#9AE6B4]"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{burnNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setBurnNotice(null)}
+            className="font-semibold text-white underline-offset-4 hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Section 1: Currencies + Real 24h Daily Claim */}
       <section aria-labelledby="inv-currencies-heading" className="space-y-4">

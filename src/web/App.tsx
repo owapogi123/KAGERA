@@ -502,6 +502,7 @@ export function App() {
                 busyAction={busyAction}
                 onClaimDaily={handleClaimDaily}
                 onActivateWishlistCharm={handleActivateWishlistCharm}
+                onBurnCards={handleBurnCards}
                 onOpenWorkshop={handleOpenWorkshop}
                 onGoToShop={() => setActiveTab("shop")}
                 onGoToDrop={() => setActiveTab("drop")}
