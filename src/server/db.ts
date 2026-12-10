@@ -157,8 +157,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       partner_gold INTEGER NOT NULL DEFAULT 0 CHECK (partner_gold >= 0),
       initiator_tickets INTEGER NOT NULL DEFAULT 0 CHECK (initiator_tickets >= 0),
       partner_tickets INTEGER NOT NULL DEFAULT 0 CHECK (partner_tickets >= 0),
+      initiator_items_json TEXT NOT NULL DEFAULT '{}',
+      partner_items_json TEXT NOT NULL DEFAULT '{}',
       initiator_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (initiator_confirmed IN (0, 1)),
       partner_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (partner_confirmed IN (0, 1)),
+      channel_id TEXT,
+      message_id TEXT,
       status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'completed', 'cancelled')),
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -261,6 +265,22 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!cardCols.has("is_locked")) {
     db.exec(`ALTER TABLE cards ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  const tradeCols = new Set(
+    (db.prepare(`PRAGMA table_info(trades)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!tradeCols.has("initiator_items_json")) {
+    db.exec(`ALTER TABLE trades ADD COLUMN initiator_items_json TEXT NOT NULL DEFAULT '{}'`);
+  }
+  if (!tradeCols.has("partner_items_json")) {
+    db.exec(`ALTER TABLE trades ADD COLUMN partner_items_json TEXT NOT NULL DEFAULT '{}'`);
+  }
+  if (!tradeCols.has("channel_id")) {
+    db.exec(`ALTER TABLE trades ADD COLUMN channel_id TEXT`);
+  }
+  if (!tradeCols.has("message_id")) {
+    db.exec(`ALTER TABLE trades ADD COLUMN message_id TEXT`);
   }
 
   return db;

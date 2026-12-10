@@ -330,9 +330,9 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     category: "social",
     primaryToken: "trade",
     aliases: ["tr"],
-    args: "<@user | add <code> | remove <code> | gold <amt> | tickets <amt> | cancel>",
+    args: "<@user>",
     slash: "/trade",
-    summary: "Open a two-sided trade window with Confirm / Cancel buttons to safely swap cards, Gold, and Drop Tickets.",
+    summary: "Open a live trade window, then just type card codes (e.g. `xtg2`) or inventory items (`250 gold`, `3 tickets`, `1 drop pass`, `2 4* dust`) right in chat to offer them. Use `-code` to remove.",
     exampleToken: "trade @friend",
   },
   {

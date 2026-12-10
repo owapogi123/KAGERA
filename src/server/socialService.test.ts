@@ -12,6 +12,7 @@ import {
 } from "./economyService";
 import {
   handleLeaderboardTabButton,
+  handleLiveTradeChatMessage,
   handleMultiBurnButton,
   handlePrefixMessage,
   handleShopTabButton,
@@ -31,6 +32,7 @@ import {
   listCardOnMarketTx,
   setCardLockTx,
   setCardTagTx,
+  setTradeMessageRef,
   updateTradeOfferTx,
 } from "./socialService";
 
@@ -172,6 +174,113 @@ test("Two-sided Trade resets confirmations on edit and atomically swaps cards & 
   const giftRes = await handlePrefixMessage(db, bob, `k!give <@${alice}> 50g`, { now });
   assert.ok(giftRes);
   assert.equal(giftRes.embed.toJSON().title, "🎁 Gift Sent");
+
+  db.close();
+});
+
+test("Karuta-style live trade chat accepts direct card codes and inventory items and swaps atomically", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_700_000_000_000;
+  const alice = "411111111111111111";
+  const bob = "522222222222222222";
+  const channelId = "chan_trade_live_1";
+  const [aliceCard1, aliceCard2] = seedPlayerWithCards(db, alice, 2, now);
+  const [bobCard1] = seedPlayerWithCards(db, bob, 1, now);
+
+  addItemQty(db, alice, "drop_pass", 2);
+  addItemQty(db, alice, "dust_4", 5);
+  addItemQty(db, bob, "swap_orb", 3);
+  setCardLockTx(db, alice, aliceCard2, true, now);
+
+  // Open trade via k!trade @bob in channelId
+  const openReply = await handlePrefixMessage(db, alice, `k!trade <@${bob}>`, {
+    channelId,
+    now,
+  });
+  assert.ok(openReply?.tradeId);
+  setTradeMessageRef(db, openReply.tradeId, channelId, "msg_trade_101");
+
+  // Normal conversation in channel is silently ignored
+  const chatIgnore = handleLiveTradeChatMessage(
+    db,
+    alice,
+    channelId,
+    "hey what do you want for that?",
+    now
+  );
+  assert.equal(chatIgnore.handled, false);
+
+  // Typing card code in a different channel is ignored
+  const wrongChan = handleLiveTradeChatMessage(db, alice, "chan_other", aliceCard1, now);
+  assert.equal(wrongChan.handled, false);
+
+  // Alice types bare card code directly -> added live to trade!
+  const addCardRes = handleLiveTradeChatMessage(db, alice, channelId, aliceCard1, now);
+  assert.equal(addCardRes.handled, true);
+  assert.equal(addCardRes.updated, true);
+  assert.deepEqual(addCardRes.trade?.initiatorCards, [aliceCard1]);
+  assert.equal(addCardRes.trade?.messageId, "msg_trade_101");
+
+  // Alice types locked card code -> handled with clear error message
+  const lockedRes = handleLiveTradeChatMessage(db, alice, channelId, aliceCard2, now);
+  assert.equal(lockedRes.handled, true);
+  assert.equal(lockedRes.updated, false);
+  assert.match(lockedRes.errorMessage ?? "", /locked/i);
+
+  // Alice types inventory items directly: "2 drop pass, 3 4* dust, 25 ink"
+  const addInvRes = handleLiveTradeChatMessage(
+    db,
+    alice,
+    channelId,
+    "2 drop pass, 3 4* dust, 25 ink",
+    now
+  );
+  assert.equal(addInvRes.handled, true);
+  assert.equal(addInvRes.updated, true);
+  assert.equal(addInvRes.trade?.initiatorItems.drop_pass, 2);
+  assert.equal(addInvRes.trade?.initiatorItems.dust_4, 3);
+  assert.equal(addInvRes.trade?.initiatorItems.ink_essence, 25);
+
+  // Bob types his card code + 200 gold + 1 swap orb
+  const bobOffer = handleLiveTradeChatMessage(
+    db,
+    bob,
+    channelId,
+    `${bobCard1}, 200 gold, 1 swap orb`,
+    now
+  );
+  assert.equal(bobOffer.handled, true);
+  assert.equal(bobOffer.updated, true);
+  assert.deepEqual(bobOffer.trade?.partnerCards, [bobCard1]);
+  assert.equal(bobOffer.trade?.partnerGold, 200);
+  assert.equal(bobOffer.trade?.partnerItems.swap_orb, 1);
+
+  // Verify embed renders both cards and inventory items
+  const fieldsText = JSON.stringify(bobOffer.reply?.embed.toJSON().fields ?? []);
+  assert.match(fieldsText, /Drop Pass/);
+  assert.match(fieldsText, /4★ Star Dust/);
+  assert.match(fieldsText, /Swap Orb/);
+
+  // Both confirm -> cards + Gold + Drop Passes + 4* Dust + Ink + Swap Orb swap atomically
+  const btnId = `kagera_trade:${openReply.tradeId}:confirm`;
+  assert.equal(handleTradeButton(db, alice, btnId, now).ok, true);
+  const done = handleTradeButton(db, bob, btnId, now);
+  assert.equal(done.ok, true);
+  assert.equal(done.reply?.embed.toJSON().title, "🤝 Trade Completed");
+
+  assert.equal(getCardByCode(db, aliceCard1)?.ownerId, bob);
+  assert.equal(getCardByCode(db, bobCard1)?.ownerId, alice);
+
+  const aliceState = getFullState(db, alice, now);
+  const bobState = getFullState(db, bob, now);
+  assert.equal(aliceState.inventory.drop_pass, 0);
+  assert.equal(bobState.inventory.drop_pass, 2);
+  assert.equal(aliceState.inventory.dust_4, 2);
+  assert.equal(bobState.inventory.dust_4, 3);
+  assert.equal(aliceState.inventory.swap_orb, 1);
+  assert.equal(bobState.inventory.swap_orb, 2);
+  assert.equal(aliceState.inventory.ink_essence, 75);
+  assert.equal(bobState.inventory.ink_essence, 125);
 
   db.close();
 });

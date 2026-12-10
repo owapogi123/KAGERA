@@ -83,6 +83,7 @@ import {
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 import {
   LEADERBOARD_TAB_PREFIX,
+  type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
@@ -94,6 +95,7 @@ import {
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
+  handleLiveTradeChatMessage,
   handleLockCommand,
   handleMarketBuyCommand,
   handleMarketCancelCommand,
@@ -113,6 +115,7 @@ import type { LeaderboardCategory } from "./socialService";
 
 export {
   LEADERBOARD_TAB_PREFIX,
+  type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
@@ -124,6 +127,7 @@ export {
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
+  handleLiveTradeChatMessage,
   handleLockCommand,
   handleMarketBuyCommand,
   handleMarketCancelCommand,
@@ -193,6 +197,8 @@ export interface DiscordCommandReply {
   buttonRows?: DiscordButtonSpec[][];
   selectMenu?: DiscordSelectMenuSpec;
   ephemeral?: boolean;
+  /** Set on trade window embeds so Discord can bind channelId + messageId for live in-place updates */
+  tradeId?: string;
 }
 
 export interface DiscordSelectMenuResult {
@@ -3435,7 +3441,7 @@ export async function handlePrefixMessage(
     case "give":
       return handleGiveCommand(db, userId, parsed.targetUserId, parsed.itemArg, options.now);
     case "trade":
-      return handleTradeCommand(db, userId, parsed.args, null, options.now);
+      return handleTradeCommand(db, userId, parsed.args, null, options.now, options.channelId);
     case "shop":
       return handleShopCommand(db, userId, parsed.section, options.now);
     case "buy":

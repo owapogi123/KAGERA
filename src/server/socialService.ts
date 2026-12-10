@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { computeCardStats } from "../web/engine/cardStats";
 import {
+  ALL_ITEM_SLUGS,
+  ITEM_CATALOG_MAP,
+  type ItemSlug,
   JOB_BOARD_SLOT_COUNT,
   type WorkPayout,
   calculateWorkPayout,
@@ -447,6 +450,8 @@ export function giveGiftTx(
   return tx();
 }
 
+export type TradeOfferedItems = Partial<Record<ItemSlug, number>>;
+
 export interface TradeRecord {
   id: string;
   initiatorId: string;
@@ -457,8 +462,13 @@ export interface TradeRecord {
   partnerGold: number;
   initiatorTickets: number;
   partnerTickets: number;
+  /** Additional stackable inventory items beyond gold & tickets (gems, ink, star dust, vials, scrolls, boosters) */
+  initiatorItems: TradeOfferedItems;
+  partnerItems: TradeOfferedItems;
   initiatorConfirmed: boolean;
   partnerConfirmed: boolean;
+  channelId: string | null;
+  messageId: string | null;
   status: "open" | "completed" | "cancelled";
   createdAt: number;
   updatedAt: number;
@@ -474,11 +484,41 @@ interface TradeRow {
   partner_gold: number;
   initiator_tickets: number;
   partner_tickets: number;
+  initiator_items_json?: string | null;
+  partner_items_json?: string | null;
   initiator_confirmed: number;
   partner_confirmed: number;
+  channel_id?: string | null;
+  message_id?: string | null;
   status: "open" | "completed" | "cancelled";
   created_at: number;
   updated_at: number;
+}
+
+const VALID_ITEM_SLUG_SET = new Set<string>(ALL_ITEM_SLUGS);
+
+function parseOfferedItemsJson(raw: string | null | undefined): TradeOfferedItems {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: TradeOfferedItems = {};
+    for (const [slug, val] of Object.entries(parsed)) {
+      if (
+        VALID_ITEM_SLUG_SET.has(slug) &&
+        slug !== "gold" &&
+        slug !== "tickets" &&
+        typeof val === "number" &&
+        Number.isFinite(val) &&
+        val > 0
+      ) {
+        out[slug as ItemSlug] = Math.floor(val);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 function mapTradeRow(row: TradeRow): TradeRecord {
@@ -500,8 +540,12 @@ function mapTradeRow(row: TradeRow): TradeRecord {
     partnerGold: row.partner_gold,
     initiatorTickets: row.initiator_tickets,
     partnerTickets: row.partner_tickets,
+    initiatorItems: parseOfferedItemsJson(row.initiator_items_json),
+    partnerItems: parseOfferedItemsJson(row.partner_items_json),
     initiatorConfirmed: row.initiator_confirmed === 1,
     partnerConfirmed: row.partner_confirmed === 1,
+    channelId: row.channel_id ?? null,
+    messageId: row.message_id ?? null,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -526,11 +570,42 @@ export function getOpenTradeForUser(db: KageraDatabase, userId: string): TradeRe
   return row ? mapTradeRow(row) : null;
 }
 
+export function getOpenTradeForUserInChannel(
+  db: KageraDatabase,
+  userId: string,
+  channelId: string
+): TradeRecord | null {
+  const cleanChannel = channelId.trim();
+  if (!cleanChannel) return null;
+  const row = db
+    .prepare(
+      `SELECT * FROM trades
+       WHERE status = 'open'
+         AND (initiator_id = ? OR partner_id = ?)
+         AND (channel_id = ? OR channel_id IS NULL)
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(userId, userId, cleanChannel) as TradeRow | undefined;
+  return row ? mapTradeRow(row) : null;
+}
+
+export function setTradeMessageRef(
+  db: KageraDatabase,
+  tradeId: string,
+  channelId: string,
+  messageId: string
+): void {
+  db.prepare(
+    `UPDATE trades SET channel_id = ?, message_id = ? WHERE id = ?`
+  ).run(channelId.trim(), messageId.trim(), tradeId.trim());
+}
+
 export function createTradeTx(
   db: KageraDatabase,
   initiatorId: string,
   partnerId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  options: { channelId?: string | null; messageId?: string | null } = {}
 ): TradeRecord {
   const cleanPartner = partnerId.trim();
   if (!cleanPartner) {
@@ -561,9 +636,17 @@ export function createTradeTx(
 
     const id = `tr_${crypto.randomBytes(4).toString("hex")}`;
     db.prepare(
-      `INSERT INTO trades (id, initiator_id, partner_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(id, initiatorId, cleanPartner, now, now);
+      `INSERT INTO trades (id, initiator_id, partner_id, channel_id, message_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      initiatorId,
+      cleanPartner,
+      options.channelId ?? null,
+      options.messageId ?? null,
+      now,
+      now
+    );
 
     return getTradeById(db, id)!;
   });
@@ -571,16 +654,22 @@ export function createTradeTx(
   return tx();
 }
 
+export interface TradeOfferUpdateInput {
+  addCardCode?: string;
+  addCardCodes?: readonly string[];
+  removeCardCode?: string;
+  removeCardCodes?: readonly string[];
+  gold?: number;
+  tickets?: number;
+  /** Map of any ItemSlug (including gold, tickets, ink_essence, dust_1..5, vials, scrolls, boosters) to absolute desired quantity (0 removes) */
+  items?: Partial<Record<ItemSlug, number>>;
+}
+
 export function updateTradeOfferTx(
   db: KageraDatabase,
   tradeId: string,
   actorId: string,
-  update: {
-    addCardCode?: string;
-    removeCardCode?: string;
-    gold?: number;
-    tickets?: number;
-  },
+  update: TradeOfferUpdateInput,
   now: number = Date.now()
 ): TradeRecord {
   const tx = db.transaction(() => {
@@ -600,11 +689,20 @@ export function updateTradeOfferTx(
     const myCards = [...(isInitiator ? trade.initiatorCards : trade.partnerCards)];
     let myGold = isInitiator ? trade.initiatorGold : trade.partnerGold;
     let myTickets = isInitiator ? trade.initiatorTickets : trade.partnerTickets;
+    const myItems: TradeOfferedItems = {
+      ...(isInitiator ? trade.initiatorItems : trade.partnerItems),
+    };
 
-    if (update.addCardCode) {
-      const lookup = getCardByCode(db, update.addCardCode.trim());
+    const codesToAdd: string[] = [];
+    if (update.addCardCode) codesToAdd.push(update.addCardCode);
+    if (update.addCardCodes) codesToAdd.push(...update.addCardCodes);
+
+    for (const rawCode of codesToAdd) {
+      const cleaned = rawCode.trim();
+      if (!cleaned) continue;
+      const lookup = getCardByCode(db, cleaned);
       if (!lookup || lookup.ownerId !== actorId) {
-        throw new EconomyError(404, `Card [${update.addCardCode.trim()}] was not found in your collection.`);
+        throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
       }
       if (lookup.card.isLocked) {
         throw new EconomyError(400, `Card [${lookup.card.code}] is locked. Unlock it before trading.`);
@@ -624,54 +722,74 @@ export function updateTradeOfferTx(
       myCards.push(lookup.card.code);
     }
 
-    if (update.removeCardCode) {
-      const target = update.removeCardCode.trim().toLowerCase();
+    const codesToRemove: string[] = [];
+    if (update.removeCardCode) codesToRemove.push(update.removeCardCode);
+    if (update.removeCardCodes) codesToRemove.push(...update.removeCardCodes);
+
+    for (const rawCode of codesToRemove) {
+      const target = rawCode.trim().toLowerCase();
+      if (!target) continue;
       const idx = myCards.findIndex((c) => c.toLowerCase() === target);
       if (idx === -1) {
-        throw new EconomyError(404, `Card [${update.removeCardCode.trim()}] is not in your offer.`);
+        throw new EconomyError(404, `Card [${rawCode.trim()}] is not in your offer.`);
       }
       myCards.splice(idx, 1);
     }
 
+    // Merge explicit gold/tickets with generic items map
+    const mergedItemUpdates: Partial<Record<ItemSlug, number>> = { ...(update.items ?? {}) };
     if (typeof update.gold === "number") {
-      const amt = Math.floor(update.gold);
-      if (!Number.isFinite(amt) || amt < 0 || amt > 10_000_000) {
-        throw new EconomyError(400, "Gold offer must be 0 or a positive whole number.");
-      }
-      const owned = getItemQty(db, actorId, "gold");
-      if (amt > owned) {
-        throw new EconomyError(400, `Insufficient Gold. Owned: ${owned.toLocaleString()}.`);
-      }
-      myGold = amt;
+      mergedItemUpdates.gold = update.gold;
+    }
+    if (typeof update.tickets === "number") {
+      mergedItemUpdates.tickets = update.tickets;
     }
 
-    if (typeof update.tickets === "number") {
-      const amt = Math.floor(update.tickets);
-      if (!Number.isFinite(amt) || amt < 0 || amt > 10_000) {
-        throw new EconomyError(400, "Tickets offer must be 0 or a positive whole number.");
+    for (const [rawSlug, rawQty] of Object.entries(mergedItemUpdates)) {
+      if (typeof rawQty !== "number") continue;
+      if (!VALID_ITEM_SLUG_SET.has(rawSlug)) {
+        throw new EconomyError(400, `Unknown inventory item \`${rawSlug}\`.`);
       }
-      const owned = getItemQty(db, actorId, "tickets");
+      const slug = rawSlug as ItemSlug;
+      const meta = ITEM_CATALOG_MAP[slug];
+      const maxCap = slug === "gold" ? 10_000_000 : 100_000;
+      const amt = Math.floor(rawQty);
+      if (!Number.isFinite(amt) || amt < 0 || amt > maxCap) {
+        throw new EconomyError(400, `${meta.name} offer must be 0 or a positive whole number.`);
+      }
+      const owned = getItemQty(db, actorId, slug);
       if (amt > owned) {
-        throw new EconomyError(400, `Insufficient Drop Tickets. Owned: ${owned}.`);
+        throw new EconomyError(
+          400,
+          `Insufficient ${meta.name}. Owned: ${owned.toLocaleString()}.`
+        );
       }
-      myTickets = amt;
+      if (slug === "gold") {
+        myGold = amt;
+      } else if (slug === "tickets") {
+        myTickets = amt;
+      } else if (amt === 0) {
+        delete myItems[slug];
+      } else {
+        myItems[slug] = amt;
+      }
     }
 
     // Security safeguard: any edit resets BOTH confirmations to prevent bait-and-switch
     if (isInitiator) {
       db.prepare(
         `UPDATE trades
-         SET initiator_cards_json = ?, initiator_gold = ?, initiator_tickets = ?,
+         SET initiator_cards_json = ?, initiator_gold = ?, initiator_tickets = ?, initiator_items_json = ?,
              initiator_confirmed = 0, partner_confirmed = 0, updated_at = ?
          WHERE id = ?`
-      ).run(JSON.stringify(myCards), myGold, myTickets, now, trade.id);
+      ).run(JSON.stringify(myCards), myGold, myTickets, JSON.stringify(myItems), now, trade.id);
     } else {
       db.prepare(
         `UPDATE trades
-         SET partner_cards_json = ?, partner_gold = ?, partner_tickets = ?,
+         SET partner_cards_json = ?, partner_gold = ?, partner_tickets = ?, partner_items_json = ?,
              initiator_confirmed = 0, partner_confirmed = 0, updated_at = ?
          WHERE id = ?`
-      ).run(JSON.stringify(myCards), myGold, myTickets, now, trade.id);
+      ).run(JSON.stringify(myCards), myGold, myTickets, JSON.stringify(myItems), now, trade.id);
     }
 
     return getTradeById(db, trade.id)!;
@@ -703,16 +821,21 @@ export function confirmTradeTx(
     const nextInitiatorConfirmed = isInitiator ? true : trade.initiatorConfirmed;
     const nextPartnerConfirmed = isPartner ? true : trade.partnerConfirmed;
 
+    const sumMap = (m: TradeOfferedItems) =>
+      Object.values(m).reduce((acc, qty) => acc + (qty ?? 0), 0);
+
     const totalItems =
       trade.initiatorCards.length +
       trade.partnerCards.length +
       trade.initiatorGold +
       trade.partnerGold +
       trade.initiatorTickets +
-      trade.partnerTickets;
+      trade.partnerTickets +
+      sumMap(trade.initiatorItems) +
+      sumMap(trade.partnerItems);
 
     if (totalItems === 0) {
-      throw new EconomyError(400, "Add at least one card, Gold, or Ticket before confirming.");
+      throw new EconomyError(400, "Add at least one card or inventory item before confirming.");
     }
 
     if (!nextInitiatorConfirmed || !nextPartnerConfirmed) {
@@ -740,6 +863,19 @@ export function confirmTradeTx(
     if (trade.partnerTickets > 0) {
       consumeItemQty(db, trade.partnerId, "tickets", trade.partnerTickets, "Drop Tickets");
       addItemQty(db, trade.initiatorId, "tickets", trade.partnerTickets);
+    }
+
+    for (const [slug, qty] of Object.entries(trade.initiatorItems) as [ItemSlug, number][]) {
+      if (qty > 0) {
+        consumeItemQty(db, trade.initiatorId, slug, qty, ITEM_CATALOG_MAP[slug].name);
+        addItemQty(db, trade.partnerId, slug, qty);
+      }
+    }
+    for (const [slug, qty] of Object.entries(trade.partnerItems) as [ItemSlug, number][]) {
+      if (qty > 0) {
+        consumeItemQty(db, trade.partnerId, slug, qty, ITEM_CATALOG_MAP[slug].name);
+        addItemQty(db, trade.initiatorId, slug, qty);
+      }
     }
 
     for (const code of trade.initiatorCards) {

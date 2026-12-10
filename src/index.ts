@@ -51,6 +51,7 @@ import {
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
+  handleLiveTradeChatMessage,
   handleLockCommand,
   handleLookupCommand,
   handleLookupSelectMenu,
@@ -85,7 +86,7 @@ import {
   parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
-import type { LeaderboardCategory } from "./server/socialService";
+import { type LeaderboardCategory, setTradeMessageRef } from "./server/socialService";
 import { CHARACTERS } from "./web/data/characters";
 import {
   collectDueRemindersTx,
@@ -649,23 +650,57 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     let reply;
     if (sub === "start") {
       const targetUser = interaction.options.getUser("user", true);
-      reply = handleTradeCommand(db, userId, "", targetUser.id);
+      reply = handleTradeCommand(db, userId, "", targetUser.id, Date.now(), interaction.channelId);
     } else if (sub === "add") {
-      reply = handleTradeCommand(db, userId, `add ${interaction.options.getString("code", true)}`);
+      reply = handleTradeCommand(
+        db,
+        userId,
+        `add ${interaction.options.getString("code", true)}`,
+        null,
+        Date.now(),
+        interaction.channelId
+      );
     } else if (sub === "remove") {
-      reply = handleTradeCommand(db, userId, `remove ${interaction.options.getString("code", true)}`);
+      reply = handleTradeCommand(
+        db,
+        userId,
+        `remove ${interaction.options.getString("code", true)}`,
+        null,
+        Date.now(),
+        interaction.channelId
+      );
     } else if (sub === "gold") {
-      reply = handleTradeCommand(db, userId, `gold ${interaction.options.getInteger("amount", true)}`);
+      reply = handleTradeCommand(
+        db,
+        userId,
+        `gold ${interaction.options.getInteger("amount", true)}`,
+        null,
+        Date.now(),
+        interaction.channelId
+      );
     } else if (sub === "tickets") {
-      reply = handleTradeCommand(db, userId, `tickets ${interaction.options.getInteger("amount", true)}`);
+      reply = handleTradeCommand(
+        db,
+        userId,
+        `tickets ${interaction.options.getInteger("amount", true)}`,
+        null,
+        Date.now(),
+        interaction.channelId
+      );
     } else {
-      reply = handleTradeCommand(db, userId, sub);
+      reply = handleTradeCommand(db, userId, sub, null, Date.now(), interaction.channelId);
     }
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
+    if (reply.tradeId && !reply.ephemeral) {
+      const sent = await interaction.fetchReply().catch(() => null);
+      if (sent) {
+        setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
+      }
+    }
     return;
   }
 
@@ -782,7 +817,63 @@ async function handleMessageCreate(message: Message): Promise<void> {
   if (message.author.bot || message.webhookId) return;
   const db = getSharedKageraDatabase();
   const parsed = parsePrefixCommandForUser(db, message.author.id, message.content);
-  if (!parsed) return;
+  if (!parsed) {
+    // Karuta-style live trade chat: allow active trade participants to type card codes or inventory items directly
+    const liveTrade = handleLiveTradeChatMessage(
+      db,
+      message.author.id,
+      message.channelId,
+      message.content
+    );
+    if (!liveTrade.handled) return;
+
+    if (!liveTrade.updated || !liveTrade.reply) {
+      if (liveTrade.errorMessage) {
+        await message.react("⚠️").catch(() => {});
+        await message
+          .reply({
+            content: `⚠️ ${liveTrade.errorMessage}`,
+            allowedMentions: { repliedUser: false },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    let editedOriginal = false;
+    if (
+      liveTrade.trade?.messageId &&
+      "messages" in message.channel &&
+      typeof message.channel.messages?.fetch === "function"
+    ) {
+      try {
+        const existingMsg = await message.channel.messages.fetch(liveTrade.trade.messageId);
+        if (existingMsg && existingMsg.editable) {
+          await existingMsg.edit({
+            embeds: [liveTrade.reply.embed],
+            components: buildReplyComponents(liveTrade.reply),
+          });
+          editedOriginal = true;
+        }
+      } catch {
+        // Original trade message may have been deleted; post a fresh one below
+      }
+    }
+
+    if (editedOriginal) {
+      await message.react("✅").catch(() => {});
+    } else {
+      const sent = await message.reply({
+        embeds: [liveTrade.reply.embed],
+        components: buildReplyComponents(liveTrade.reply),
+        allowedMentions: { repliedUser: false },
+      });
+      if (liveTrade.trade) {
+        setTradeMessageRef(db, liveTrade.trade.id, sent.channelId, sent.id);
+      }
+    }
+    return;
+  }
 
   if (
     (parsed.command === "drop" || parsed.command === "view") &&
@@ -818,13 +909,16 @@ async function handleMessageCreate(message: Message): Promise<void> {
   });
   if (!reply) return;
 
-  await message.reply({
+  const sent = await message.reply({
     content: reply.content,
     embeds: [reply.embed],
     files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
     components: buildReplyComponents(reply),
     allowedMentions: { repliedUser: false },
   });
+  if (reply.tradeId && !reply.ephemeral) {
+    setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
+  }
 }
 
 async function main(): Promise<void> {

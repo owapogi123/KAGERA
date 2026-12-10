@@ -6,6 +6,7 @@ import {
   type AggregatedBurnPayout,
   type DustSlug,
   ITEM_CATALOG_MAP,
+  type ItemSlug,
   JOB_BOARD_SLOT_COUNT,
   SHOP_CATALOG,
   type ShopItemDef,
@@ -35,6 +36,7 @@ import {
 } from "./economyService";
 import {
   type LeaderboardCategory,
+  type TradeOfferedItems,
   type TradeRecord,
   assignJobBoardSlotTx,
   autoFillJobBoardTx,
@@ -50,6 +52,7 @@ import {
   getJobBoardSummary,
   getLeaderboard,
   getOpenTradeForUser,
+  getOpenTradeForUserInChannel,
   getPendingBurn,
   getTradeById,
   giveGiftTx,
@@ -58,6 +61,7 @@ import {
   setCardTagTx,
   updateTradeOfferTx,
 } from "./socialService";
+import { parseTradeChatInput } from "./tradeChatParser";
 
 export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
@@ -329,16 +333,39 @@ export function handleGiveCommand(
   }
 }
 
+const TRADE_ITEM_EMOJI: Readonly<Record<ItemSlug, string>> = {
+  gold: "🪙",
+  tickets: "🎟️",
+  gems: "💎",
+  ink_essence: "🖋️",
+  dust_1: "✨",
+  dust_2: "✨",
+  dust_3: "✨",
+  dust_4: "✨",
+  dust_5: "✨",
+  morph_vial_standard: "🧪",
+  morph_vial_mystic: "🧪",
+  aura_scroll: "📜",
+  swap_orb: "🔮",
+  drop_pass: "🎫",
+  wishlist_charm: "💖",
+};
+
 function formatTradeSideOffer(
   db: KageraDatabase,
+  ownerId: string,
   cards: readonly string[],
   gold: number,
   tickets: number,
+  items: TradeOfferedItems,
   confirmed: boolean
 ): string {
-  const lines: string[] = [];
+  const lines: string[] = [formatOwner(ownerId)];
+  let offerCount = 0;
+
   if (cards.length > 0) {
     for (const code of cards) {
+      offerCount += 1;
       const lookup = getCardByCode(db, code);
       if (lookup) {
         const ch = getCharacterById(lookup.card.characterId);
@@ -348,9 +375,23 @@ function formatTradeSideOffer(
       }
     }
   }
-  if (gold > 0) lines.push(`• 🪙 **${gold.toLocaleString()} Gold**`);
-  if (tickets > 0) lines.push(`• 🎟️ **${tickets} Drop Ticket${tickets === 1 ? "" : "s"}**`);
-  if (lines.length === 0) lines.push("*Nothing offered yet*");
+  if (gold > 0) {
+    offerCount += 1;
+    lines.push(`• 🪙 **${gold.toLocaleString()} Gold**`);
+  }
+  if (tickets > 0) {
+    offerCount += 1;
+    lines.push(`• 🎟️ **${tickets} Drop Ticket${tickets === 1 ? "" : "s"}**`);
+  }
+  for (const [slug, qty] of Object.entries(items) as [ItemSlug, number][]) {
+    if (!qty || qty <= 0) continue;
+    offerCount += 1;
+    const meta = ITEM_CATALOG_MAP[slug];
+    const emoji = TRADE_ITEM_EMOJI[slug] ?? "📦";
+    lines.push(`• ${emoji} **${qty.toLocaleString()}× ${meta.name}**`);
+  }
+
+  if (offerCount === 0) lines.push("*Nothing offered yet*");
   lines.push(confirmed ? "\n✅ **Confirmed**" : "\n⏳ *Waiting for confirmation*");
   return lines.join("\n");
 }
@@ -381,7 +422,12 @@ function buildTradeReply(
         note ?? null,
         `Between ${formatOwner(trade.initiatorId)} and ${formatOwner(trade.partnerId)}`,
         trade.status === "open"
-          ? "Add offers: `k!trade add <code>` · `k!trade gold <amt>` · `k!trade tickets <amt>` · `k!trade remove <code>`"
+          ? [
+              "**Type directly in this channel to add to your offer:**",
+              "• Card code: `xtg2` *(or `xtg2, f97`)*",
+              "• Inventory: `250 gold` · `3 tickets` · `10 ink` · `1 drop pass` · `2 4* dust`",
+              "• Remove: `-xtg2` · `remove xtg2` · `0 gold`",
+            ].join("\n")
           : null,
       ]
         .filter((s): s is string => s !== null)
@@ -392,9 +438,11 @@ function buildTradeReply(
         name: "Initiator Offer",
         value: formatTradeSideOffer(
           db,
+          trade.initiatorId,
           trade.initiatorCards,
           trade.initiatorGold,
           trade.initiatorTickets,
+          trade.initiatorItems,
           trade.initiatorConfirmed
         ),
         inline: true,
@@ -403,9 +451,11 @@ function buildTradeReply(
         name: "Partner Offer",
         value: formatTradeSideOffer(
           db,
+          trade.partnerId,
           trade.partnerCards,
           trade.partnerGold,
           trade.partnerTickets,
+          trade.partnerItems,
           trade.partnerConfirmed
         ),
         inline: true,
@@ -419,11 +469,12 @@ function buildTradeReply(
     });
 
   if (trade.status !== "open") {
-    return { embed };
+    return { embed, tradeId: trade.id };
   }
 
   return {
     embed,
+    tradeId: trade.id,
     buttons: [
       {
         customId: `${TRADE_BUTTON_PREFIX}:${trade.id}:confirm`,
@@ -441,25 +492,160 @@ function buildTradeReply(
   };
 }
 
+export interface LiveTradeChatResult {
+  handled: boolean;
+  updated?: boolean;
+  trade?: TradeRecord;
+  reply?: DiscordCommandReply;
+  errorMessage?: string;
+}
+
+function getCurrentTradeItemQty(
+  trade: TradeRecord,
+  actorId: string,
+  slug: ItemSlug
+): number {
+  const isInitiator = trade.initiatorId === actorId;
+  if (slug === "gold") return isInitiator ? trade.initiatorGold : trade.partnerGold;
+  if (slug === "tickets") return isInitiator ? trade.initiatorTickets : trade.partnerTickets;
+  const map = isInitiator ? trade.initiatorItems : trade.partnerItems;
+  return map[slug] ?? 0;
+}
+
+function applyParsedTradeActions(
+  db: KageraDatabase,
+  trade: TradeRecord,
+  actorId: string,
+  rawText: string,
+  now: number
+): { matched: boolean; trade?: TradeRecord; summary?: string; error?: string } {
+  const state = getFullState(db, actorId, now);
+  const ownedCardCodes = new Set(state.cards.map((c) => c.code));
+  const isInitiator = trade.initiatorId === actorId;
+  const offeredCardCodes = new Set(isInitiator ? trade.initiatorCards : trade.partnerCards);
+
+  const parsed = parseTradeChatInput(rawText, { ownedCardCodes, offeredCardCodes });
+  if (!parsed.matched) {
+    return { matched: false };
+  }
+  if (parsed.actions.length === 0) {
+    return {
+      matched: true,
+      error: parsed.errors[0] ?? "Could not update your trade offer.",
+    };
+  }
+
+  const addCardCodes: string[] = [];
+  const removeCardCodes: string[] = [];
+  const items: Partial<Record<ItemSlug, number>> = {};
+  const summaryParts: string[] = [];
+
+  for (const action of parsed.actions) {
+    if (action.kind === "add_card") {
+      if (!addCardCodes.includes(action.code)) {
+        addCardCodes.push(action.code);
+        summaryParts.push(`added \`[${action.code}]\``);
+      }
+    } else if (action.kind === "remove_card") {
+      if (!removeCardCodes.includes(action.code)) {
+        removeCardCodes.push(action.code);
+        summaryParts.push(`removed \`[${action.code}]\``);
+      }
+    } else if (action.kind === "set_item") {
+      items[action.slug] = action.quantity;
+      const meta = ITEM_CATALOG_MAP[action.slug];
+      summaryParts.push(
+        action.quantity === 0
+          ? `cleared ${meta.shortName}`
+          : `set ${action.quantity.toLocaleString()} ${meta.shortName}`
+      );
+    } else if (action.kind === "delta_item") {
+      const current = items[action.slug] ?? getCurrentTradeItemQty(trade, actorId, action.slug);
+      const next = Math.max(0, current + action.delta);
+      items[action.slug] = next;
+      const meta = ITEM_CATALOG_MAP[action.slug];
+      summaryParts.push(
+        next === 0
+          ? `cleared ${meta.shortName}`
+          : `set ${next.toLocaleString()} ${meta.shortName}`
+      );
+    }
+  }
+
+  try {
+    const updated = updateTradeOfferTx(
+      db,
+      trade.id,
+      actorId,
+      { addCardCodes, removeCardCodes, items },
+      now
+    );
+    return {
+      matched: true,
+      trade: updated,
+      summary: `${formatOwner(actorId)} ${summaryParts.join(", ")}.`,
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { matched: true, error: err.message };
+    }
+    throw err;
+  }
+}
+
+export function handleLiveTradeChatMessage(
+  db: KageraDatabase,
+  userId: string,
+  channelId: string,
+  rawContent: string,
+  now: number = Date.now()
+): LiveTradeChatResult {
+  const active = getOpenTradeForUserInChannel(db, userId, channelId);
+  if (!active) {
+    return { handled: false };
+  }
+
+  const applied = applyParsedTradeActions(db, active, userId, rawContent, now);
+  if (!applied.matched) {
+    return { handled: false };
+  }
+  if (applied.error || !applied.trade) {
+    return {
+      handled: true,
+      updated: false,
+      trade: active,
+      errorMessage: applied.error ?? "Unable to update your trade offer.",
+    };
+  }
+
+  return {
+    handled: true,
+    updated: true,
+    trade: applied.trade,
+    reply: buildTradeReply(db, applied.trade, applied.summary),
+  };
+}
+
 export function handleTradeCommand(
   db: KageraDatabase,
   userId: string,
   rawArgs: string,
   explicitPartnerId?: string | null,
-  now: number = Date.now()
+  now: number = Date.now(),
+  channelId?: string | null
 ): DiscordCommandReply {
   const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? "").toLowerCase();
 
   try {
     if (explicitPartnerId) {
-      const trade = createTradeTx(db, userId, explicitPartnerId, now);
+      const trade = createTradeTx(db, userId, explicitPartnerId, now, { channelId });
       return buildTradeReply(db, trade, "Trade window opened!");
     }
 
     const mentionedPartner = parts[0] ? parseUserMentionOrId(parts[0]) : null;
     if (mentionedPartner) {
-      const trade = createTradeTx(db, userId, mentionedPartner, now);
+      const trade = createTradeTx(db, userId, mentionedPartner, now, { channelId });
       return buildTradeReply(db, trade, "Trade window opened!");
     }
 
@@ -467,7 +653,7 @@ export function handleTradeCommand(
     if (!active) {
       return errReply(
         "No Active Trade",
-        "Start a trade with `k!trade @user` (or `/trade start`)."
+        "Start a trade with `k!trade @user` (or `/trade start`). Once opened, just type card codes like `xtg2` or inventory items like `250 gold` directly in chat!"
       );
     }
 
@@ -479,8 +665,12 @@ export function handleTradeCommand(
       return buildTradeReply(db, updated, `Added card \`[${parts[1]}]\` to your offer.`);
     }
     if ((sub === "remove" || sub === "rm") && parts[1]) {
-      const updated = updateTradeOfferTx(db, active.id, userId, { removeCardCode: parts[1] }, now);
-      return buildTradeReply(db, updated, `Removed card \`[${parts[1]}]\` from your offer.`);
+      const rest = parts.slice(1).join(" ");
+      const applied = applyParsedTradeActions(db, active, userId, `remove ${rest}`, now);
+      if (applied.trade) {
+        return buildTradeReply(db, applied.trade, applied.summary);
+      }
+      return errReply("Trade Error", applied.error ?? `\`${rest}\` is not in your offer.`);
     }
     if ((sub === "gold" || sub === "g") && parts[1]) {
       const amt = Number(parts[1]);
@@ -505,9 +695,18 @@ export function handleTradeCommand(
       return buildTradeReply(db, cancelled, `${formatOwner(userId)} cancelled the trade.`);
     }
 
+    // Fallback: allow shorthand like `k!trade xtg2` or `k!trade 2 drop pass`
+    const directApplied = applyParsedTradeActions(db, active, userId, rawArgs, now);
+    if (directApplied.matched) {
+      if (directApplied.trade) {
+        return buildTradeReply(db, directApplied.trade, directApplied.summary);
+      }
+      return errReply("Trade Error", directApplied.error ?? "Unable to update trade offer.");
+    }
+
     return errReply(
       "Trade Usage",
-      "Use `k!trade @user`, `k!trade add <code>`, `k!trade remove <code>`, `k!trade gold <amount>`, `k!trade tickets <amount>`, or `k!trade cancel`."
+      "Start with `k!trade @user`, then type card codes (`xtg2`) or inventory items (`250 gold`, `3 tickets`, `1 drop pass`) directly in chat — or click Confirm / Cancel."
     );
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Trade Error", err.message);
