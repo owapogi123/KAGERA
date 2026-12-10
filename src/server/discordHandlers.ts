@@ -56,13 +56,14 @@ import { ART_FINISHES } from "../web/engine/painterlyPost";
 import type { KageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
+  DROP_CONTEST_WINDOW_MS,
   type DueReminder,
   EconomyError,
   addWishlistTx,
   answerMinigameTx,
+  attemptDiscordDropSlotTx,
   burnCardsTx,
   claimDailyReward,
-  claimDiscordDropSlotTx,
   getCardByCode,
   getCharacterLookupStats,
   getCharacterWishlistCountFromDb,
@@ -74,6 +75,7 @@ import {
   performThreeCardDropTx,
   performWorkTx,
   removeWishlistTx,
+  resolveDiscordDropContestTx,
   setAllRemindersTx,
   setUserCustomPrefixTx,
   startMinigameTx,
@@ -113,6 +115,7 @@ import {
 import type { LeaderboardCategory } from "./socialService";
 
 export {
+  DROP_CONTEST_WINDOW_MS,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
@@ -218,11 +221,36 @@ export interface DiscordInteractiveButtonResult {
 
 export interface DiscordClaimButtonResult {
   ok: boolean;
+  status?: "claimed" | "contested" | "already_claimed";
   ephemeralMessage?: string;
   publicAnnouncement?: string;
   embed?: EmbedBuilder;
   updatedButtons?: DiscordButtonSpec[];
   claimedCard?: OwnedCard;
+  attemptCount?: number;
+  rivalCount?: number;
+  wasStolen?: boolean;
+  wonByDropperPriority?: boolean;
+  contestKey?: string;
+  resolvesAt?: number | null;
+  isNewContest?: boolean;
+  dropOwnerId?: string;
+  slotIndex?: number;
+  cardCode?: string;
+}
+
+export interface DiscordDropContestResolveResult {
+  resolved: boolean;
+  alreadyClaimed: boolean;
+  publicAnnouncement?: string;
+  embed?: EmbedBuilder;
+  updatedButtons?: DiscordButtonSpec[];
+  claimedCard?: OwnedCard;
+  winnerUserId?: string | null;
+  attemptCount: number;
+  rivalCount: number;
+  wasStolen: boolean;
+  wonByDropperPriority: boolean;
 }
 
 export type CollectionSortMode = "print" | "stars" | "recent";
@@ -758,12 +786,38 @@ export function buildClaimButtonSpecs(
   dropOwnerId: string,
   slots: readonly ActiveDropSlot[]
 ): DiscordButtonSpec[] {
-  return slots.map((slot) => ({
-    customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
-    label: slot.claimed ? `Claimed #${slot.slotIndex + 1}` : `Claim #${slot.slotIndex + 1}`,
-    disabled: slot.claimed,
-    style: slot.claimed ? "secondary" : "primary",
-  }));
+  return slots.map((slot) => {
+    const slotNum = slot.slotIndex + 1;
+    const attemptCount = slot.attemptCount ?? 0;
+
+    if (slot.claimed) {
+      return {
+        customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
+        label:
+          attemptCount > 1
+            ? `Claimed #${slotNum} (${attemptCount} tried)`
+            : `Claimed #${slotNum}`,
+        disabled: true,
+        style: "secondary",
+      };
+    }
+
+    if (slot.contestResolvesAt && attemptCount > 0) {
+      return {
+        customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
+        label: `⚔️ Claim #${slotNum} (${attemptCount} fighting)`,
+        disabled: false,
+        style: "danger",
+      };
+    }
+
+    return {
+      customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
+      label: `Claim #${slotNum}`,
+      disabled: false,
+      style: "primary",
+    };
+  });
 }
 
 export function buildInventoryCustomId(userId: string, tab: InventoryTab): string {
@@ -1011,7 +1065,9 @@ export async function handleDropCommand(
       `${formatOwnerDisplay(userId)} dropped 3 cards!${useDropPass ? " *(Drop Pass used)*" : ""}${charmActive ? " *(Wishlist Charm 3× active)*" : ""}\n\n${lines.join("\n\n")}`
     )
     .setImage(`attachment://${filename}`)
-    .setFooter({ text: "Click Claim #1, #2, or #3 below to claim a card into your vault." });
+    .setFooter({
+      text: "Click Claim #1, #2, or #3 · Anyone can steal, but the dropper always has priority during the 2.5s grab window!",
+    });
 
   return {
     embed,
@@ -1020,11 +1076,76 @@ export async function handleDropCommand(
   };
 }
 
+function buildClaimOutcomeEmbed(params: {
+  claimedCard: OwnedCard;
+  dropOwnerId: string;
+  winnerUserId: string;
+  attemptCount: number;
+  rivalCount: number;
+  wasStolen: boolean;
+  wonByDropperPriority: boolean;
+}): { announcement: string; embed: EmbedBuilder } {
+  const {
+    claimedCard,
+    dropOwnerId,
+    winnerUserId,
+    attemptCount,
+    rivalCount,
+    wasStolen,
+    wonByDropperPriority,
+  } = params;
+
+  const ch = getCharacterById(claimedCard.characterId);
+  const ogTag = isOgCode(claimedCard.code) ? " `OG`" : "";
+  const mintTag = claimedCard.isNaturalMint ? " · **Natural Mint**" : "";
+  const playerWord = attemptCount === 1 ? "player" : "players";
+
+  let headline: string;
+  let reminderLine: string;
+  let title: string;
+
+  if (wonByDropperPriority) {
+    title = "Card Claimed · Dropper Priority";
+    headline = `${formatOwnerDisplay(winnerUserId)} claimed **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag}!`;
+    reminderLine = `👥 **${attemptCount} ${playerWord}** tried to click this card — dropper priority fought off **${rivalCount}** steal ${rivalCount === 1 ? "attempt" : "attempts"}!`;
+  } else if (wasStolen) {
+    title = "Card Stolen!";
+    headline = `${formatOwnerDisplay(winnerUserId)} **stole** **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag} from ${formatOwnerDisplay(dropOwnerId)}'s drop!`;
+    reminderLine =
+      attemptCount > 1
+        ? `👥 **${attemptCount} ${playerWord}** tried to click this card — beat **${rivalCount}** other ${rivalCount === 1 ? "contender" : "contenders"}!`
+        : `👥 **1 player** tried to click this card (uncontested steal).`;
+  } else {
+    title = "Card Claimed";
+    headline = `${formatOwnerDisplay(winnerUserId)} claimed **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag}!`;
+    reminderLine = `👥 **${Math.max(1, attemptCount)} ${Math.max(1, attemptCount) === 1 ? "player" : "players"}** tried to click this card.`;
+  }
+
+  const announcement = `${headline}\n${reminderLine}`;
+  const embedColor =
+    claimedCard.printNumber <= 9 || claimedCard.stars === 5
+      ? EMBED_COLOR_GOLD
+      : wasStolen
+        ? EMBED_COLOR_PRIMARY
+        : EMBED_COLOR_SUCCESS;
+
+  const embed = new EmbedBuilder()
+    .setColor(embedColor)
+    .setTitle(title)
+    .setDescription(announcement)
+    .setFooter({
+      text: `Run /view ${claimedCard.code} to inspect the full 600×840 card.`,
+    });
+
+  return { announcement, embed };
+}
+
 export function handleClaimButton(
   db: KageraDatabase,
   claimerUserId: string,
   customId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  options: { contestWindowMs?: number } = {}
 ): DiscordClaimButtonResult {
   const parsed = parseClaimCustomId(customId);
   if (!parsed) {
@@ -1035,37 +1156,103 @@ export function handleClaimButton(
   }
 
   try {
-    const result = claimDiscordDropSlotTx(
+    const result = attemptDiscordDropSlotTx(
       db,
       parsed.dropOwnerId,
       claimerUserId,
       parsed.slotIndex,
       parsed.cardCode,
-      now
+      {
+        now,
+        contestWindowMs: options.contestWindowMs ?? 0,
+      }
     );
 
-    const ch = getCharacterById(result.claimedCard.characterId);
-    const ogTag = isOgCode(result.claimedCard.code) ? " `OG`" : "";
-    const mintTag = result.claimedCard.isNaturalMint ? " · **Natural Mint**" : "";
+    const updatedButtons = buildClaimButtonSpecs(parsed.dropOwnerId, result.slots);
+    const slotNum = parsed.slotIndex + 1;
+    const ch = getCharacterById(result.characterId);
+    const playerWord = result.attemptCount === 1 ? "player" : "players";
 
-    const announcement = `${formatOwnerDisplay(claimerUserId)} claimed **${ch.name}** \`[${result.claimedCard.code}]\`${ogTag} · **#${result.claimedCard.printNumber}** · ${formatStars(result.claimedCard.stars)}${mintTag}!`;
+    if (result.status === "already_claimed") {
+      const ownerNote = result.claimedBy ? ` by ${formatOwnerDisplay(result.claimedBy)}` : "";
+      return {
+        ok: false,
+        status: "already_claimed",
+        ephemeralMessage: `Card **${ch.name}** \`[${result.cardCode}]\` has already been claimed${ownerNote}. 👥 **${result.attemptCount} ${playerWord}** tried to click it!`,
+        updatedButtons,
+        attemptCount: result.attemptCount,
+        rivalCount: result.rivalCount,
+        dropOwnerId: parsed.dropOwnerId,
+        slotIndex: parsed.slotIndex,
+        cardCode: result.cardCode,
+      };
+    }
 
-    const embed = new EmbedBuilder()
-      .setColor(
-        result.claimedCard.printNumber <= 9 || result.claimedCard.stars === 5
-          ? EMBED_COLOR_GOLD
-          : EMBED_COLOR_SUCCESS
-      )
-      .setTitle("Card Claimed")
-      .setDescription(announcement)
-      .setFooter({ text: `Run /view ${result.claimedCard.code} to inspect the full 600×840 card.` });
+    if (result.status === "contested") {
+      const remainingSec = Math.max(
+        0.5,
+        Math.round(((result.resolvesAt ?? now + DROP_CONTEST_WINDOW_MS) - now) / 100) / 10
+      ).toFixed(1);
+      const contestKey = `${parsed.dropOwnerId}:${parsed.slotIndex}:${result.cardCode.toLowerCase()}`;
+
+      let ephemeralMessage: string;
+      if (result.isDropper) {
+        ephemeralMessage = result.alreadyTriedByClaimer
+          ? `🛡️ You already locked in **Dropper Priority** for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`. 👥 **${result.attemptCount} ${playerWord}** fighting for it — resolving in ~${remainingSec}s!`
+          : `🛡️ **Dropper Priority locked in** for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`! 👥 **${result.attemptCount} ${playerWord}** ${result.attemptCount === 1 ? "is" : "are"} trying to click it — it goes to you in ${remainingSec}s!`;
+      } else {
+        ephemeralMessage = result.alreadyTriedByClaimer
+          ? `⚔️ You're already in the grab fight for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`. 👥 **${result.attemptCount} ${playerWord}** trying to click it — resolving in ~${remainingSec}s!`
+          : `⚔️ Grab attempt registered for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`! 👥 **${result.attemptCount} ${playerWord}** trying to click it — if ${formatOwnerDisplay(parsed.dropOwnerId)} doesn't claim it within ${remainingSec}s, the fastest click steals it!`;
+      }
+
+      return {
+        ok: true,
+        status: "contested",
+        ephemeralMessage,
+        updatedButtons,
+        attemptCount: result.attemptCount,
+        rivalCount: result.rivalCount,
+        contestKey,
+        resolvesAt: result.resolvesAt,
+        isNewContest: result.isNewContest,
+        dropOwnerId: parsed.dropOwnerId,
+        slotIndex: parsed.slotIndex,
+        cardCode: result.cardCode,
+      };
+    }
+
+    if (!result.claimedCard) {
+      return {
+        ok: false,
+        ephemeralMessage: "Unable to complete claim for this card.",
+      };
+    }
+
+    const { announcement, embed } = buildClaimOutcomeEmbed({
+      claimedCard: result.claimedCard,
+      dropOwnerId: parsed.dropOwnerId,
+      winnerUserId: claimerUserId,
+      attemptCount: result.attemptCount,
+      rivalCount: result.rivalCount,
+      wasStolen: Boolean(result.wasStolen),
+      wonByDropperPriority: Boolean(result.wonByDropperPriority),
+    });
 
     return {
       ok: true,
+      status: "claimed",
       publicAnnouncement: announcement,
       embed,
-      updatedButtons: buildClaimButtonSpecs(parsed.dropOwnerId, result.slots),
+      updatedButtons,
       claimedCard: result.claimedCard,
+      attemptCount: result.attemptCount,
+      rivalCount: result.rivalCount,
+      wasStolen: Boolean(result.wasStolen),
+      wonByDropperPriority: Boolean(result.wonByDropperPriority),
+      dropOwnerId: parsed.dropOwnerId,
+      slotIndex: parsed.slotIndex,
+      cardCode: result.cardCode,
     };
   } catch (err) {
     if (err instanceof EconomyError) {
@@ -1076,6 +1263,55 @@ export function handleClaimButton(
     }
     throw err;
   }
+}
+
+export function handleResolveDropContest(
+  db: KageraDatabase,
+  dropOwnerId: string,
+  slotIndex: number,
+  cardCode: string,
+  now: number = Date.now()
+): DiscordDropContestResolveResult {
+  const res = resolveDiscordDropContestTx(db, dropOwnerId, slotIndex, cardCode, now);
+  const updatedButtons =
+    res.slots.length > 0 ? buildClaimButtonSpecs(dropOwnerId, res.slots) : undefined;
+
+  if (!res.resolved || !res.claimedCard || !res.winnerUserId) {
+    return {
+      resolved: false,
+      alreadyClaimed: res.alreadyClaimed,
+      updatedButtons,
+      winnerUserId: res.winnerUserId,
+      attemptCount: res.attemptCount,
+      rivalCount: res.rivalCount,
+      wasStolen: res.wasStolen,
+      wonByDropperPriority: res.wonByDropperPriority,
+    };
+  }
+
+  const { announcement, embed } = buildClaimOutcomeEmbed({
+    claimedCard: res.claimedCard,
+    dropOwnerId,
+    winnerUserId: res.winnerUserId,
+    attemptCount: res.attemptCount,
+    rivalCount: res.rivalCount,
+    wasStolen: res.wasStolen,
+    wonByDropperPriority: res.wonByDropperPriority,
+  });
+
+  return {
+    resolved: true,
+    alreadyClaimed: false,
+    publicAnnouncement: announcement,
+    embed,
+    updatedButtons,
+    claimedCard: res.claimedCard,
+    winnerUserId: res.winnerUserId,
+    attemptCount: res.attemptCount,
+    rivalCount: res.rivalCount,
+    wasStolen: res.wasStolen,
+    wonByDropperPriority: res.wonByDropperPriority,
+  };
 }
 
 export async function handleViewCommand(

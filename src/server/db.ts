@@ -96,8 +96,21 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       is_natural_mint INTEGER NOT NULL DEFAULT 0 CHECK (is_natural_mint IN (0, 1)),
       dropped_at INTEGER NOT NULL,
       claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1)),
+      claimed_by TEXT,
+      contest_started_at INTEGER,
+      contest_resolves_at INTEGER,
       PRIMARY KEY (user_id, slot_index),
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS active_drop_slot_attempts (
+      drop_owner_id TEXT NOT NULL,
+      slot_index INTEGER NOT NULL CHECK (slot_index >= 0 AND slot_index <= 2),
+      card_code TEXT NOT NULL,
+      claimer_user_id TEXT NOT NULL,
+      attempted_at INTEGER NOT NULL,
+      is_dropper INTEGER NOT NULL DEFAULT 0 CHECK (is_dropper IN (0, 1)),
+      PRIMARY KEY (drop_owner_id, slot_index, card_code, claimer_user_id)
     );
 
     CREATE TABLE IF NOT EXISTS user_wishlists (
@@ -199,6 +212,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     CREATE INDEX IF NOT EXISTS idx_trades_users ON trades(status, initiator_id, partner_id);
     CREATE INDEX IF NOT EXISTS idx_market_status ON market_listings(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_market_card ON market_listings(card_code, status);
+    CREATE INDEX IF NOT EXISTS idx_drop_attempts_slot ON active_drop_slot_attempts(drop_owner_id, slot_index, card_code, attempted_at ASC);
   `);
 
   // Safe migrations for existing kagera.db files created before grab/work/minigame timers
@@ -281,6 +295,21 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!tradeCols.has("message_id")) {
     db.exec(`ALTER TABLE trades ADD COLUMN message_id TEXT`);
+  }
+
+  const slotCols = new Set(
+    (db.prepare(`PRAGMA table_info(active_drop_slots)`).all() as { name: string }[]).map(
+      (c) => c.name
+    )
+  );
+  if (!slotCols.has("claimed_by")) {
+    db.exec(`ALTER TABLE active_drop_slots ADD COLUMN claimed_by TEXT`);
+  }
+  if (!slotCols.has("contest_started_at")) {
+    db.exec(`ALTER TABLE active_drop_slots ADD COLUMN contest_started_at INTEGER`);
+  }
+  if (!slotCols.has("contest_resolves_at")) {
+    db.exec(`ALTER TABLE active_drop_slots ADD COLUMN contest_resolves_at INTEGER`);
   }
 
   return db;

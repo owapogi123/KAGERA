@@ -83,7 +83,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     primaryToken: "grab",
     aliases: ["claim"],
     slash: "Claim #1–#3 buttons",
-    summary: "Click a Claim button under any active drop to grab a card. Faster grabs boost Quickness & Effort stats.",
+    summary: "Click a Claim button under any drop to grab or steal a card (dropper always has priority during the 2.5s fight window, and claim embeds show how many players tried to click).",
     cooldown: "3m",
     isButtonAction: true,
   },

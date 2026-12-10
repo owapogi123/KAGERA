@@ -14,6 +14,7 @@ import {
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
+  DROP_CONTEST_WINDOW_MS,
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
@@ -67,6 +68,7 @@ import {
   handlePrefixMessage,
   handleReminderButton,
   handleRemindersCommand,
+  handleResolveDropContest,
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
@@ -93,6 +95,10 @@ import {
   getFullState,
   recordReminderChannel,
 } from "./server/economyService";
+
+const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
+const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
+const lastDropMessageEditAt = new Map<string, number>();
 
 async function registerSlashCommands(
   token: string,
@@ -340,8 +346,96 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
     if (!interaction.customId.startsWith(`${CLAIM_BUTTON_PREFIX}:`)) return;
 
-    const result = handleClaimButton(db, interaction.user.id, interaction.customId);
+    const result = handleClaimButton(db, interaction.user.id, interaction.customId, Date.now(), {
+      contestWindowMs: DROP_CONTEST_WINDOW_MS,
+    });
+
+    if (result.status === "contested") {
+      recordReminderChannel(db, interaction.user.id, interaction.channelId);
+
+      await interaction.reply({
+        content: result.ephemeralMessage ?? "Grab attempt registered!",
+        flags: MessageFlags.Ephemeral,
+      });
+
+      const contestKey = result.contestKey;
+      const nowMs = Date.now();
+      const messageKey = interaction.message.id;
+      const prevEdit = lastDropMessageEditAt.get(messageKey) ?? 0;
+
+      if (
+        result.updatedButtons &&
+        (result.isNewContest || nowMs - prevEdit >= DROP_BUTTON_EDIT_THROTTLE_MS)
+      ) {
+        lastDropMessageEditAt.set(messageKey, nowMs);
+        await interaction.message
+          .edit({ components: [buildDiscordActionRow(result.updatedButtons)] })
+          .catch(() => {});
+      }
+
+      if (
+        result.isNewContest &&
+        contestKey &&
+        result.dropOwnerId &&
+        result.slotIndex !== undefined &&
+        result.cardCode &&
+        !activeDropContests.has(contestKey)
+      ) {
+        const delayMs = Math.max(
+          150,
+          (result.resolvesAt ?? nowMs + DROP_CONTEST_WINDOW_MS) - nowMs
+        );
+        const dropOwnerId = result.dropOwnerId;
+        const slotIndex = result.slotIndex;
+        const cardCode = result.cardCode;
+        const dropMessage = interaction.message;
+        const targetChannel = interaction.channel;
+
+        const timer = setTimeout(() => {
+          activeDropContests.delete(contestKey);
+          try {
+            const resolved = handleResolveDropContest(
+              db,
+              dropOwnerId,
+              slotIndex,
+              cardCode,
+              Date.now()
+            );
+
+            if (resolved.updatedButtons) {
+              lastDropMessageEditAt.set(messageKey, Date.now());
+              void dropMessage
+                .edit({ components: [buildDiscordActionRow(resolved.updatedButtons)] })
+                .catch(() => {});
+            }
+
+            if (resolved.resolved && resolved.embed) {
+              if (targetChannel && targetChannel.isTextBased() && "send" in targetChannel) {
+                void targetChannel.send({ embeds: [resolved.embed] }).catch(() => {});
+              }
+            }
+          } catch (err) {
+            console.error("Error resolving KAGERA drop contest:", err);
+          }
+        }, delayMs);
+
+        activeDropContests.set(contestKey, { timer, lastEditAt: nowMs });
+      }
+      return;
+    }
+
     if (!result.ok) {
+      if (result.status === "already_claimed" && result.updatedButtons) {
+        const nowMs = Date.now();
+        const messageKey = interaction.message.id;
+        const prevEdit = lastDropMessageEditAt.get(messageKey) ?? 0;
+        if (nowMs - prevEdit >= DROP_BUTTON_EDIT_THROTTLE_MS) {
+          lastDropMessageEditAt.set(messageKey, nowMs);
+          void interaction.message
+            .edit({ components: [buildDiscordActionRow(result.updatedButtons)] })
+            .catch(() => {});
+        }
+      }
       await interaction.reply({
         content: result.ephemeralMessage ?? "Unable to claim this card.",
         flags: MessageFlags.Ephemeral,
@@ -1030,6 +1124,11 @@ async function main(): Promise<void> {
       clearInterval(reminderTimer);
       reminderTimer = null;
     }
+    for (const contest of activeDropContests.values()) {
+      clearTimeout(contest.timer);
+    }
+    activeDropContests.clear();
+    lastDropMessageEditAt.clear();
     client.destroy();
     try {
       db.close();

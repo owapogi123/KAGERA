@@ -67,6 +67,9 @@ import type { KageraDatabase } from "./db";
 export const DEFAULT_PLAYER_ID =
   process.env.KAGERA_STUDIO_USER_ID?.trim() || "player_main";
 
+/** Multiplayer grab-fight & dropper priority window in milliseconds (2.5s) */
+export const DROP_CONTEST_WINDOW_MS = 2_500;
+
 const VALID_CHARACTER_IDS = new Set(CHARACTERS.map((c) => c.id));
 const VALID_FRAME_IDS = new Set<string>(FRAMES.map((f) => f.id));
 const VALID_MORPH_IDS = new Set<string>(MORPHS.map((m) => m.id));
@@ -181,6 +184,69 @@ interface ActiveSlotRow {
   is_natural_mint: number;
   dropped_at: number;
   claimed: number;
+  claimed_by?: string | null;
+  contest_started_at?: number | null;
+  contest_resolves_at?: number | null;
+}
+
+interface DropAttemptRow {
+  claimer_user_id: string;
+  is_dropper: number;
+  attempted_at: number;
+}
+
+function loadActiveDropSlotsWithAttempts(
+  db: KageraDatabase,
+  dropOwnerId: string,
+  ownedByCode?: Map<string, OwnedCard>
+): ActiveDropSlot[] {
+  const slotRows = db
+    .prepare(
+      `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed, claimed_by, contest_started_at, contest_resolves_at
+       FROM active_drop_slots
+       WHERE user_id = ?
+       ORDER BY slot_index ASC`
+    )
+    .all(dropOwnerId) as ActiveSlotRow[];
+
+  if (slotRows.length === 0) return [];
+
+  const attemptCounts = new Map<string, number>();
+  const countRows = db
+    .prepare(
+      `SELECT slot_index, card_code, COUNT(*) AS cnt
+       FROM active_drop_slot_attempts
+       WHERE drop_owner_id = ?
+       GROUP BY slot_index, card_code`
+    )
+    .all(dropOwnerId) as { slot_index: number; card_code: string; cnt: number }[];
+  for (const row of countRows) {
+    attemptCounts.set(`${row.slot_index}:${row.card_code.toLowerCase()}`, row.cnt);
+  }
+
+  return slotRows.map((slot) => {
+    const ownedCard = ownedByCode?.get(slot.code);
+    const attemptCount =
+      attemptCounts.get(`${slot.slot_index}:${slot.code.toLowerCase()}`) ?? 0;
+    return {
+      slotIndex: slot.slot_index,
+      claimed: slot.claimed === 1,
+      claimedBy: slot.claimed_by ?? null,
+      attemptCount,
+      contestResolvesAt: slot.contest_resolves_at ?? null,
+      card: ownedCard ?? {
+        code: slot.code,
+        characterId: slot.character_id,
+        printNumber: slot.print_number,
+        stars: slot.stars as StarTier,
+        isNaturalMint: slot.is_natural_mint === 1,
+        droppedAt: slot.dropped_at,
+        frameInstanceId: null,
+        auraInstanceId: null,
+        cosmetics: { ...DEFAULT_COSMETICS },
+      },
+    };
+  });
 }
 
 export function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
@@ -471,37 +537,10 @@ export function getFullState(
     wishlistCounts[row.character_id] = row.cnt;
   }
 
-  const slotRows = db
-    .prepare(
-      `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
-       FROM active_drop_slots
-       WHERE user_id = ?
-       ORDER BY slot_index ASC`
-    )
-    .all(userId) as ActiveSlotRow[];
-
   const ownedByCode = new Map(cards.map((c) => [c.code, c]));
+  const loadedSlots = loadActiveDropSlotsWithAttempts(db, userId, ownedByCode);
   const activeDrop: ActiveDropSlot[] | null =
-    slotRows.length > 0
-      ? slotRows.map((slot) => {
-          const ownedCard = ownedByCode.get(slot.code);
-          return {
-            slotIndex: slot.slot_index,
-            claimed: slot.claimed === 1,
-            card: ownedCard ?? {
-              code: slot.code,
-              characterId: slot.character_id,
-              printNumber: slot.print_number,
-              stars: slot.stars as StarTier,
-              isNaturalMint: slot.is_natural_mint === 1,
-              droppedAt: slot.dropped_at,
-              frameInstanceId: null,
-              auraInstanceId: null,
-              cosmetics: { ...DEFAULT_COSMETICS },
-            },
-          };
-        })
-      : null;
+    loadedSlots.length > 0 ? loadedSlots : null;
 
   const rosterArtUrls: Record<string, string> = {};
   const rosterArtCrops: Record<string, ArtCropConfig> = {};
@@ -718,6 +757,7 @@ export function performThreeCardDropTx(
     let dropCount = getGlobalDropsIssued(db);
 
     db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
+    db.prepare(`DELETE FROM active_drop_slot_attempts WHERE drop_owner_id = ?`).run(userId);
 
     const insertSlot = db.prepare(
       `INSERT INTO active_drop_slots
@@ -816,8 +856,8 @@ export function claimDropSlotTx(
     );
 
     db.prepare(
-      `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ?`
-    ).run(userId, slotIndex);
+      `UPDATE active_drop_slots SET claimed = 1, claimed_by = ? WHERE user_id = ? AND slot_index = ?`
+    ).run(userId, userId, slotIndex);
 
     db.prepare(
       `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
@@ -879,11 +919,12 @@ export function performSinglePullTx(
     );
 
     db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
+    db.prepare(`DELETE FROM active_drop_slot_attempts WHERE drop_owner_id = ?`).run(userId);
     db.prepare(
       `INSERT INTO active_drop_slots
-        (user_id, slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed)
-       VALUES (?, 0, ?, ?, ?, ?, ?, ?, 1)`
-    ).run(userId, code, character.id, nextPrint, stars, isNaturalMint, now);
+        (user_id, slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed, claimed_by)
+       VALUES (?, 0, ?, ?, ?, ?, ?, ?, 1, ?)`
+    ).run(userId, code, character.id, nextPrint, stars, isNaturalMint, now, userId);
 
     setGlobalDropsIssued(db, dropCount + 1);
     return code;
@@ -1596,19 +1637,51 @@ export function getLatestCardForUser(
   return getCardByCode(db, row.code);
 }
 
-export function claimDiscordDropSlotTx(
+export interface DiscordDropContestAttemptResult {
+  status: "contested" | "claimed" | "already_claimed";
+  dropOwnerId: string;
+  slotIndex: number;
+  cardCode: string;
+  characterId: string;
+  printNumber: number;
+  stars: StarTier;
+  isNaturalMint: boolean;
+  attemptCount: number;
+  rivalCount: number;
+  alreadyTriedByClaimer: boolean;
+  isDropper: boolean;
+  isNewContest: boolean;
+  resolvesAt: number | null;
+  claimedBy: string | null;
+  claimedCard?: OwnedCard;
+  wasStolen?: boolean;
+  wonByDropperPriority?: boolean;
+  slots: ActiveDropSlot[];
+}
+
+export interface DiscordDropContestResolution {
+  resolved: boolean;
+  alreadyClaimed: boolean;
+  dropOwnerId: string;
+  slotIndex: number;
+  cardCode: string;
+  winnerUserId: string | null;
+  claimedCard?: OwnedCard;
+  attemptCount: number;
+  rivalCount: number;
+  wasStolen: boolean;
+  wonByDropperPriority: boolean;
+  slots: ActiveDropSlot[];
+}
+
+export function attemptDiscordDropSlotTx(
   db: KageraDatabase,
   dropOwnerId: string,
   claimerUserId: string,
   slotIndex: number,
   expectedCode: string,
-  now: number = Date.now()
-): {
-  claimedCard: OwnedCard;
-  dropOwnerId: string;
-  claimerUserId: string;
-  slots: ActiveDropSlot[];
-} {
+  options: { now?: number; contestWindowMs?: number } = {}
+): DiscordDropContestAttemptResult {
   if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 2) {
     throw new EconomyError(400, "Invalid drop slot.");
   }
@@ -1617,13 +1690,16 @@ export function claimDiscordDropSlotTx(
     throw new EconomyError(400, "Invalid card code on drop button.");
   }
 
+  const now = options.now ?? Date.now();
+  const contestWindowMs = Math.max(0, options.contestWindowMs ?? 0);
+
   const tx = db.transaction(() => {
     ensureUserExists(db, dropOwnerId, now);
     const claimer = ensureUserExists(db, claimerUserId, now);
 
     const slot = db
       .prepare(
-        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
+        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed, claimed_by, contest_started_at, contest_resolves_at
          FROM active_drop_slots
          WHERE user_id = ? AND slot_index = ?`
       )
@@ -1632,15 +1708,56 @@ export function claimDiscordDropSlotTx(
     if (!slot || slot.code.toLowerCase() !== normalizedExpected) {
       throw new EconomyError(404, "This drop has expired or been replaced by a newer drop.");
     }
-    if (slot.claimed === 1) {
-      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
-    }
 
     const existingCard = db
-      .prepare(`SELECT code FROM cards WHERE code = ?`)
-      .get(slot.code) as { code: string } | undefined;
-    if (existingCard) {
-      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+      .prepare(`SELECT code, owner_id FROM cards WHERE code = ?`)
+      .get(slot.code) as { code: string; owner_id: string } | undefined;
+
+    const isDropper = claimerUserId === dropOwnerId;
+
+    const existingAttempt = db
+      .prepare(
+        `SELECT 1 AS found FROM active_drop_slot_attempts
+         WHERE drop_owner_id = ? AND slot_index = ? AND card_code = ? AND claimer_user_id = ?`
+      )
+      .get(dropOwnerId, slotIndex, slot.code, claimerUserId) as { found: number } | undefined;
+    const alreadyTriedByClaimer = Boolean(existingAttempt);
+
+    const getSlotAttemptCount = () => {
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM active_drop_slot_attempts
+           WHERE drop_owner_id = ? AND slot_index = ? AND card_code = ?`
+        )
+        .get(dropOwnerId, slotIndex, slot.code) as { cnt: number };
+      return row.cnt;
+    };
+
+    if (slot.claimed === 1 || existingCard) {
+      // Still log late clickers so the reminder reflects everyone who tried to grab the card.
+      db.prepare(
+        `INSERT OR IGNORE INTO active_drop_slot_attempts
+          (drop_owner_id, slot_index, card_code, claimer_user_id, is_dropper, attempted_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(dropOwnerId, slotIndex, slot.code, claimerUserId, isDropper ? 1 : 0, now);
+
+      const attemptCount = getSlotAttemptCount();
+      const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
+      return {
+        status: "already_claimed" as const,
+        claimedCode: null as string | null,
+        slot,
+        attemptCount,
+        rivalCount: Math.max(0, attemptCount - 1),
+        alreadyTriedByClaimer,
+        isDropper,
+        isNewContest: false,
+        resolvesAt: null as number | null,
+        claimedBy: slot.claimed_by ?? existingCard?.owner_id ?? null,
+        wasStolen: false,
+        wonByDropperPriority: false,
+        slots,
+      };
     }
 
     if (claimer.last_grab_at !== null) {
@@ -1655,12 +1772,236 @@ export function claimDiscordDropSlotTx(
     }
 
     db.prepare(
+      `INSERT OR IGNORE INTO active_drop_slot_attempts
+        (drop_owner_id, slot_index, card_code, claimer_user_id, is_dropper, attempted_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(dropOwnerId, slotIndex, slot.code, claimerUserId, isDropper ? 1 : 0, now);
+
+    const attemptCount = getSlotAttemptCount();
+
+    if (contestWindowMs <= 0) {
+      const grabTimestamp = Math.max(slot.dropped_at, now);
+      db.prepare(
+        `INSERT INTO cards
+          (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
+      ).run(
+        slot.code,
+        claimerUserId,
+        slot.character_id,
+        slot.print_number,
+        slot.stars,
+        slot.is_natural_mint,
+        DEFAULT_ART_FINISH,
+        slot.dropped_at,
+        dropOwnerId,
+        claimerUserId,
+        grabTimestamp
+      );
+
+      const updateRes = db
+        .prepare(
+          `UPDATE active_drop_slots
+           SET claimed = 1, claimed_by = ?, contest_resolves_at = NULL
+           WHERE user_id = ? AND slot_index = ? AND claimed = 0`
+        )
+        .run(claimerUserId, dropOwnerId, slotIndex);
+
+      if (updateRes.changes !== 1) {
+        throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
+      }
+
+      db.prepare(
+        `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+      ).run(now, claimerUserId);
+
+      const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
+      return {
+        status: "claimed" as const,
+        claimedCode: slot.code,
+        slot,
+        attemptCount,
+        rivalCount: Math.max(0, attemptCount - 1),
+        alreadyTriedByClaimer,
+        isDropper,
+        isNewContest: false,
+        resolvesAt: null as number | null,
+        claimedBy: claimerUserId,
+        wasStolen: !isDropper,
+        wonByDropperPriority: isDropper && attemptCount > 1,
+        slots,
+      };
+    }
+
+    let isNewContest = false;
+    let resolvesAt: number;
+    if (slot.contest_started_at == null || slot.contest_resolves_at == null) {
+      isNewContest = true;
+      resolvesAt = now + contestWindowMs;
+      db.prepare(
+        `UPDATE active_drop_slots
+         SET contest_started_at = ?, contest_resolves_at = ?
+         WHERE user_id = ? AND slot_index = ? AND claimed = 0`
+      ).run(now, resolvesAt, dropOwnerId, slotIndex);
+    } else {
+      resolvesAt = slot.contest_resolves_at;
+    }
+
+    const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
+    return {
+      status: "contested" as const,
+      claimedCode: null as string | null,
+      slot,
+      attemptCount,
+      rivalCount: Math.max(0, attemptCount - 1),
+      alreadyTriedByClaimer,
+      isDropper,
+      isNewContest,
+      resolvesAt,
+      claimedBy: null as string | null,
+      wasStolen: false,
+      wonByDropperPriority: false,
+      slots,
+    };
+  });
+
+  const outcome = tx();
+  let claimedCard: OwnedCard | undefined;
+  if (outcome.claimedCode) {
+    const lookup = getCardByCode(db, outcome.claimedCode);
+    if (!lookup) {
+      throw new EconomyError(500, "Failed to load claimed card.");
+    }
+    claimedCard = lookup.card;
+  }
+
+  return {
+    status: outcome.status,
+    dropOwnerId,
+    slotIndex,
+    cardCode: outcome.slot.code,
+    characterId: outcome.slot.character_id,
+    printNumber: outcome.slot.print_number,
+    stars: outcome.slot.stars as StarTier,
+    isNaturalMint: outcome.slot.is_natural_mint === 1,
+    attemptCount: outcome.attemptCount,
+    rivalCount: outcome.rivalCount,
+    alreadyTriedByClaimer: outcome.alreadyTriedByClaimer,
+    isDropper: outcome.isDropper,
+    isNewContest: outcome.isNewContest,
+    resolvesAt: outcome.resolvesAt,
+    claimedBy: outcome.claimedBy,
+    claimedCard,
+    wasStolen: outcome.wasStolen,
+    wonByDropperPriority: outcome.wonByDropperPriority,
+    slots: outcome.slots,
+  };
+}
+
+export function resolveDiscordDropContestTx(
+  db: KageraDatabase,
+  dropOwnerId: string,
+  slotIndex: number,
+  expectedCode: string,
+  now: number = Date.now()
+): DiscordDropContestResolution {
+  const normalizedExpected = expectedCode.trim().toLowerCase();
+
+  const tx = db.transaction(() => {
+    const slot = db
+      .prepare(
+        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed, claimed_by, contest_started_at, contest_resolves_at
+         FROM active_drop_slots
+         WHERE user_id = ? AND slot_index = ?`
+      )
+      .get(dropOwnerId, slotIndex) as ActiveSlotRow | undefined;
+
+    if (!slot || slot.code.toLowerCase() !== normalizedExpected) {
+      return {
+        resolved: false,
+        alreadyClaimed: false,
+        cardCode: expectedCode,
+        winnerUserId: null as string | null,
+        attemptCount: 0,
+        rivalCount: 0,
+        wasStolen: false,
+        wonByDropperPriority: false,
+        slots: loadActiveDropSlotsWithAttempts(db, dropOwnerId),
+      };
+    }
+
+    const attempts = db
+      .prepare(
+        `SELECT claimer_user_id, is_dropper, attempted_at
+         FROM active_drop_slot_attempts
+         WHERE drop_owner_id = ? AND slot_index = ? AND card_code = ?
+         ORDER BY is_dropper DESC, attempted_at ASC, rowid ASC`
+      )
+      .all(dropOwnerId, slotIndex, slot.code) as DropAttemptRow[];
+    const attemptCount = attempts.length;
+
+    const existingCard = db
+      .prepare(`SELECT code, owner_id FROM cards WHERE code = ?`)
+      .get(slot.code) as { code: string; owner_id: string } | undefined;
+
+    if (slot.claimed === 1 || existingCard) {
+      return {
+        resolved: false,
+        alreadyClaimed: true,
+        cardCode: slot.code,
+        winnerUserId: slot.claimed_by ?? existingCard?.owner_id ?? null,
+        attemptCount,
+        rivalCount: Math.max(0, attemptCount - 1),
+        wasStolen: (slot.claimed_by ?? existingCard?.owner_id ?? dropOwnerId) !== dropOwnerId,
+        wonByDropperPriority:
+          (slot.claimed_by ?? existingCard?.owner_id) === dropOwnerId && attemptCount > 1,
+        slots: loadActiveDropSlotsWithAttempts(db, dropOwnerId),
+      };
+    }
+
+    // Dropper always wins if they clicked (is_dropper DESC) and are not on grab cooldown;
+    // otherwise the fastest eligible stealer (attempted_at ASC) wins the card.
+    let winner: DropAttemptRow | null = null;
+    for (const candidate of attempts) {
+      const user = ensureUserExists(db, candidate.claimer_user_id, now);
+      const onCooldown =
+        user.last_grab_at !== null && now - user.last_grab_at < GRAB_COOLDOWN_MS;
+      if (!onCooldown) {
+        winner = candidate;
+        break;
+      }
+    }
+
+    if (!winner) {
+      // Everyone who clicked already grabbed another card and went on cooldown; reopen the slot.
+      db.prepare(
+        `UPDATE active_drop_slots
+         SET contest_started_at = NULL, contest_resolves_at = NULL
+         WHERE user_id = ? AND slot_index = ? AND claimed = 0`
+      ).run(dropOwnerId, slotIndex);
+      return {
+        resolved: false,
+        alreadyClaimed: false,
+        cardCode: slot.code,
+        winnerUserId: null as string | null,
+        attemptCount,
+        rivalCount: Math.max(0, attemptCount - 1),
+        wasStolen: false,
+        wonByDropperPriority: false,
+        slots: loadActiveDropSlotsWithAttempts(db, dropOwnerId),
+      };
+    }
+
+    const winnerId = winner.claimer_user_id;
+    const grabTimestamp = Math.max(slot.dropped_at, winner.attempted_at);
+
+    db.prepare(
       `INSERT INTO cards
         (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
     ).run(
       slot.code,
-      claimerUserId,
+      winnerId,
       slot.character_id,
       slot.print_number,
       slot.stars,
@@ -1668,63 +2009,88 @@ export function claimDiscordDropSlotTx(
       DEFAULT_ART_FINISH,
       slot.dropped_at,
       dropOwnerId,
-      claimerUserId,
-      now
+      winnerId,
+      grabTimestamp
     );
 
-    const updateRes = db
-      .prepare(
-        `UPDATE active_drop_slots SET claimed = 1 WHERE user_id = ? AND slot_index = ? AND claimed = 0`
-      )
-      .run(dropOwnerId, slotIndex);
-
-    if (updateRes.changes !== 1) {
-      throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
-    }
+    db.prepare(
+      `UPDATE active_drop_slots
+       SET claimed = 1, claimed_by = ?, contest_resolves_at = NULL
+       WHERE user_id = ? AND slot_index = ? AND claimed = 0`
+    ).run(winnerId, dropOwnerId, slotIndex);
 
     db.prepare(
       `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
-    ).run(now, claimerUserId);
+    ).run(now, winnerId);
 
-    const updatedRows = db
-      .prepare(
-        `SELECT slot_index, code, character_id, print_number, stars, is_natural_mint, dropped_at, claimed
-         FROM active_drop_slots
-         WHERE user_id = ?
-         ORDER BY slot_index ASC`
-      )
-      .all(dropOwnerId) as ActiveSlotRow[];
-
-    const slots: ActiveDropSlot[] = updatedRows.map((row) => ({
-      slotIndex: row.slot_index,
-      claimed: row.claimed === 1,
-      card: {
-        code: row.code,
-        characterId: row.character_id,
-        printNumber: row.print_number,
-        stars: row.stars as StarTier,
-        isNaturalMint: row.is_natural_mint === 1,
-        droppedAt: row.dropped_at,
-        frameInstanceId: null,
-        auraInstanceId: null,
-        cosmetics: { ...DEFAULT_COSMETICS },
-      },
-    }));
-
-    return { claimedCode: slot.code, slots };
+    const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
+    return {
+      resolved: true,
+      alreadyClaimed: false,
+      cardCode: slot.code,
+      winnerUserId: winnerId,
+      attemptCount,
+      rivalCount: Math.max(0, attemptCount - 1),
+      wasStolen: winnerId !== dropOwnerId,
+      wonByDropperPriority: winnerId === dropOwnerId && attemptCount > 1,
+      slots,
+    };
   });
 
-  const { claimedCode, slots } = tx();
-  const lookup = getCardByCode(db, claimedCode);
-  if (!lookup) {
-    throw new EconomyError(500, "Failed to load claimed card.");
+  const outcome = tx();
+  let claimedCard: OwnedCard | undefined;
+  if (outcome.resolved && outcome.cardCode) {
+    const lookup = getCardByCode(db, outcome.cardCode);
+    if (lookup) claimedCard = lookup.card;
   }
 
   return {
-    claimedCard: lookup.card,
+    resolved: outcome.resolved,
+    alreadyClaimed: outcome.alreadyClaimed,
+    dropOwnerId,
+    slotIndex,
+    cardCode: outcome.cardCode,
+    winnerUserId: outcome.winnerUserId,
+    claimedCard,
+    attemptCount: outcome.attemptCount,
+    rivalCount: outcome.rivalCount,
+    wasStolen: outcome.wasStolen,
+    wonByDropperPriority: outcome.wonByDropperPriority,
+    slots: outcome.slots,
+  };
+}
+
+export function claimDiscordDropSlotTx(
+  db: KageraDatabase,
+  dropOwnerId: string,
+  claimerUserId: string,
+  slotIndex: number,
+  expectedCode: string,
+  now: number = Date.now()
+): {
+  claimedCard: OwnedCard;
+  dropOwnerId: string;
+  claimerUserId: string;
+  slots: ActiveDropSlot[];
+} {
+  const attempt = attemptDiscordDropSlotTx(
+    db,
     dropOwnerId,
     claimerUserId,
-    slots,
+    slotIndex,
+    expectedCode,
+    { now, contestWindowMs: 0 }
+  );
+
+  if (attempt.status === "already_claimed" || !attempt.claimedCard) {
+    throw new EconomyError(409, `Card [${attempt.cardCode}] has already been claimed.`);
+  }
+
+  return {
+    claimedCard: attempt.claimedCard,
+    dropOwnerId,
+    claimerUserId,
+    slots: attempt.slots,
   };
 }
 

@@ -5,6 +5,7 @@ import { CHARACTERS } from "../web/data/characters";
 import { DAILY_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
+  DROP_CONTEST_WINDOW_MS,
   GRAB_COOLDOWN_MS,
   SLASH_COMMANDS,
   buildClaimCustomId,
@@ -25,6 +26,7 @@ import {
   handleMinigameButton,
   handlePrefixMessage,
   handleReminderButton,
+  handleResolveDropContest,
   handleViewCommand,
   handleWishlistSelectMenu,
   handleWorkerInfoCommand,
@@ -1381,6 +1383,190 @@ test("k!help, khelp, /help, and help category tabs show Karuta-style commands wi
 
   db.close();
 });
+
+test("100-player drop battle: dropper always wins via dropper priority and reminder counts every clicker including late clicks", async () => {
+  const db = openKageraDatabase(":memory:");
+  const dropperId = "990000000000000001";
+  const tDrop = 1_700_800_000_000;
+
+  const dropReply = await handleDropCommand(db, dropperId, {
+    now: tDrop,
+    randomFn: () => 0.42,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropReply.attachment);
+  const spreadDims = readPngDimensions(dropReply.attachment.buffer);
+  assert.equal(spreadDims.width, 1392);
+  assert.equal(spreadDims.height, 767);
+
+  const slot1Btn = dropReply.buttons![0];
+  const parsed = parseClaimCustomId(slot1Btn.customId);
+  assert.ok(parsed);
+
+  // 49 stealers click BEFORE the dropper
+  for (let i = 1; i <= 49; i += 1) {
+    const stealerId = `990000000000001${String(i).padStart(3, "0")}`;
+    const res = handleClaimButton(db, stealerId, slot1Btn.customId, tDrop + 100 + i * 10, {
+      contestWindowMs: DROP_CONTEST_WINDOW_MS,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "contested");
+    assert.equal(res.isNewContest, i === 1);
+    assert.equal(res.attemptCount, i);
+  }
+
+  // Dropper clicks 50th (after 49 other players already clicked!)
+  const dropperClick = handleClaimButton(db, dropperId, slot1Btn.customId, tDrop + 900, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+  assert.equal(dropperClick.ok, true);
+  assert.equal(dropperClick.status, "contested");
+  assert.equal(dropperClick.attemptCount, 50);
+  assert.match(dropperClick.ephemeralMessage ?? "", /Dropper Priority locked in/);
+  assert.equal(dropperClick.updatedButtons?.[0].label, "⚔️ Claim #1 (50 fighting)");
+  assert.equal(dropperClick.updatedButtons?.[0].style, "danger");
+
+  // Duplicate click from the dropper does NOT double-count
+  const dropperDup = handleClaimButton(db, dropperId, slot1Btn.customId, tDrop + 950, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+  assert.equal(dropperDup.attemptCount, 50);
+
+  // 50 more stealers pile on (total 100 unique players!)
+  for (let i = 50; i <= 99; i += 1) {
+    const stealerId = `990000000000001${String(i).padStart(3, "0")}`;
+    const res = handleClaimButton(db, stealerId, slot1Btn.customId, tDrop + 1000 + i * 10, {
+      contestWindowMs: DROP_CONTEST_WINDOW_MS,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "contested");
+  }
+
+  // Resolve the 2.5s grab fight window
+  const resolved = handleResolveDropContest(
+    db,
+    parsed.dropOwnerId,
+    parsed.slotIndex,
+    parsed.cardCode,
+    tDrop + 100 + DROP_CONTEST_WINDOW_MS + 50
+  );
+  assert.equal(resolved.resolved, true);
+  assert.equal(resolved.winnerUserId, dropperId);
+  assert.equal(resolved.wasStolen, false);
+  assert.equal(resolved.wonByDropperPriority, true);
+  assert.equal(resolved.attemptCount, 100);
+  assert.equal(resolved.rivalCount, 99);
+  assert.equal(resolved.updatedButtons?.[0].label, "Claimed #1 (100 tried)");
+  assert.equal(resolved.updatedButtons?.[0].disabled, true);
+  assert.equal(resolved.embed?.toJSON().title, "Card Claimed · Dropper Priority");
+  assert.match(
+    resolved.embed?.toJSON().description ?? "",
+    /100 players.*tried to click this card.*fought off \*\*99\*\* steal attempts/
+  );
+
+  // Card is in dropper's vault with dropper's exact click timestamp
+  const cardLookup = getCardByCode(db, parsed.cardCode);
+  assert.ok(cardLookup);
+  assert.equal(cardLookup.ownerId, dropperId);
+  assert.equal(cardLookup.grabbedAt, tDrop + 900);
+
+  // Late player #101 clicks after resolution -> still logged and reminded with updated count (101)
+  const lateClick = handleClaimButton(
+    db,
+    "990000000000009101",
+    slot1Btn.customId,
+    tDrop + 4000,
+    { contestWindowMs: DROP_CONTEST_WINDOW_MS }
+  );
+  assert.equal(lateClick.ok, false);
+  assert.equal(lateClick.status, "already_claimed");
+  assert.equal(lateClick.attemptCount, 101);
+  assert.match(lateClick.ephemeralMessage ?? "", /101 players.*tried to click it/);
+  assert.equal(lateClick.updatedButtons?.[0].label, "Claimed #1 (101 tried)");
+
+  db.close();
+});
+
+test("multiplayer steal battle: fastest stealer wins when dropper does not click, and grab cooldown prevents double-wins across slots", async () => {
+  const db = openKageraDatabase(":memory:");
+  const dropperId = "991000000000000001";
+  const tDrop = 1_700_810_000_000;
+
+  const dropReply = await handleDropCommand(db, dropperId, {
+    now: tDrop,
+    randomFn: () => 0.55,
+    allowRemoteAutoFetch: false,
+  });
+  const slot1 = parseClaimCustomId(dropReply.buttons![0].customId)!;
+  const slot2 = parseClaimCustomId(dropReply.buttons![1].customId)!;
+
+  // 15 non-dropper players try to steal slot #2; stealer #1 clicks first at tDrop + 250
+  const fastestStealer = "991000000000001001";
+  const secondStealer = "991000000000001002";
+  for (let i = 1; i <= 15; i += 1) {
+    const uid = `991000000000001${String(i).padStart(3, "0")}`;
+    const res = handleClaimButton(
+      db,
+      uid,
+      dropReply.buttons![1].customId,
+      tDrop + 200 + i * 50,
+      { contestWindowMs: DROP_CONTEST_WINDOW_MS }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "contested");
+  }
+
+  // fastestStealer and secondStealer ALSO click slot #1 during the same window
+  handleClaimButton(db, fastestStealer, dropReply.buttons![0].customId, tDrop + 300, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+  handleClaimButton(db, secondStealer, dropReply.buttons![0].customId, tDrop + 400, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+
+  // Resolve slot #2 first -> fastestStealer wins it!
+  const res2 = handleResolveDropContest(
+    db,
+    slot2.dropOwnerId,
+    slot2.slotIndex,
+    slot2.cardCode,
+    tDrop + 250 + DROP_CONTEST_WINDOW_MS
+  );
+  assert.equal(res2.resolved, true);
+  assert.equal(res2.winnerUserId, fastestStealer);
+  assert.equal(res2.wasStolen, true);
+  assert.equal(res2.wonByDropperPriority, false);
+  assert.equal(res2.attemptCount, 15);
+  assert.equal(res2.rivalCount, 14);
+  assert.equal(res2.embed?.toJSON().title, "Card Stolen!");
+  assert.match(res2.embed?.toJSON().description ?? "", /stole/);
+  assert.match(
+    res2.embed?.toJSON().description ?? "",
+    /15 players.*tried to click this card.*beat \*\*14\*\* other contenders/
+  );
+  assert.equal(res2.updatedButtons?.[1].label, "Claimed #2 (15 tried)");
+
+  // Exact reaction timestamp preserved for Grab Speed stats
+  const stolenCard = getCardByCode(db, slot2.cardCode);
+  assert.equal(stolenCard?.ownerId, fastestStealer);
+  assert.equal(stolenCard?.grabbedAt, tDrop + 250);
+
+  // Now resolve slot #1 -> fastestStealer is on grab cooldown, so secondStealer wins cleanly!
+  const res1 = handleResolveDropContest(
+    db,
+    slot1.dropOwnerId,
+    slot1.slotIndex,
+    slot1.cardCode,
+    tDrop + 300 + DROP_CONTEST_WINDOW_MS
+  );
+  assert.equal(res1.resolved, true);
+  assert.equal(res1.winnerUserId, secondStealer);
+  assert.equal(res1.attemptCount, 2);
+  assert.equal(res1.updatedButtons?.[0].label, "Claimed #1 (2 tried)");
+
+  db.close();
+});
+
 
 
 

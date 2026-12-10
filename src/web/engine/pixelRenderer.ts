@@ -579,111 +579,119 @@ function drawFloatingEditorialUi(
   ctx.textBaseline = "middle";
   ctx.fillText(wlLabel, chipX + 28, chipY + chipH / 2 + 0.5);
 
-  // --- Floating Bottom Flex Bar (NO opaque box: clean typography over soft bottom vignette) ---
-  // Delicate morph-tinted accent hairline above name
-  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 44, 0, CARD_W / 2 + 44, 0);
+  // --- Floating Bottom Editorial Block (high-contrast typography over soft bottom vignette) ---
+  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 52, 0, CARD_W / 2 + 52, 0);
   ruleGrad.addColorStop(0, "rgba(255,255,255,0)");
-  ruleGrad.addColorStop(0.5, `${m.highlight}B8`);
+  ruleGrad.addColorStop(0.5, `${m.highlight}C8`);
   ruleGrad.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = ruleGrad;
-  ctx.fillRect(CARD_W / 2 - 44, 692, 88, 1.5);
+  ctx.fillRect(CARD_W / 2 - 52, 638, 104, 1.5);
 
-  // Row 1: Character Name (Crisp modern display typography)
+  // Row 1: Character Name
   const displayName = char.name.toUpperCase();
-  const nameFontSize = displayName.length > 14 ? 29 : 34;
+  const nameFontSize = displayName.length > 14 ? 30 : 35;
   ctx.font = `700 ${nameFontSize}px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(4, 6, 12, 0.85)";
+  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
   ctx.shadowBlur = 12;
   ctx.shadowOffsetY = 2;
   ctx.fillStyle = "#F8FAFE";
-  ctx.fillText(displayName, CARD_W / 2, 728);
+  ctx.fillText(displayName, CARD_W / 2, 674, CARD_W - 64);
 
-  // Subtle series subtitle directly beneath name
+  // Series subtitle directly beneath name
   ctx.shadowBlur = 6;
-  ctx.font = '500 13px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillStyle = "rgba(205, 214, 230, 0.78)";
-  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 755);
+  ctx.font = '600 15px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillStyle = "rgba(218, 226, 240, 0.86)";
+  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 706, CARD_W - 80);
 
-  // Row 2: [CODE] • #PRINT • ★★★★★
-  const flexY = 792;
+  // Row 2: High-Contrast [CODE] · #PRINT Bar
+  const metaY = 749;
   const codeStr = `[${card.code.toUpperCase()}]`;
   const printStr = `#${card.printNumber}`;
-  const sepStr = "•";
+  const sepStr = "·";
 
-  ctx.font = '600 18.5px "JetBrains Mono", ui-monospace, monospace';
+  ctx.font = '700 28px "JetBrains Mono", ui-monospace, monospace';
   const codeW = ctx.measureText(codeStr).width;
   const sepW = ctx.measureText(sepStr).width;
-
-  ctx.font = '700 18.5px "JetBrains Mono", ui-monospace, monospace';
   const printW = ctx.measureText(printStr).width;
-  const sparkExtra = printTier === "gold" ? 16 : 0;
+  const sparkExtra = printTier === "gold" ? 20 : 0;
+  const pad = 16;
 
-  const starRadius = 8.8;
-  const starGap = 21.5;
-  const starsW = 4 * starGap + starRadius * 2;
-  const pad = 12;
+  const metaContentW = codeW + pad + sepW + pad + printW + sparkExtra;
+  const badgePadX = 22;
+  const badgeW = Math.min(CARD_W - 56, Math.ceil(metaContentW + badgePadX * 2));
+  const badgeH = 44;
+  const badgeX = Math.round((CARD_W - badgeW) / 2);
+  const badgeY = Math.round(metaY - badgeH / 2);
 
-  const totalFlexW = codeW + pad + sepW + pad + printW + sparkExtra + pad + sepW + pad + starsW;
-  let curX = Math.round((CARD_W - totalFlexW) / 2);
+  ctx.save();
+  ctx.shadowBlur = 0;
+  traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 10);
+  ctx.fillStyle = "rgba(8, 10, 16, 0.82)";
+  ctx.fill();
+  ctx.strokeStyle =
+    printTier === "gold"
+      ? "rgba(245, 196, 69, 0.68)"
+      : printTier === "silver"
+        ? "rgba(214, 224, 240, 0.45)"
+        : `${m.mid}55`;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
 
+  let curX = Math.round((CARD_W - metaContentW) / 2);
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
-  ctx.shadowBlur = 8;
+  ctx.shadowColor = "rgba(4, 6, 12, 0.95)";
+  ctx.shadowBlur = 6;
   ctx.shadowOffsetY = 1;
 
   // [CODE]
-  ctx.font = '600 18.5px "JetBrains Mono", ui-monospace, monospace';
-  ctx.fillStyle = og ? "#F8DA7E" : "#DCE3F0";
-  ctx.fillText(codeStr, curX, flexY);
+  ctx.font = '700 28px "JetBrains Mono", ui-monospace, monospace';
+  ctx.fillStyle = og ? "#FFE27A" : "#F2F6FF";
+  ctx.fillText(codeStr, curX, metaY + 1);
   curX += codeW + pad;
 
-  // •
-  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
-  ctx.fillText(sepStr, curX, flexY);
+  // ·
+  ctx.fillStyle = "rgba(182, 192, 210, 0.62)";
+  ctx.fillText(sepStr, curX, metaY + 1);
   curX += sepW + pad;
 
   // #PRINT (tiered metallic styling)
-  ctx.font = '700 18.5px "JetBrains Mono", ui-monospace, monospace';
+  ctx.font = '700 28px "JetBrains Mono", ui-monospace, monospace';
   if (printTier === "gold") {
-    const goldGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
-    goldGrad.addColorStop(0, "#FFF6C4");
+    const goldGrad = ctx.createLinearGradient(0, metaY - 14, 0, metaY + 14);
+    goldGrad.addColorStop(0, "#FFF8CE");
     goldGrad.addColorStop(0.5, "#F5C445");
-    goldGrad.addColorStop(1, "#C98920");
+    goldGrad.addColorStop(1, "#D69422");
     ctx.fillStyle = goldGrad;
   } else if (printTier === "silver") {
-    const silverGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
+    const silverGrad = ctx.createLinearGradient(0, metaY - 14, 0, metaY + 14);
     silverGrad.addColorStop(0, "#FFFFFF");
-    silverGrad.addColorStop(0.55, "#CCD6E6");
-    silverGrad.addColorStop(1, "#8D9AB0");
+    silverGrad.addColorStop(0.55, "#DCE5F4");
+    silverGrad.addColorStop(1, "#9BA8BE");
     ctx.fillStyle = silverGrad;
   } else {
-    ctx.fillStyle = "#B6C0D2";
+    ctx.fillStyle = "#DCE4F2";
   }
-  ctx.fillText(printStr, curX, flexY);
+  ctx.fillText(printStr, curX, metaY + 1);
   curX += printW;
 
   // Subtle pulsing gold 4-point sparkle for #1–#9 low prints
-  if (printTier === "gold") {
-    if (timeSec >= 0) {
-      const pulse = 4.6 + Math.sin(timeSec * 4.5) * 1.4;
-      ctx.shadowBlur = 0;
-      drawFourPointSparkle(ctx, curX + 8, flexY - 6, pulse, "#FFF3B0");
-    }
-    curX += sparkExtra;
+  if (printTier === "gold" && timeSec >= 0) {
+    const pulse = 5.4 + Math.sin(timeSec * 4.5) * 1.3;
+    ctx.shadowBlur = 0;
+    drawFourPointSparkle(ctx, curX + 10, metaY - 8, pulse, "#FFF3B0");
   }
 
-  curX += pad;
+  // Row 3: Dedicated Vector Star Row
+  const starsY = 799;
+  const starRadius = 11;
+  const starGap = 27;
+  const starsW = 4 * starGap + starRadius * 2;
+  const starStartX = Math.round((CARD_W - starsW) / 2);
 
-  // •
-  ctx.font = '600 18.5px "JetBrains Mono", ui-monospace, monospace';
-  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
-  ctx.fillText(sepStr, curX, flexY);
-  curX += sepW + pad;
-
-  // ★★★★★
   const starFill =
     card.stars === 5
       ? "#F8CE52"
@@ -699,10 +707,11 @@ function drawFloatingEditorialUi(
       ? "#FFF2C2"
       : "rgba(255,255,255,0.45)";
 
+  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
   ctx.shadowBlur = 6;
   for (let i = 0; i < 5; i++) {
-    const scx = curX + starRadius + i * starGap;
-    drawVectorStar(ctx, scx, flexY - 1, starRadius, starRadius * 0.44, i < card.stars, starFill, starStroke);
+    const scx = starStartX + starRadius + i * starGap;
+    drawVectorStar(ctx, scx, starsY, starRadius, starRadius * 0.44, i < card.stars, starFill, starStroke);
   }
 
   ctx.restore();

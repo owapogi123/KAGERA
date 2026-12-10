@@ -102,6 +102,9 @@ export interface ActiveDropSlot {
   slotIndex: number;
   card: OwnedCard;
   claimed: boolean;
+  claimedBy?: string | null;
+  attemptCount?: number;
+  contestResolvesAt?: number | null;
 }
 
 export interface ActiveMinigameState {

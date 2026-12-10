@@ -509,14 +509,14 @@ function drawMatteCardstockAndVignette(
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, CARD_W, 120);
 
-  const bottomVignette = ctx.createLinearGradient(0, 470, 0, CARD_H);
+  const bottomVignette = ctx.createLinearGradient(0, 440, 0, CARD_H);
   bottomVignette.addColorStop(0, "rgba(10, 9, 14, 0)");
-  bottomVignette.addColorStop(0.32, "rgba(10, 9, 14, 0.26)");
-  bottomVignette.addColorStop(0.62, "rgba(10, 9, 14, 0.72)");
-  bottomVignette.addColorStop(0.84, "rgba(10, 9, 14, 0.91)");
-  bottomVignette.addColorStop(1, "rgba(10, 9, 14, 0.97)");
+  bottomVignette.addColorStop(0.28, "rgba(10, 9, 14, 0.28)");
+  bottomVignette.addColorStop(0.56, "rgba(10, 9, 14, 0.78)");
+  bottomVignette.addColorStop(0.8, "rgba(10, 9, 14, 0.94)");
+  bottomVignette.addColorStop(1, "rgba(10, 9, 14, 0.98)");
   ctx.fillStyle = bottomVignette;
-  ctx.fillRect(0, 470, CARD_W, CARD_H - 470);
+  ctx.fillRect(0, 440, CARD_W, CARD_H - 440);
 
   if (stars === 1) {
     const worn = ctx.createRadialGradient(
@@ -793,100 +793,113 @@ function drawFloatingEditorialUi(
   ctx.fillText(wlLabel, chipX + 28, chipY + chipH / 2 + 0.5);
 
   // Morph-tinted hairline divider above character name
-  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 44, 0, CARD_W / 2 + 44, 0);
+  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 52, 0, CARD_W / 2 + 52, 0);
   ruleGrad.addColorStop(0, "rgba(255,255,255,0)");
-  ruleGrad.addColorStop(0.5, `${m.highlight}B8`);
+  ruleGrad.addColorStop(0.5, `${m.highlight}C8`);
   ruleGrad.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = ruleGrad;
-  ctx.fillRect(CARD_W / 2 - 44, 692, 88, 1.5);
+  ctx.fillRect(CARD_W / 2 - 52, 638, 104, 1.5);
 
   // Character Name
   const displayName = char.name.toUpperCase();
-  const nameFontSize = displayName.length > 14 ? 28 : 33;
+  const nameFontSize = displayName.length > 14 ? 30 : 35;
   ctx.font = `700 ${nameFontSize}px ${FONT_DISPLAY}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(4, 6, 12, 0.85)";
+  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
   ctx.shadowBlur = 12;
   ctx.shadowOffsetY = 2;
   ctx.fillStyle = "#F8FAFE";
-  ctx.fillText(displayName, CARD_W / 2, 728, CARD_W - 64);
+  ctx.fillText(displayName, CARD_W / 2, 674, CARD_W - 64);
 
   // Series subtitle
   ctx.shadowBlur = 6;
-  ctx.font = `500 13px ${FONT_SANS}`;
-  ctx.fillStyle = "rgba(205, 214, 230, 0.78)";
-  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 755, CARD_W - 80);
+  ctx.font = `600 15px ${FONT_SANS}`;
+  ctx.fillStyle = "rgba(218, 226, 240, 0.86)";
+  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 706, CARD_W - 80);
 
-  // Bottom Flex Bar: [CODE] • #PRINT • ★★★★★
-  const flexY = 792;
+  // Row 2: High-Contrast [CODE] · #PRINT Bar (bold 28px monospace for instant readability even in 3-card spreads)
+  const metaY = 749;
   const codeStr = `[${card.code.toUpperCase()}]`;
   const printStr = `#${card.printNumber}`;
-  const sepStr = "•";
+  const sepStr = "·";
 
-  ctx.font = `600 18.5px ${FONT_MONO}`;
+  ctx.font = `700 28px ${FONT_MONO}`;
   const codeW = ctx.measureText(codeStr).width;
   const sepW = ctx.measureText(sepStr).width;
-
-  ctx.font = `700 18.5px ${FONT_MONO}`;
   const printW = ctx.measureText(printStr).width;
-  const sparkExtra = printTier === "gold" ? 16 : 0;
+  const sparkExtra = printTier === "gold" ? 20 : 0;
+  const pad = 16;
 
-  const starRadius = 8.8;
-  const starGap = 21.5;
-  const starsW = 4 * starGap + starRadius * 2;
-  const pad = 12;
+  const metaContentW = codeW + pad + sepW + pad + printW + sparkExtra;
+  const badgePadX = 22;
+  const badgeW = Math.min(CARD_W - 56, Math.ceil(metaContentW + badgePadX * 2));
+  const badgeH = 44;
+  const badgeX = Math.round((CARD_W - badgeW) / 2);
+  const badgeY = Math.round(metaY - badgeH / 2);
 
-  const totalFlexW = codeW + pad + sepW + pad + printW + sparkExtra + pad + sepW + pad + starsW;
-  let curX = Math.round((CARD_W - totalFlexW) / 2);
+  ctx.save();
+  ctx.shadowBlur = 0;
+  traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 10);
+  ctx.fillStyle = "rgba(8, 10, 16, 0.82)";
+  ctx.fill();
+  ctx.strokeStyle =
+    printTier === "gold"
+      ? "rgba(245, 196, 69, 0.68)"
+      : printTier === "silver"
+        ? "rgba(214, 224, 240, 0.45)"
+        : `${m.mid}55`;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
 
+  let curX = Math.round((CARD_W - metaContentW) / 2);
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
-  ctx.shadowBlur = 8;
+  ctx.shadowColor = "rgba(4, 6, 12, 0.95)";
+  ctx.shadowBlur = 6;
   ctx.shadowOffsetY = 1;
 
-  ctx.font = `600 18.5px ${FONT_MONO}`;
-  ctx.fillStyle = og ? "#F8DA7E" : "#DCE3F0";
-  ctx.fillText(codeStr, curX, flexY);
+  ctx.font = `700 28px ${FONT_MONO}`;
+  ctx.fillStyle = og ? "#FFE27A" : "#F2F6FF";
+  ctx.fillText(codeStr, curX, metaY + 1);
   curX += codeW + pad;
 
-  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
-  ctx.fillText(sepStr, curX, flexY);
+  ctx.fillStyle = "rgba(182, 192, 210, 0.62)";
+  ctx.fillText(sepStr, curX, metaY + 1);
   curX += sepW + pad;
 
-  ctx.font = `700 18.5px ${FONT_MONO}`;
+  ctx.font = `700 28px ${FONT_MONO}`;
   if (printTier === "gold") {
-    const goldGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
-    goldGrad.addColorStop(0, "#FFF6C4");
+    const goldGrad = ctx.createLinearGradient(0, metaY - 14, 0, metaY + 14);
+    goldGrad.addColorStop(0, "#FFF8CE");
     goldGrad.addColorStop(0.5, "#F5C445");
-    goldGrad.addColorStop(1, "#C98920");
+    goldGrad.addColorStop(1, "#D69422");
     ctx.fillStyle = goldGrad;
   } else if (printTier === "silver") {
-    const silverGrad = ctx.createLinearGradient(0, flexY - 10, 0, flexY + 10);
+    const silverGrad = ctx.createLinearGradient(0, metaY - 14, 0, metaY + 14);
     silverGrad.addColorStop(0, "#FFFFFF");
-    silverGrad.addColorStop(0.55, "#CCD6E6");
-    silverGrad.addColorStop(1, "#8D9AB0");
+    silverGrad.addColorStop(0.55, "#DCE5F4");
+    silverGrad.addColorStop(1, "#9BA8BE");
     ctx.fillStyle = silverGrad;
   } else {
-    ctx.fillStyle = "#B6C0D2";
+    ctx.fillStyle = "#DCE4F2";
   }
-  ctx.fillText(printStr, curX, flexY);
+  ctx.fillText(printStr, curX, metaY + 1);
   curX += printW;
 
   if (printTier === "gold") {
-    const pulse = 4.8 + Math.sin(timeSec * 4.5) * 1.2;
+    const pulse = 5.6 + Math.sin(timeSec * 4.5) * 1.2;
     ctx.shadowBlur = 0;
-    drawFourPointSparkle(ctx, curX + 8, flexY - 6, pulse, "#FFF3B0");
-    curX += sparkExtra;
+    drawFourPointSparkle(ctx, curX + 10, metaY - 8, pulse, "#FFF3B0");
   }
 
-  curX += pad;
-
-  ctx.font = `600 18.5px ${FONT_MONO}`;
-  ctx.fillStyle = "rgba(182, 192, 210, 0.55)";
-  ctx.fillText(sepStr, curX, flexY);
-  curX += sepW + pad;
+  // Row 3: Dedicated Crisp Vector Star Row
+  const starsY = 799;
+  const starRadius = 11;
+  const starGap = 27;
+  const starsW = 4 * starGap + starRadius * 2;
+  const starStartX = Math.round((CARD_W - starsW) / 2);
 
   const starFill =
     card.stars === 5
@@ -903,13 +916,14 @@ function drawFloatingEditorialUi(
       ? "#FFF2C2"
       : "rgba(255,255,255,0.45)";
 
+  ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
   ctx.shadowBlur = 6;
   for (let i = 0; i < 5; i++) {
-    const scx = curX + starRadius + i * starGap;
+    const scx = starStartX + starRadius + i * starGap;
     drawVectorStar(
       ctx,
       scx,
-      flexY - 1,
+      starsY,
       starRadius,
       starRadius * 0.44,
       i < card.stars,
@@ -1137,19 +1151,21 @@ export async function renderSingleCardPng(options: RenderNodeCardOptions): Promi
 
 /**
  * Renders a crisp 3-card horizontal spread PNG Buffer for Discord /drop embeds
- * with subtle #1, #2, #3 slot indicator pills above each full-art 600x840 card.
+ * with clear #1, #2, #3 slot headers and high-contrast [CODE] & #PRINT plaques beneath each card.
  */
 export async function renderTripleDropSpreadPng(
   cards: readonly RenderNodeCardOptions[]
 ): Promise<Buffer> {
   const count = Math.max(1, cards.length);
-  const scale = 0.72; // 432x605 per card -> crisp 1384x690 spread well inside Discord preview proportions
+  const scale = 0.72; // 432x605 per card -> crisp 1384x768 spread clearly readable in Discord previews
   const drawW = Math.round(CARD_W * scale);
   const drawH = Math.round(CARD_H * scale);
   const gap = 24;
   const padX = 24;
-  const topPad = 48;
-  const bottomPad = 24;
+  const topPad = 60;
+  const plaqueGap = 14;
+  const plaqueH = 68;
+  const bottomPad = plaqueGap + plaqueH + 20;
 
   const totalW = padX * 2 + drawW * count + gap * (count - 1);
   const totalH = topPad + drawH + bottomPad;
@@ -1163,9 +1179,12 @@ export async function renderTripleDropSpreadPng(
   ctx.clearRect(0, 0, totalW, totalH);
 
   for (let i = 0; i < cards.length; i++) {
-    const cardCanvas = renderCardToCanvas(cards[i]);
+    const item = cards[i];
+    const cardCanvas = renderCardToCanvas(item);
     const dx = padX + i * (drawW + gap);
     const dy = topPad;
+    const printTier = getPrintTier(item.card.printNumber);
+    const og = isOgCode(item.card.code);
 
     // Subtle elevation shadow beneath each card
     ctx.save();
@@ -1179,25 +1198,65 @@ export async function renderTripleDropSpreadPng(
 
     ctx.drawImage(cardCanvas, dx, dy, drawW, drawH);
 
-    // Minimalist slot indicator pill above each card matching Claim #1 / #2 / #3 buttons
-    const pillW = 68;
-    const pillH = 26;
+    // Large, readable slot badge above each card matching Claim #1 / #2 / #3 buttons
+    const pillW = 104;
+    const pillH = 38;
     const pillX = Math.round(dx + (drawW - pillW) / 2);
-    const pillY = 12;
+    const pillY = 11;
 
     ctx.save();
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 13);
-    ctx.fillStyle = "rgba(17, 20, 28, 0.92)";
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 19);
+    ctx.fillStyle = "rgba(17, 20, 28, 0.96)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(224, 79, 95, 0.75)";
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle =
+      printTier === "gold" || item.card.stars === 5
+        ? "rgba(245, 196, 69, 0.9)"
+        : "rgba(224, 79, 95, 0.85)";
+    ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.font = `700 13px ${FONT_MONO}`;
-    ctx.fillStyle = "#F5F7FB";
+    ctx.font = `700 22px ${FONT_MONO}`;
+    ctx.fillStyle = "#F8FAFE";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(`#${i + 1}`, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+    ctx.fillText(`#${i + 1}`, pillX + pillW / 2, pillY + pillH / 2 + 1);
+    ctx.restore();
+
+    // High-contrast Drop Plaque directly below each card so [CODE] and #PRINT are unmistakable in Discord
+    const plaqueY = dy + drawH + plaqueGap;
+    ctx.save();
+    traceRoundedRect(ctx, dx, plaqueY, drawW, plaqueH, 14);
+    ctx.fillStyle = "rgba(14, 17, 25, 0.96)";
+    ctx.fill();
+    ctx.strokeStyle =
+      printTier === "gold"
+        ? "rgba(245, 196, 69, 0.82)"
+        : printTier === "silver"
+          ? "rgba(214, 224, 240, 0.52)"
+          : "rgba(56, 66, 92, 0.9)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const codeLabel = `[${item.card.code.toUpperCase()}]`;
+    const printLabel = `#${item.card.printNumber}`;
+    const centerY = plaqueY + plaqueH / 2 + 1;
+
+    ctx.textBaseline = "middle";
+    ctx.font = `700 30px ${FONT_MONO}`;
+    ctx.textAlign = "left";
+    ctx.fillStyle = og ? "#FFE27A" : "#F5F8FF";
+    ctx.fillText(codeLabel, dx + 22, centerY);
+
+    ctx.font = `700 32px ${FONT_MONO}`;
+    ctx.textAlign = "right";
+    if (printTier === "gold") {
+      ctx.fillStyle = "#FFD86B";
+    } else if (printTier === "silver") {
+      ctx.fillStyle = "#E6EEFA";
+    } else {
+      ctx.fillStyle = "#C9D3E6";
+    }
+    ctx.fillText(printLabel, dx + drawW - 22, centerY);
     ctx.restore();
   }
 
