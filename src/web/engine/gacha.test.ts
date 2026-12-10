@@ -6,6 +6,7 @@ import {
   createEmptyState,
   filterAndSortCards,
   getAvailableSeries,
+  getCollectionFilterCounts,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
@@ -297,4 +298,148 @@ test("selectLowStarDuplicateBurnTargets selects only unequipped 1★ and 2★ du
   const selection = selectLowStarDuplicateBurnTargets(cards);
   assert.deepEqual(selection.codes.sort(), ["d2b", "g1", "g2"]);
   assert.equal(selection.skippedEquippedCount, 1);
+});
+
+test("filterAndSortCards supports multi-star, lockStatus, tag modes, new sorts, and getCollectionFilterCounts", () => {
+  const now = 1_760_000_000_000;
+  const mk = (
+    code: string,
+    characterId: string,
+    stars: 1 | 2 | 3 | 4 | 5,
+    printNumber: number,
+    opts: { isLocked?: boolean; tag?: string | null } = {}
+  ): OwnedCard => ({
+    code,
+    characterId,
+    printNumber,
+    stars,
+    isNaturalMint: stars === 5,
+    droppedAt: now,
+    grabbedAt: now,
+    frameInstanceId: null,
+    auraInstanceId: null,
+    cosmetics: { ...DEFAULT_COSMETICS },
+    isLocked: opts.isLocked ?? false,
+    tag: opts.tag ?? null,
+  });
+
+  const cards: OwnedCard[] = [
+    mk("c5l", "gojo", 5, 2, { isLocked: true, tag: "fav" }),
+    mk("c4u", "frieren", 4, 15, { isLocked: false, tag: "work" }),
+    mk("c3l", "levi", 3, 40, { isLocked: true, tag: null }),
+    mk("c1u", "denji", 1, 90, { isLocked: false, tag: "fs" }),
+  ];
+
+  // Counts
+  const counts = getCollectionFilterCounts(cards);
+  assert.equal(counts.total, 4);
+  assert.deepEqual(counts.byStar, { 1: 1, 2: 0, 3: 1, 4: 1, 5: 1 });
+  assert.equal(counts.locked, 2);
+  assert.equal(counts.unlocked, 2);
+  assert.equal(counts.tagged, 3);
+  assert.equal(counts.untagged, 1);
+  assert.deepEqual(
+    counts.tags.map((t) => t.tag),
+    ["fav", "fs", "work"]
+  );
+
+  // Multi-star filter
+  const highStars = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    starTiers: [4, 5],
+    now,
+  });
+  assert.deepEqual(
+    highStars.map((c) => c.code),
+    ["c5l", "c4u"]
+  );
+
+  // Lock status filters
+  const lockedOnly = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    lockStatus: "locked",
+    now,
+  });
+  assert.deepEqual(
+    lockedOnly.map((c) => c.code),
+    ["c5l", "c3l"]
+  );
+
+  const unlockedOnly = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    lockStatus: "unlocked",
+    now,
+  });
+  assert.deepEqual(
+    unlockedOnly.map((c) => c.code),
+    ["c4u", "c1u"]
+  );
+
+  // Tag modes: __tagged__, __untagged__, and multi-tag selection
+  const taggedOnly = filterAndSortCards(cards, "all", "tag_asc", [], undefined, {
+    tag: "__tagged__",
+    now,
+  });
+  assert.deepEqual(
+    taggedOnly.map((c) => c.code),
+    ["c5l", "c1u", "c4u"] // fav, fs, work
+  );
+
+  const untaggedOnly = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    tag: "__untagged__",
+    now,
+  });
+  assert.deepEqual(
+    untaggedOnly.map((c) => c.code),
+    ["c3l"]
+  );
+
+  const multiTags = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    tags: ["fav", "work"],
+    now,
+  });
+  assert.deepEqual(
+    multiTags.map((c) => c.code),
+    ["c5l", "c4u"]
+  );
+
+  // Combined: starTiers + lockStatus + tags
+  const combined = filterAndSortCards(cards, "all", "stars_desc", [], undefined, {
+    starTiers: [4, 5],
+    lockStatus: "unlocked",
+    tags: ["fav", "work"],
+    now,
+  });
+  assert.deepEqual(
+    combined.map((c) => c.code),
+    ["c4u"]
+  );
+
+  // Sort modes: locked_first, unlocked_first, tag_asc, tag_desc, print_desc
+  const lockedFirst = filterAndSortCards(cards, "all", "locked_first", [], undefined, { now });
+  assert.deepEqual(
+    lockedFirst.map((c) => c.code),
+    ["c5l", "c3l", "c4u", "c1u"]
+  );
+
+  const unlockedFirst = filterAndSortCards(cards, "all", "unlocked_first", [], undefined, { now });
+  assert.deepEqual(
+    unlockedFirst.map((c) => c.code),
+    ["c4u", "c1u", "c5l", "c3l"]
+  );
+
+  const tagAsc = filterAndSortCards(cards, "all", "tag_asc", [], undefined, { now });
+  assert.deepEqual(
+    tagAsc.map((c) => c.code),
+    ["c5l", "c1u", "c4u", "c3l"] // fav, fs, work, then untagged last
+  );
+
+  const tagDesc = filterAndSortCards(cards, "all", "tag_desc", [], undefined, { now });
+  assert.deepEqual(
+    tagDesc.map((c) => c.code),
+    ["c4u", "c1u", "c5l", "c3l"] // work, fs, fav, then untagged last
+  );
+
+  const printDesc = filterAndSortCards(cards, "all", "print_desc", [], undefined, { now });
+  assert.deepEqual(
+    printDesc.map((c) => c.code),
+    ["c1u", "c3l", "c4u", "c5l"]
+  );
 });

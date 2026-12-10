@@ -29,13 +29,14 @@ import {
   type CollectionFilter,
   type GachaState,
   type GrabDateRangeFilter,
+  type LockStatusFilter,
   type OwnedCard,
   type SortMode,
   type StarTier,
   filterAndSortCards,
   getAvailableSeries,
-  getAvailableTags,
   getCardGrabTimestamp,
+  getCollectionFilterCounts,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
@@ -43,7 +44,6 @@ import {
 } from "../engine/gacha";
 import { ConfirmBurnModal } from "./ConfirmBurnModal";
 import { PixelCardCanvas } from "./PixelCardCanvas";
-import { StarDistributionChart } from "./StarDistributionChart";
 
 interface CollectionViewProps {
   state: GachaState;
@@ -64,8 +64,11 @@ const FILTER_OPTIONS: { id: CollectionFilter; label: string }[] = [
   { id: "mint", label: "5★ Mint" },
   { id: "natural_mint", label: "Natural Mint" },
   { id: "wishlisted", label: "Wishlisted" },
-  { id: "locked", label: "Locked" },
 ];
+
+const STAR_TIERS_DESC: readonly StarTier[] = [5, 4, 3, 2, 1];
+
+type TagStatusToggle = "all" | "tagged" | "untagged";
 
 export function CollectionView({
   state,
@@ -80,8 +83,10 @@ export function CollectionView({
 }: CollectionViewProps) {
   const [filter, setFilter] = useState<CollectionFilter>("all");
   const [selectedSeries, setSelectedSeries] = useState<string>("all");
-  const [selectedStarTier, setSelectedStarTier] = useState<StarTier | null>(null);
-  const [selectedTag, setSelectedTag] = useState<string>("all");
+  const [selectedStarTiers, setSelectedStarTiers] = useState<StarTier[]>([]);
+  const [lockStatus, setLockStatus] = useState<LockStatusFilter>("all");
+  const [tagStatus, setTagStatus] = useState<TagStatusToggle>("all");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [grabDateRange, setGrabDateRange] = useState<GrabDateRangeFilter>("all");
   const [sort, setSort] = useState<SortMode>("newest");
   const [burnMode, setBurnMode] = useState(false);
@@ -95,60 +100,92 @@ export function CollectionView({
   const [tagDraft, setTagDraft] = useState<string>("");
 
   const seriesOptions = useMemo(() => getAvailableSeries(state.cards), [state.cards]);
-  const tagOptions = useMemo(() => getAvailableTags(state.cards), [state.cards]);
+  const filterCounts = useMemo(() => getCollectionFilterCounts(state.cards), [state.cards]);
 
-  const visibleCards = useMemo(
-    () =>
-      filterAndSortCards(
-        state.cards,
-        filter,
-        sort,
-        state.wishlistedCharacterIds,
-        state.wishlistCounts,
-        {
-          series: selectedSeries,
-          starTier: selectedStarTier,
-          tag: selectedTag === "all" ? null : selectedTag,
-          grabDateRange,
-          now: state.serverNow || Date.now(),
-        }
-      ),
-    [
+  // Keep selectedTags pruned to tags that still exist on owned cards
+  const activeTagSet = useMemo(
+    () => new Set(filterCounts.tags.map((t) => t.tag)),
+    [filterCounts.tags]
+  );
+  const effectiveSelectedTags = useMemo(
+    () => selectedTags.filter((t) => activeTagSet.has(t)),
+    [selectedTags, activeTagSet]
+  );
+
+  const visibleCards = useMemo(() => {
+    const tagModeValue =
+      tagStatus === "untagged"
+        ? "__untagged__"
+        : tagStatus === "tagged"
+        ? "__tagged__"
+        : null;
+
+    return filterAndSortCards(
       state.cards,
-      state.wishlistedCharacterIds,
-      state.wishlistCounts,
-      state.serverNow,
       filter,
       sort,
-      selectedSeries,
-      selectedStarTier,
-      selectedTag,
-      grabDateRange,
-    ]
-  );
+      state.wishlistedCharacterIds,
+      state.wishlistCounts,
+      {
+        series: selectedSeries,
+        starTiers: selectedStarTiers.length > 0 ? selectedStarTiers : null,
+        lockStatus,
+        tag: tagModeValue,
+        tags: effectiveSelectedTags.length > 0 ? effectiveSelectedTags : null,
+        grabDateRange,
+        now: state.serverNow || Date.now(),
+      }
+    );
+  }, [
+    state.cards,
+    state.wishlistedCharacterIds,
+    state.wishlistCounts,
+    state.serverNow,
+    filter,
+    sort,
+    selectedSeries,
+    selectedStarTiers,
+    lockStatus,
+    tagStatus,
+    effectiveSelectedTags,
+    grabDateRange,
+  ]);
 
   const hasActiveFilters =
     filter !== "all" ||
     selectedSeries !== "all" ||
-    selectedStarTier !== null ||
-    selectedTag !== "all" ||
+    selectedStarTiers.length > 0 ||
+    lockStatus !== "all" ||
+    tagStatus !== "all" ||
+    effectiveSelectedTags.length > 0 ||
     grabDateRange !== "all" ||
     sort !== "newest";
 
   const handleResetAllFilters = () => {
     setFilter("all");
     setSelectedSeries("all");
-    setSelectedStarTier(null);
-    setSelectedTag("all");
+    setSelectedStarTiers([]);
+    setLockStatus("all");
+    setTagStatus("all");
+    setSelectedTags([]);
     setGrabDateRange("all");
     setSort("newest");
   };
 
-  const handleSelectStarTier = (stars: StarTier | null) => {
-    setSelectedStarTier((prev) => (stars === null || prev === stars ? null : stars));
-    if (stars !== null && stars !== 5 && (filter === "mint" || filter === "natural_mint")) {
+  const handleToggleStarTier = (stars: StarTier) => {
+    setSelectedStarTiers((prev) =>
+      prev.includes(stars) ? prev.filter((s) => s !== stars) : [...prev, stars]
+    );
+    if (stars !== 5 && (filter === "mint" || filter === "natural_mint")) {
       setFilter("all");
     }
+  };
+
+  const handleToggleTagChip = (tag: string) => {
+    setTagStatus((prev) => (prev === "untagged" ? "all" : prev));
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
   };
 
   // Clean out any codes no longer in collection
@@ -324,9 +361,9 @@ export function CollectionView({
                 onClick={() => {
                   setFilter(opt.id);
                   if (opt.id === "mint" || opt.id === "natural_mint") {
-                    setSelectedStarTier(5);
+                    setSelectedStarTiers([5]);
                   } else if (opt.id === "all") {
-                    setSelectedStarTier(null);
+                    setSelectedStarTiers([]);
                   }
                 }}
                 aria-pressed={filter === opt.id}
@@ -343,134 +380,328 @@ export function CollectionView({
         </div>
       </section>
 
-      {/* Advanced Filter & Sort Toolbar (Series, Star Tier, Grab Date, Sort) */}
+      {/* Advanced Sorting & Interactive Filter Toggles (Star Tier, Lock Status, Tags, Series, Date, Sort) */}
       <section
         aria-label="Advanced sorting and filtering"
         data-testid="collection-advanced-controls"
-        className="flex flex-wrap items-center gap-3 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-3"
+        className="flex flex-col gap-3.5 rounded-xl border border-[#1E2330] bg-[#11141C] p-4"
       >
-        <label className="flex min-w-[175px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
-          <span className="inline-flex items-center gap-1.5">
-            <Layers className="h-3 w-3 text-[#9AA3B5]" aria-hidden="true" />
-            <span>Series</span>
-          </span>
-          <select
-            aria-label="Filter by series"
-            value={selectedSeries}
-            onChange={(e) => setSelectedSeries(e.target.value)}
-            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-          >
-            <option value="all">All Series</option>
-            {seriesOptions.map((opt) => (
-              <option key={opt.series} value={opt.series}>
-                {opt.series} ({opt.count})
-              </option>
-            ))}
-          </select>
-        </label>
+        {/* Row 1: Interactive Toggle Groups for Star Tier & Lock Status */}
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8F99AC] whitespace-nowrap">
+              <Star className="h-3.5 w-3.5 text-[#F5D378]" aria-hidden="true" />
+              <span>Star Tier</span>
+            </span>
+            <div
+              role="group"
+              aria-label="Filter by star tier"
+              data-testid="star-tier-toggles"
+              className="flex flex-wrap items-center gap-1 rounded-lg border border-[#1E2434] bg-[#0D1018] p-1"
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedStarTiers([])}
+                aria-pressed={selectedStarTiers.length === 0}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedStarTiers.length === 0
+                    ? "bg-[#23293A] text-white"
+                    : "text-[#9AA3B5] hover:text-white"
+                }`}
+              >
+                <span>All</span>
+              </button>
+              {STAR_TIERS_DESC.map((tier) => {
+                const isActive = selectedStarTiers.includes(tier);
+                const count = filterCounts.byStar[tier];
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    data-testid={`star-toggle-${tier}`}
+                    onClick={() => handleToggleStarTier(tier)}
+                    aria-pressed={isActive}
+                    className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? tier === 5
+                          ? "bg-[#342A14] text-[#FFE27A] ring-1 ring-inset ring-[#6E5926]"
+                          : "bg-[#23293A] text-white ring-1 ring-inset ring-[#3B445E]"
+                        : "text-[#9AA3B5] hover:bg-[#161B28] hover:text-white"
+                    }`}
+                  >
+                    <span>{tier}★</span>
+                    <span
+                      className={`font-mono text-[11px] ${
+                        isActive ? "opacity-90" : "text-[#6D778D]"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-        <label className="flex min-w-[145px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
-          <span className="inline-flex items-center gap-1.5">
-            <Star className="h-3 w-3 text-[#F5D378]" aria-hidden="true" />
-            <span>Star Tier</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8F99AC] whitespace-nowrap">
+              <Lock className="h-3.5 w-3.5 text-[#E8C568]" aria-hidden="true" />
+              <span>Lock Status</span>
+            </span>
+            <div
+              role="group"
+              aria-label="Filter by lock status"
+              data-testid="lock-status-toggles"
+              className="flex items-center gap-1 rounded-lg border border-[#1E2434] bg-[#0D1018] p-1"
+            >
+              <button
+                type="button"
+                data-testid="lock-toggle-all"
+                onClick={() => setLockStatus("all")}
+                aria-pressed={lockStatus === "all"}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lockStatus === "all"
+                    ? "bg-[#23293A] text-white"
+                    : "text-[#9AA3B5] hover:text-white"
+                }`}
+              >
+                <span>All</span>
+                <span className="font-mono text-[11px] text-[#7D879D]">{filterCounts.total}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="lock-toggle-locked"
+                onClick={() => setLockStatus((prev) => (prev === "locked" ? "all" : "locked"))}
+                aria-pressed={lockStatus === "locked"}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lockStatus === "locked"
+                    ? "bg-[#342A14] text-[#FFE27A] ring-1 ring-inset ring-[#6E5926]"
+                    : "text-[#9AA3B5] hover:bg-[#161B28] hover:text-white"
+                }`}
+              >
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                <span>Locked</span>
+                <span
+                  className={`font-mono text-[11px] ${
+                    lockStatus === "locked" ? "text-[#FFE27A]/90" : "text-[#6D778D]"
+                  }`}
+                >
+                  {filterCounts.locked}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="lock-toggle-unlocked"
+                onClick={() => setLockStatus((prev) => (prev === "unlocked" ? "all" : "unlocked"))}
+                aria-pressed={lockStatus === "unlocked"}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lockStatus === "unlocked"
+                    ? "bg-[#23293A] text-white ring-1 ring-inset ring-[#3B445E]"
+                    : "text-[#9AA3B5] hover:bg-[#161B28] hover:text-white"
+                }`}
+              >
+                <LockOpen className="h-3 w-3" aria-hidden="true" />
+                <span>Unlocked</span>
+                <span
+                  className={`font-mono text-[11px] ${
+                    lockStatus === "unlocked" ? "text-white/85" : "text-[#6D778D]"
+                  }`}
+                >
+                  {filterCounts.unlocked}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Interactive Tag Filter Toggles */}
+        <div className="flex flex-wrap items-center gap-2.5 border-t border-[#1A1F2D] pt-3">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8F99AC] whitespace-nowrap">
+            <Tag className="h-3.5 w-3.5 text-[#F08FA0]" aria-hidden="true" />
+            <span>Tags</span>
           </span>
-          <select
-            aria-label="Filter by star tier"
-            value={selectedStarTier === null ? "all" : String(selectedStarTier)}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "all") {
-                setSelectedStarTier(null);
-              } else {
-                const parsed = Number(val) as StarTier;
-                setSelectedStarTier(parsed);
-                if (parsed !== 5 && (filter === "mint" || filter === "natural_mint")) {
-                  setFilter("all");
-                }
+          <div
+            role="group"
+            aria-label="Filter by tag status and custom tags"
+            data-testid="tag-filter-toggles"
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-[#1E2434] bg-[#0D1018] p-1"
+          >
+            <button
+              type="button"
+              data-testid="tag-toggle-all"
+              onClick={() => {
+                setTagStatus("all");
+                setSelectedTags([]);
+              }}
+              aria-pressed={tagStatus === "all" && effectiveSelectedTags.length === 0}
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tagStatus === "all" && effectiveSelectedTags.length === 0
+                  ? "bg-[#23293A] text-white"
+                  : "text-[#9AA3B5] hover:text-white"
+              }`}
+            >
+              <span>All</span>
+            </button>
+            <button
+              type="button"
+              data-testid="tag-toggle-tagged"
+              onClick={() =>
+                setTagStatus((prev) => (prev === "tagged" ? "all" : "tagged"))
               }
-            }}
-            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-          >
-            <option value="all">All Star Tiers</option>
-            <option value="5">5★ Mint</option>
-            <option value="4">4★ Near Mint</option>
-            <option value="3">3★ Clean</option>
-            <option value="2">2★ Weathered</option>
-            <option value="1">1★ Worn</option>
-          </select>
-        </label>
+              aria-pressed={tagStatus === "tagged"}
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tagStatus === "tagged"
+                  ? "bg-[#2A1E33] text-[#E6B8FF] ring-1 ring-inset ring-[#5A3D6E]"
+                  : "text-[#9AA3B5] hover:bg-[#161B28] hover:text-white"
+              }`}
+            >
+              <span>Tagged</span>
+              <span
+                className={`font-mono text-[11px] ${
+                  tagStatus === "tagged" ? "text-[#E6B8FF]/90" : "text-[#6D778D]"
+                }`}
+              >
+                {filterCounts.tagged}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="tag-toggle-untagged"
+              onClick={() => {
+                setSelectedTags([]);
+                setTagStatus((prev) => (prev === "untagged" ? "all" : "untagged"));
+              }}
+              aria-pressed={tagStatus === "untagged"}
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tagStatus === "untagged"
+                  ? "bg-[#23293A] text-white ring-1 ring-inset ring-[#3B445E]"
+                  : "text-[#9AA3B5] hover:bg-[#161B28] hover:text-white"
+              }`}
+            >
+              <span>Untagged</span>
+              <span
+                className={`font-mono text-[11px] ${
+                  tagStatus === "untagged" ? "text-white/85" : "text-[#6D778D]"
+                }`}
+              >
+                {filterCounts.untagged}
+              </span>
+            </button>
 
-        <label className="flex min-w-[140px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
-          <span className="inline-flex items-center gap-1.5">
-            <Tag className="h-3 w-3 text-[#F08FA0]" aria-hidden="true" />
-            <span>Tag</span>
-          </span>
-          <select
-            aria-label="Filter by tag"
-            value={selectedTag}
-            onChange={(e) => setSelectedTag(e.target.value)}
-            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-          >
-            <option value="all">All Tags</option>
-            {tagOptions.map((opt) => (
-              <option key={opt.tag} value={opt.tag}>
-                #{opt.tag} ({opt.count})
-              </option>
-            ))}
-          </select>
-        </label>
+            {filterCounts.tags.length > 0 && (
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-[#22283A]" />
+            )}
 
-        <label className="flex min-w-[155px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
-          <span className="inline-flex items-center gap-1.5">
-            <Calendar className="h-3 w-3 text-[#8ED4B8]" aria-hidden="true" />
-            <span>Grab Date</span>
-          </span>
-          <select
-            aria-label="Filter by grab date"
-            value={grabDateRange}
-            onChange={(e) => setGrabDateRange(e.target.value as GrabDateRangeFilter)}
-            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-          >
-            <option value="all">Any Grab Date</option>
-            <option value="today">Last 24 Hours</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-          </select>
-        </label>
+            {filterCounts.tags.map((opt) => {
+              const isSelected = effectiveSelectedTags.includes(opt.tag);
+              return (
+                <button
+                  key={opt.tag}
+                  type="button"
+                  data-testid={`tag-toggle-chip-${opt.tag}`}
+                  onClick={() => handleToggleTagChip(opt.tag)}
+                  aria-pressed={isSelected}
+                  className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSelected
+                      ? "bg-[#2A1E33] text-[#E6B8FF] ring-1 ring-inset ring-[#7C4DA1]"
+                      : "text-[#B4BCD0] hover:bg-[#161B28] hover:text-white"
+                  }`}
+                >
+                  <span>#{opt.tag}</span>
+                  <span
+                    className={`text-[11px] ${
+                      isSelected ? "text-[#E6B8FF]/90" : "text-[#6D778D]"
+                    }`}
+                  >
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-        <label className="flex min-w-[185px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:ml-auto sm:flex-initial">
-          <span className="inline-flex items-center gap-1.5">
-            <ArrowDownWideNarrow className="h-3 w-3 text-[#C2B8FF]" aria-hidden="true" />
-            <span>Sort By</span>
-          </span>
-          <select
-            aria-label="Sort collection"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortMode)}
-            className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
-          >
-            <option value="newest">Grab Date (Newest)</option>
-            <option value="oldest">Grab Date (Oldest)</option>
-            <option value="stars_desc">Star Tier (5★ → 1★)</option>
-            <option value="stars_asc">Star Tier (1★ → 5★)</option>
-            <option value="series_asc">Series (A → Z)</option>
-            <option value="series_desc">Series (Z → A)</option>
-            <option value="print_asc">Print # (Lowest)</option>
-            <option value="code_asc">Code (Shortest / A–Z)</option>
-            <option value="wishlist_desc">Wishlists (Highest)</option>
-          </select>
-        </label>
+        {/* Row 3: Series, Grab Date, Advanced Sort Selector, and Reset */}
+        <div className="flex flex-wrap items-end gap-3 border-t border-[#1A1F2D] pt-3">
+          <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+            <span className="inline-flex items-center gap-1.5">
+              <Layers className="h-3 w-3 text-[#9AA3B5]" aria-hidden="true" />
+              <span>Series</span>
+            </span>
+            <select
+              aria-label="Filter by series"
+              value={selectedSeries}
+              onChange={(e) => setSelectedSeries(e.target.value)}
+              className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+            >
+              <option value="all">All Series</option>
+              {seriesOptions.map((opt) => (
+                <option key={opt.series} value={opt.series}>
+                  {opt.series} ({opt.count})
+                </option>
+              ))}
+            </select>
+          </label>
 
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={handleResetAllFilters}
-            className="inline-flex min-h-[36px] items-center gap-1.5 self-end rounded-lg border border-[#2B3245] bg-[#161B28] px-3 py-1.5 text-xs font-medium text-[#D6DCE8] transition-colors hover:border-[#E04F5F] hover:text-white cursor-pointer"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset</span>
-          </button>
-        )}
+          <label className="flex min-w-[160px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:flex-initial">
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar className="h-3 w-3 text-[#8ED4B8]" aria-hidden="true" />
+              <span>Grab Date</span>
+            </span>
+            <select
+              aria-label="Filter by grab date"
+              value={grabDateRange}
+              onChange={(e) => setGrabDateRange(e.target.value as GrabDateRangeFilter)}
+              className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+            >
+              <option value="all">Any Grab Date</option>
+              <option value="today">Last 24 Hours</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+            </select>
+          </label>
+
+          <label className="flex min-w-[215px] flex-1 flex-col gap-1 text-[11px] font-medium text-[#8F99AC] sm:ml-auto sm:flex-initial">
+            <span className="inline-flex items-center gap-1.5">
+              <ArrowDownWideNarrow className="h-3 w-3 text-[#C2B8FF]" aria-hidden="true" />
+              <span>Sort By</span>
+            </span>
+            <select
+              aria-label="Sort collection"
+              data-testid="collection-sort-select"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortMode)}
+              className="min-h-[36px] rounded-lg border border-[#252B3B] bg-[#0D1018] px-2.5 py-1.5 text-xs font-medium text-[#EEF1F6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F]"
+            >
+              <option value="newest">Grab Date (Newest)</option>
+              <option value="oldest">Grab Date (Oldest)</option>
+              <option value="stars_desc">Star Tier (5★ → 1★)</option>
+              <option value="stars_asc">Star Tier (1★ → 5★)</option>
+              <option value="locked_first">Lock Status (Locked First)</option>
+              <option value="unlocked_first">Lock Status (Unlocked First)</option>
+              <option value="tag_asc">Tag (A → Z)</option>
+              <option value="tag_desc">Tag (Z → A)</option>
+              <option value="print_asc">Print # (Lowest)</option>
+              <option value="print_desc">Print # (Highest)</option>
+              <option value="series_asc">Series (A → Z)</option>
+              <option value="series_desc">Series (Z → A)</option>
+              <option value="code_asc">Code (Shortest / A–Z)</option>
+              <option value="wishlist_desc">Wishlists (Highest)</option>
+            </select>
+          </label>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              data-testid="collection-reset-filters-btn"
+              onClick={handleResetAllFilters}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#2B3245] bg-[#161B28] px-3 py-1.5 text-xs font-medium text-[#D6DCE8] transition-colors hover:border-[#E04F5F] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          )}
+        </div>
       </section>
 
       {statusNotice && (
@@ -525,12 +756,6 @@ export function CollectionView({
           </div>
         </div>
       )}
-
-      <StarDistributionChart
-        cards={state.cards}
-        selectedStarTier={selectedStarTier}
-        onSelectStarTier={handleSelectStarTier}
-      />
 
       {visibleCards.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-[#1E2330] bg-[#11141C] px-6 py-16 text-center">

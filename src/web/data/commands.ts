@@ -93,9 +93,9 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     category: "cards",
     primaryToken: "collection",
     aliases: ["c", "col", "coll"],
-    args: "[print|stars|recent|locked|tag:<name>]",
+    args: "[print|stars|recent|locked|unlocked|1*-5*|tag:<name>]",
     slash: "/collection",
-    summary: "Browse your owned cards, filter by tag or lock status, and view your 1★–5★ Star Quality Distribution chart.",
+    summary: "Browse your owned cards and filter by star tier, lock status, or custom tags.",
     exampleToken: "c stars",
   },
   {

@@ -54,7 +54,6 @@ import {
 } from "../web/engine/gacha";
 import { ART_FINISHES } from "../web/engine/painterlyPost";
 import type { KageraDatabase } from "./db";
-import { renderStarDistributionChartPng } from "./starChartRenderer";
 import {
   DEFAULT_PLAYER_ID,
   type DueReminder,
@@ -265,7 +264,7 @@ export const SLASH_COMMANDS = [
     .addStringOption((opt) =>
       opt
         .setName("filter")
-        .setDescription("Optional filter: 'locked' or 'tag:<name>' (e.g. tag:fav)")
+        .setDescription("Optional filter: locked, unlocked, 1*-5*, tagged, untagged, or tag:<name>")
         .setRequired(false)
         .setMaxLength(32)
     ),
@@ -1188,9 +1187,23 @@ export function handleCollectionCommand(
 
   let filteredCards = state.cards;
   let filterBadge = "";
+  const starTokenMatch = rawFilter.match(/^([1-5])(?:\*|★)?$/);
   if (rawFilter === "locked" || rawFilter === "lock") {
     filteredCards = state.cards.filter((c) => Boolean(c.isLocked));
     filterBadge = " · Locked";
+  } else if (rawFilter === "unlocked" || rawFilter === "unlock") {
+    filteredCards = state.cards.filter((c) => !c.isLocked);
+    filterBadge = " · Unlocked";
+  } else if (rawFilter === "tagged") {
+    filteredCards = state.cards.filter((c) => Boolean(c.tag && c.tag.trim().length > 0));
+    filterBadge = " · Tagged";
+  } else if (rawFilter === "untagged") {
+    filteredCards = state.cards.filter((c) => !c.tag || c.tag.trim().length === 0);
+    filterBadge = " · Untagged";
+  } else if (starTokenMatch) {
+    const starTier = Number(starTokenMatch[1]) as StarTier;
+    filteredCards = state.cards.filter((c) => c.stars === starTier);
+    filterBadge = ` · ${starTier}★`;
   } else if (rawFilter.startsWith("tag:") || rawFilter.startsWith("#")) {
     const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
     filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
@@ -1246,20 +1259,12 @@ export function handleCollectionCommand(
       ? `Showing top ${displaySlice.length} of ${filteredCards.length} cards (${sortLabel}) · Use /view <code> to inspect any card`
       : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · ✦ = Natural Mint · 🔒 = Locked · Use /view <code>`;
 
-  const chartFilename = "star-distribution.png";
-  const chartBuffer = renderStarDistributionChartPng(filteredCards);
-
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
       .setTitle(`KAGERA Collection${filterBadge} · ${filteredCards.length} Card${filteredCards.length === 1 ? "" : "s"}`)
       .setDescription(lines.join("\n"))
-      .setImage(`attachment://${chartFilename}`)
       .setFooter({ text: footerNote }),
-    attachment: {
-      buffer: chartBuffer,
-      filename: chartFilename,
-    },
   };
 }
 
@@ -3159,7 +3164,17 @@ export function parsePrefixCommand(
         const lower = tok.toLowerCase();
         if (lower === "stars" || lower === "recent" || lower === "print") {
           sort = lower;
-        } else if (lower === "locked" || lower === "lock" || lower.startsWith("tag:") || lower.startsWith("#")) {
+        } else if (
+          lower === "locked" ||
+          lower === "lock" ||
+          lower === "unlocked" ||
+          lower === "unlock" ||
+          lower === "tagged" ||
+          lower === "untagged" ||
+          /^[1-5](?:\*|★)?$/.test(lower) ||
+          lower.startsWith("tag:") ||
+          lower.startsWith("#")
+        ) {
           filter = lower;
         }
       }

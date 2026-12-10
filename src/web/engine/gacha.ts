@@ -15,12 +15,18 @@ import { type ArtFinishId, DEFAULT_ART_FINISH } from "./painterlyPost";
 
 export type StarTier = 1 | 2 | 3 | 4 | 5;
 export type PrintTier = "gold" | "silver" | "standard";
+export type LockStatusFilter = "all" | "locked" | "unlocked";
 export type SortMode =
   | "newest"
   | "oldest"
   | "print_asc"
+  | "print_desc"
   | "stars_desc"
   | "stars_asc"
+  | "locked_first"
+  | "unlocked_first"
+  | "tag_asc"
+  | "tag_desc"
   | "series_asc"
   | "series_desc"
   | "code_asc"
@@ -38,8 +44,11 @@ export type GrabDateRangeFilter = "all" | "today" | "7d" | "30d";
 export interface CollectionAdvancedFilters {
   series?: string | null;
   starTier?: StarTier | null;
+  starTiers?: readonly StarTier[] | null;
+  lockStatus?: LockStatusFilter;
   grabDateRange?: GrabDateRangeFilter;
   tag?: string | null;
+  tags?: readonly string[] | null;
   now?: number;
 }
 
@@ -51,6 +60,16 @@ export interface SeriesOptionCount {
 export interface TagOptionCount {
   tag: string;
   count: number;
+}
+
+export interface CollectionFilterCounts {
+  total: number;
+  byStar: Record<StarTier, number>;
+  locked: number;
+  unlocked: number;
+  tagged: number;
+  untagged: number;
+  tags: TagOptionCount[];
 }
 
 export interface CardCosmetics {
@@ -262,6 +281,45 @@ export function getAvailableTags(cards: readonly OwnedCard[]): TagOptionCount[] 
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
+export function getCollectionFilterCounts(cards: readonly OwnedCard[]): CollectionFilterCounts {
+  const byStar: Record<StarTier, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let locked = 0;
+  let unlocked = 0;
+  let tagged = 0;
+  let untagged = 0;
+  const tagMap = new Map<string, number>();
+
+  for (const card of cards) {
+    byStar[card.stars] += 1;
+    if (card.isLocked) {
+      locked += 1;
+    } else {
+      unlocked += 1;
+    }
+    const normTag = card.tag?.trim().toLowerCase();
+    if (normTag) {
+      tagged += 1;
+      tagMap.set(normTag, (tagMap.get(normTag) ?? 0) + 1);
+    } else {
+      untagged += 1;
+    }
+  }
+
+  const tags: TagOptionCount[] = Array.from(tagMap.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+
+  return {
+    total: cards.length,
+    byStar,
+    locked,
+    unlocked,
+    tagged,
+    untagged,
+    tags,
+  };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function matchesGrabDateRange(
@@ -288,9 +346,16 @@ export function filterAndSortCards(
 ): OwnedCard[] {
   const now = advanced?.now ?? Date.now();
   const targetSeries = advanced?.series && advanced.series !== "all" ? advanced.series : null;
+  const targetStarTiers =
+    advanced?.starTiers && advanced.starTiers.length > 0 ? advanced.starTiers : null;
   const targetStar = advanced?.starTier ?? null;
+  const lockStatus = advanced?.lockStatus ?? "all";
   const targetTag =
     advanced?.tag && advanced.tag !== "all" ? advanced.tag.trim().toLowerCase() : null;
+  const targetTags =
+    advanced?.tags && advanced.tags.length > 0
+      ? advanced.tags.map((t) => t.trim().toLowerCase()).filter(Boolean)
+      : null;
   const grabDateRange = advanced?.grabDateRange ?? "all";
 
   const filtered = cards.filter((card) => {
@@ -301,17 +366,31 @@ export function filterAndSortCards(
     if (filter === "wishlisted" && !wishlistedIds.includes(card.characterId)) return false;
     if (filter === "locked" && !card.isLocked) return false;
 
-    if (targetStar !== null && card.stars !== targetStar) return false;
+    if (targetStarTiers !== null) {
+      if (!targetStarTiers.includes(card.stars)) return false;
+    } else if (targetStar !== null && card.stars !== targetStar) {
+      return false;
+    }
+
+    if (lockStatus === "locked" && !card.isLocked) return false;
+    if (lockStatus === "unlocked" && card.isLocked) return false;
+
     if (targetSeries !== null && getCharacterById(card.characterId).series !== targetSeries) {
       return false;
     }
-    if (targetTag !== null) {
-      if (targetTag === "__untagged__") {
-        if (card.tag && card.tag.trim().length > 0) return false;
-      } else if ((card.tag ?? "").trim().toLowerCase() !== targetTag) {
-        return false;
-      }
+
+    const cardTag = (card.tag ?? "").trim().toLowerCase();
+    if (targetTag === "__untagged__") {
+      if (cardTag.length > 0) return false;
+    } else if (targetTag === "__tagged__") {
+      if (cardTag.length === 0) return false;
+      if (targetTags !== null && !targetTags.includes(cardTag)) return false;
+    } else if (targetTags !== null) {
+      if (!cardTag || !targetTags.includes(cardTag)) return false;
+    } else if (targetTag !== null) {
+      if (cardTag !== targetTag) return false;
     }
+
     if (!matchesGrabDateRange(card, grabDateRange, now)) return false;
 
     return true;
@@ -321,6 +400,8 @@ export function filterAndSortCards(
     switch (sort) {
       case "print_asc":
         return a.printNumber - b.printNumber || b.stars - a.stars;
+      case "print_desc":
+        return b.printNumber - a.printNumber || b.stars - a.stars;
       case "stars_desc":
         return (
           b.stars - a.stars ||
@@ -333,6 +414,30 @@ export function filterAndSortCards(
           Number(a.isNaturalMint) - Number(b.isNaturalMint) ||
           a.printNumber - b.printNumber
         );
+      case "locked_first":
+        return (
+          Number(Boolean(b.isLocked)) - Number(Boolean(a.isLocked)) ||
+          b.stars - a.stars ||
+          a.printNumber - b.printNumber
+        );
+      case "unlocked_first":
+        return (
+          Number(Boolean(a.isLocked)) - Number(Boolean(b.isLocked)) ||
+          b.stars - a.stars ||
+          a.printNumber - b.printNumber
+        );
+      case "tag_asc": {
+        const tagA = (a.tag ?? "").trim().toLowerCase();
+        const tagB = (b.tag ?? "").trim().toLowerCase();
+        if (Boolean(tagA) !== Boolean(tagB)) return tagA ? -1 : 1;
+        return tagA.localeCompare(tagB) || b.stars - a.stars || a.printNumber - b.printNumber;
+      }
+      case "tag_desc": {
+        const tagA = (a.tag ?? "").trim().toLowerCase();
+        const tagB = (b.tag ?? "").trim().toLowerCase();
+        if (Boolean(tagA) !== Boolean(tagB)) return tagA ? -1 : 1;
+        return tagB.localeCompare(tagA) || b.stars - a.stars || a.printNumber - b.printNumber;
+      }
       case "series_asc": {
         const chA = getCharacterById(a.characterId);
         const chB = getCharacterById(b.characterId);

@@ -1288,7 +1288,7 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   db.close();
 });
 
-test("kc and /collection attach a rendered Star Quality Distribution bar chart PNG", async () => {
+test("kc and /collection omit Star Quality Distribution chart PNG and support star, lock, and tag filters", async () => {
   const db = openKageraDatabase(":memory:");
   const player = "777666555444333222";
   const t0 = 1_700_600_000_000;
@@ -1309,14 +1309,22 @@ test("kc and /collection attach a rendered Star Quality Distribution bar chart P
 
   const colReply = await handlePrefixMessage(db, player, "kc", { now: t0 + 2_000 });
   assert.ok(colReply);
-  assert.ok(colReply.attachment, "expected star-distribution.png attachment on kc");
-  assert.equal(colReply.attachment.filename, "star-distribution.png");
-  assert.equal(
-    colReply.embed.toJSON().image?.url,
-    "attachment://star-distribution.png"
-  );
-  const dims = readPngDimensions(colReply.attachment.buffer);
-  assert.deepEqual(dims, { width: 720, height: 260 });
+  assert.equal(colReply.attachment, undefined, "expected no star-distribution.png attachment on kc");
+  assert.equal(colReply.embed.toJSON().image, undefined);
+
+  // Filter by 5*, unlocked, and untagged
+  const fiveStarReply = await handlePrefixMessage(db, player, "kc 5*", { now: t0 + 2_100 });
+  assert.ok(fiveStarReply);
+  assert.match(fiveStarReply.embed.toJSON().title ?? "", /5★ · 1 Card/);
+  assert.equal(fiveStarReply.attachment, undefined);
+
+  const unlockedReply = await handlePrefixMessage(db, player, "kc unlocked", { now: t0 + 2_200 });
+  assert.ok(unlockedReply);
+  assert.match(unlockedReply.embed.toJSON().title ?? "", /Unlocked · 1 Card/);
+
+  const untaggedReply = await handlePrefixMessage(db, player, "kc untagged", { now: t0 + 2_300 });
+  assert.ok(untaggedReply);
+  assert.match(untaggedReply.embed.toJSON().title ?? "", /Untagged · 1 Card/);
 
   db.close();
 });
