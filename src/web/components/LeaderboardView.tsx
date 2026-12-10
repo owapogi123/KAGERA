@@ -44,16 +44,16 @@ const CATEGORIES: {
   },
 ];
 
-function formatCollectorLabel(userId: string): string {
-  if (userId === "player_main" || userId === "web_studio_player") return "Web Studio Vault";
+function formatCollectorLabel(userId: string, currentUserId: string | null): string {
   if (/^\d{15,22}$/.test(userId)) return `Discord Collector #${userId.slice(-4)}`;
+  if (currentUserId && userId === currentUserId) return "Web Studio Vault";
   return userId;
 }
 
 export function LeaderboardView() {
   const [category, setCategory] = useState<LeaderboardCategoryApi>("effort");
   const [entries, setEntries] = useState<LeaderboardEntryApi[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<string>("player_main");
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -148,7 +148,7 @@ export function LeaderboardView() {
         ) : (
           <div className="divide-y divide-[#1A202E]">
             {entries.map((entry) => {
-              const isYou = entry.userId === currentUserId;
+              const isYou = currentUserId !== null && entry.userId === currentUserId;
               const rankColor =
                 entry.rank === 1
                   ? "text-[#FFE27A]"
@@ -173,7 +173,7 @@ export function LeaderboardView() {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-[#F5F7FB]">
-                        {formatCollectorLabel(entry.userId)}
+                        {formatCollectorLabel(entry.userId, currentUserId)}
                         {isYou && (
                           <span className="ml-2 rounded border border-[#5B2530] bg-[#29131B] px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wider text-[#FFB5BE]">
                             You

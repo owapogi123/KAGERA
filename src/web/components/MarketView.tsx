@@ -27,9 +27,15 @@ interface MarketViewProps {
 
 type MarketSort = "newest" | "price_asc" | "price_desc" | "effort_desc";
 
+function formatSellerLabel(sellerId: string, currentUserId: string | null): string {
+  if (currentUserId && sellerId === currentUserId) return "Your Listing";
+  if (/^\d{15,22}$/.test(sellerId)) return `Discord Collector #${sellerId.slice(-4)}`;
+  return sellerId;
+}
+
 export function MarketView({ state, onSyncState, onGoToDrop }: MarketViewProps) {
   const [listings, setListings] = useState<MarketListingApiEntry[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<string>("web_studio_player");
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<MarketSort>("newest");
@@ -338,7 +344,7 @@ export function MarketView({ state, onSyncState, onGoToDrop }: MarketViewProps) 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filteredListings.map((entry) => {
             const ch = getCharacterById(entry.card.characterId);
-            const isMine = entry.sellerId === currentUserId;
+            const isMine = currentUserId !== null && entry.sellerId === currentUserId;
             const canAfford = state.inventory.gold >= entry.priceGold;
             return (
               <article
@@ -373,7 +379,7 @@ export function MarketView({ state, onSyncState, onGoToDrop }: MarketViewProps) 
                       {entry.effort} Effort
                     </span>
                     <span className="font-mono">
-                      {isMine ? "Your Listing" : `Seller ${entry.sellerId.slice(0, 12)}`}
+                      {formatSellerLabel(entry.sellerId, currentUserId)}
                     </span>
                   </div>
                 </div>

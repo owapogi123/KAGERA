@@ -247,15 +247,17 @@ export function App() {
     }
   };
 
-  const handleBuyShopItem = async (shopItemId: string) => {
+  const handleBuyShopItem = async (shopItemId: string): Promise<boolean> => {
     setBusyAction(`shop:${shopItemId}`);
     setErrorMessage(null);
     try {
       const res = await buyShopItemApi(shopItemId);
       syncState(res.state);
       playRetroSfx("gems", soundEnabled);
+      return true;
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Purchase failed.");
+      return false;
     } finally {
       setBusyAction(null);
     }

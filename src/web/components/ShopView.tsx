@@ -11,7 +11,7 @@ import type { GachaState } from "../engine/gacha";
 interface ShopViewProps {
   state: GachaState;
   busyAction: string | null;
-  onBuyItem: (shopItemId: string) => Promise<void>;
+  onBuyItem: (shopItemId: string) => Promise<boolean>;
   onGoToInventory: () => void;
   onGoToWorkshop: () => void;
 }
@@ -31,7 +31,8 @@ export function ShopView({
 
   const handlePurchase = async (item: ShopItemDef) => {
     setRecentPurchase(null);
-    await onBuyItem(item.id);
+    const ok = await onBuyItem(item.id);
+    if (!ok) return;
     setRecentPurchase(
       item.reward.kind === "frame_instance"
         ? `Crafted 1× ${item.name} — stored as a physical item in your Inventory.`

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { MinigameAnswerApiResponse } from "../engine/apiClient";
+import { computeCardStats } from "../engine/cardStats";
 import {
   ALL_REMINDER_KINDS,
   MINIGAME_COOLDOWN_MS,
@@ -86,7 +87,16 @@ export function RemindersView({
   const workReady = workRemainingMs === 0;
 
   const fiveStarCount = state.cards.filter((c) => c.stars === 5).length;
-  const expectedWork = calculateWorkPayout(state.cards.length, fiveStarCount);
+  const cardByCode = new Map(state.cards.map((c) => [c.code, c]));
+  let workerEffortTotal = 0;
+  for (const slotCode of state.jobBoardSlots ?? []) {
+    if (!slotCode) continue;
+    const worker = cardByCode.get(slotCode);
+    if (worker) {
+      workerEffortTotal += computeCardStats(worker).effort;
+    }
+  }
+  const expectedWork = calculateWorkPayout(state.cards.length, fiveStarCount, workerEffortTotal);
 
   const mgRemainingMs =
     state.lastMinigameAt !== null
@@ -252,15 +262,15 @@ export function RemindersView({
 
             <div className="grid grid-cols-2 gap-2 rounded-lg border border-[#1D2230] bg-[#0D1017] p-3 font-mono text-xs tabular-nums">
               <div>
-                <span className="text-[#7F899E]">Base + Cards ({state.cards.length})</span>
+                <span className="text-[#7F899E]">Base + Cards + Workers</span>
                 <p className="mt-0.5 font-semibold text-[#FFE27A]">
-                  60 + {expectedWork.cardBonusGold} Gold
+                  60 + {expectedWork.cardBonusGold} + {expectedWork.workerBonusGold} Gold
                 </p>
               </div>
               <div>
-                <span className="text-[#7F899E]">Base + 5★ Mint ({fiveStarCount})</span>
+                <span className="text-[#7F899E]">Base + 5★ + Workers</span>
                 <p className="mt-0.5 font-semibold text-[#C2B8FF]">
-                  4 + {expectedWork.mintBonusInk} Ink Essence
+                  4 + {expectedWork.mintBonusInk} + {expectedWork.workerBonusInk} Ink Essence
                 </p>
               </div>
             </div>
