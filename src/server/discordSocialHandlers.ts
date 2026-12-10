@@ -1,6 +1,15 @@
 import { EmbedBuilder } from "discord.js";
+import { renderSingleCardPng } from "../render";
 import { getCharacterById } from "../web/data/characters";
-import { AURAS, type AuraId, FRAMES, MORPHS, type MorphId } from "../web/data/cosmetics";
+import {
+  AURAS,
+  type AuraId,
+  FRAMES,
+  type FrameId,
+  type FrameOption,
+  MORPHS,
+  type MorphId,
+} from "../web/data/cosmetics";
 import { isOgCode } from "../web/engine/codes";
 import {
   type AggregatedBurnPayout,
@@ -14,6 +23,7 @@ import {
   getStarUpgradeCost,
 } from "../web/engine/economy";
 import {
+  type OwnedCard,
   type StarTier,
   getStarLabel,
   selectLowStarDuplicateBurnTargets,
@@ -30,10 +40,12 @@ import {
   applyWorkshopActionTx,
   burnCardsTx,
   getCardByCode,
+  getEffectiveRosterConfig,
   getFullState,
   purchaseShopItemTx,
   upgradeCardStarTx,
 } from "./economyService";
+import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 import {
   type LeaderboardCategory,
   type TradeOfferedItems,
@@ -64,6 +76,7 @@ import {
 import { parseTradeChatInput } from "./tradeChatParser";
 
 export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
+export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
 export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
@@ -929,81 +942,591 @@ export function handleUpgradeCommand(
   }
 }
 
-export function handleFrameCommand(
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function getFrameShortKeyword(frameId: FrameId): string {
+  switch (frameId) {
+    case "retro_rpg":
+      return "gold";
+    case "arcade_cabinet":
+      return "bracket";
+    case "glitch_crt":
+      return "obsidian";
+    case "pixel_shrine":
+      return "shrine";
+    case "common_silver":
+    default:
+      return "borderless";
+  }
+}
+
+export function matchFrameOption(
+  rawQuery: string,
+  pool: readonly FrameOption[] = FRAMES
+): FrameOption | null {
+  const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!q) return null;
+
+  // 1. Exact ID or exact display name match
+  const exact = pool.find(
+    (f) => f.id.toLowerCase() === q || f.name.toLowerCase() === q
+  );
+  if (exact) return exact;
+
+  // 2. Direct substring match on ID, name, or short keyword
+  const substring = pool.find((f) => {
+    const kw = getFrameShortKeyword(f.id);
+    return (
+      f.id.toLowerCase().includes(q) ||
+      f.name.toLowerCase().includes(q) ||
+      kw === q ||
+      (q.length >= 3 && kw.includes(q))
+    );
+  });
+  if (substring) return substring;
+
+  // 3. Typo-tolerant token fuzzy match (handles e.g. "corner bracker collector slab")
+  const queryTokens = q
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  if (queryTokens.length === 0) return null;
+
+  let bestFrame: FrameOption | null = null;
+  let bestScore = 0;
+
+  for (const frame of pool) {
+    const candidateTokens = `${frame.name} ${frame.id.replace(/_/g, " ")} ${getFrameShortKeyword(frame.id)}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2);
+
+    let matched = 0;
+    for (const qt of queryTokens) {
+      const hit = candidateTokens.some((ct) => {
+        if (ct === qt || ct.includes(qt) || qt.includes(ct)) return true;
+        const maxDist = qt.length >= 7 ? 2 : qt.length >= 4 ? 1 : 0;
+        if (maxDist === 0) return false;
+        return levenshteinDistance(qt, ct) <= maxDist;
+      });
+      if (hit) matched += 1;
+    }
+
+    const ratio = matched / queryTokens.length;
+    if (matched > 0 && ratio >= 0.5 && ratio > bestScore) {
+      bestScore = ratio;
+      bestFrame = frame;
+    }
+  }
+
+  return bestFrame;
+}
+
+function formatFrameCatalogSummary(): string {
+  return FRAMES.filter((f) => f.id !== "common_silver")
+    .map((f) => `• **${f.name}** (\`${getFrameShortKeyword(f.id)}\`) — ${f.tagline}`)
+    .join("\n");
+}
+
+function formatShopCostForFrame(frameId: FrameId): string | null {
+  const shopItem = SHOP_CATALOG.find(
+    (item) => item.reward.kind === "frame_instance" && item.reward.presetId === frameId
+  );
+  if (!shopItem) return null;
+  return shopItem.costs
+    .map((c) => {
+      const meta = ITEM_CATALOG_MAP[c.slug];
+      return `**${c.quantity.toLocaleString()} ${meta?.name ?? c.slug}**`;
+    })
+    .join(" + ");
+}
+
+async function renderCardWithFrameOverride(
+  db: KageraDatabase,
+  card: OwnedCard,
+  ownerId: string,
+  wishlistCount: number,
+  isOwnerWishlisted: boolean,
+  frameId: FrameId,
+  options: { allowRemoteAutoFetch?: boolean } = {}
+): Promise<{ buffer: Buffer; filename: string }> {
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, ownerId);
+  const resolved = await resolveAndLoadServerCardArtwork(
+    db,
+    card.characterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    card.customPortraitUrl,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const previewCard: OwnedCard = {
+    ...card,
+    cosmetics: {
+      ...card.cosmetics,
+      frame: frameId,
+    },
+  };
+
+  const buffer = await renderSingleCardPng({
+    card: previewCard,
+    wishlistCount,
+    isWishlisted: isOwnerWishlisted,
+    artwork: resolved.artwork,
+    crop: resolved.crop,
+    timeSec: 1.1,
+  });
+
+  return {
+    buffer,
+    filename: `kagera-frame-${card.code}-${frameId}.png`,
+  };
+}
+
+export function buildUseFrameCustomId(
+  action: "apply" | "remove" | "cancel",
+  userId: string,
+  cardCode: string,
+  targetId: string
+): string {
+  return `${USEFRAME_BUTTON_PREFIX}:${action}:${userId}:${cardCode}:${targetId}`;
+}
+
+export function parseUseFrameCustomId(customId: string): {
+  action: "apply" | "remove" | "cancel";
+  userId: string;
+  cardCode: string;
+  targetId: string;
+} | null {
+  const parts = customId.split(":");
+  if (parts.length !== 5 || parts[0] !== USEFRAME_BUTTON_PREFIX) return null;
+  const [, action, userId, cardCode, targetId] = parts;
+  if (action !== "apply" && action !== "remove" && action !== "cancel") return null;
+  if (!userId || userId.length > 64) return null;
+  if (!cardCode || cardCode.length > 16) return null;
+  if (!targetId || targetId.length > 32) return null;
+  return { action, userId, cardCode, targetId };
+}
+
+/**
+ * `k!frame <code> [frame name]` — Non-destructive 600×840 frame preview.
+ * Lets players check how any frame fits a card before applying with `k!useframe` / `k!uf`.
+ */
+export async function handleFrameCommand(
   db: KageraDatabase,
   userId: string,
   rawCode: string,
   rawFrameQuery: string,
-  now: number = Date.now()
-): DiscordCommandReply {
+  options: { now?: number; allowRemoteAutoFetch?: boolean; prefix?: string } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const prefix = options.prefix ?? "k!";
   const code = rawCode.trim();
   if (!code) {
-    return errReply("Missing Code", "Use `k!frame <code> [frame name | remove]`.");
-  }
-  const existing = getCardByCode(db, code);
-  if (!existing || existing.ownerId !== userId) {
-    return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🖼️ Frame Preview")
+        .setDescription(
+          `Preview how a frame fits any card without consuming it:\n\`${prefix}frame <code> <frame name>\`\n\n**Available Frames:**\n${formatFrameCatalogSummary()}\n\nReady to apply a frame you own? Use \`${prefix}uf <code> <frame name>\` (with Apply / Cancel confirmation).`
+        ),
+    };
   }
 
-  const query = rawFrameQuery.trim().toLowerCase();
-  try {
-    if (query === "remove" || query === "unbind" || query === "clear") {
-      applyWorkshopActionTx(db, userId, existing.card.code, { action: "remove_frame" }, now);
-      return {
-        embed: new EmbedBuilder()
-          .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("🖼️ Frame Unbound")
-          .setDescription(`Unbound the frame from \`[${existing.card.code}]\` using 1 Swap Orb.`),
-      };
+  const existing = getCardByCode(db, code);
+  if (!existing) {
+    return errReply("Card Not Found", `No card with code \`[${code}]\` exists in the KAGERA vault.`);
+  }
+
+  const state = getFullState(db, userId, now);
+  const unequippedFrames = state.cosmeticInstances.filter(
+    (inst) => inst.type === "frame" && inst.equippedCardCode === null
+  );
+
+  const query = rawFrameQuery.trim();
+  let matchedFrame: FrameOption | null = null;
+
+  if (query) {
+    // Allow matching by owned cosmetic instance ID too
+    const ownedById = unequippedFrames.find(
+      (inst) => inst.id.toLowerCase() === query.toLowerCase()
+    );
+    if (ownedById) {
+      matchedFrame = FRAMES.find((f) => f.id === ownedById.presetId) ?? null;
+    } else {
+      matchedFrame = matchFrameOption(query, FRAMES);
     }
 
-    const state = getFullState(db, userId, now);
-    const unequippedFrames = state.cosmeticInstances.filter(
-      (inst) => inst.type === "frame" && inst.equippedCardCode === null
-    );
-    if (unequippedFrames.length === 0) {
+    if (!matchedFrame) {
       return errReply(
-        "No Unequipped Frames",
-        "You don't have any unequipped Frame instances in your inventory. Craft one with `k!shop frames`!"
+        "Frame Not Found",
+        `No frame matched \`${query}\`.\n\n**Available Frames to Preview:**\n${formatFrameCatalogSummary()}`
+      );
+    }
+  } else {
+    // Blank frame query: auto-preview their first unequipped frame if they own one,
+    // otherwise show available frames to preview
+    if (unequippedFrames.length > 0) {
+      matchedFrame = FRAMES.find((f) => f.id === unequippedFrames[0].presetId) ?? null;
+    }
+    if (!matchedFrame) {
+      return {
+        ephemeral: true,
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle(`🖼️ Frame Preview · [${existing.card.code}]`)
+          .setDescription(
+            `Choose a frame to preview on \`[${existing.card.code}]\`:\n\n${formatFrameCatalogSummary()}\n\nExample: \`${prefix}frame ${existing.card.code} bracket\` or \`${prefix}frame ${existing.card.code} gold\``
+          ),
+      };
+    }
+  }
+
+  const attachment = await renderCardWithFrameOverride(
+    db,
+    existing.card,
+    existing.ownerId,
+    existing.wishlistCount,
+    existing.isOwnerWishlisted,
+    matchedFrame.id,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const ch = getCharacterById(existing.card.characterId);
+  const ownedCount = unequippedFrames.filter((inst) => inst.presetId === matchedFrame!.id).length;
+  const shortKw = getFrameShortKeyword(matchedFrame.id);
+  const isCardOwner = existing.ownerId === userId;
+
+  let statusLine: string;
+  if (matchedFrame.id === "common_silver") {
+    statusLine = "Base borderless look (no collector frame equipped).";
+  } else if (!isCardOwner) {
+    statusLine = `Previewing on ${formatOwner(existing.ownerId)}'s card. You can only apply frames to cards you own.`;
+  } else if (ownedCount > 0) {
+    statusLine = `✅ You own **${ownedCount}** unequipped copy — run \`${prefix}uf ${existing.card.code} ${shortKw}\` to apply it!`;
+  } else {
+    const costText = formatShopCostForFrame(matchedFrame.id);
+    statusLine = costText
+      ? `🛒 Not in your inventory yet — craft it for ${costText} with \`${prefix}buy ${shortKw}\`, then run \`${prefix}uf ${existing.card.code} ${shortKw}\`.`
+      : `🛒 Not in your inventory yet — craft it in \`${prefix}shop frames\`.`;
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(`🖼️ Frame Preview — ${matchedFrame.name}`)
+    .setDescription(
+      `**${ch.name}** \`[${existing.card.code}]\` · **#${existing.card.printNumber}** · ${formatStars(existing.card.stars)}\n*${matchedFrame.tagline}*\n\n${statusLine}`
+    )
+    .setImage(`attachment://${attachment.filename}`)
+    .setFooter({
+      text: `Preview only — nothing was applied or consumed. Use ${prefix}useframe (${prefix}uf) to apply with confirmation.`,
+    });
+
+  return {
+    embed,
+    attachment,
+  };
+}
+
+/**
+ * `k!useframe <code> [frame name | remove]` / `k!uf <code> [frame name | remove]`
+ * Shows a 600×840 preview and asks the player to confirm with Apply Frame / Cancel buttons.
+ */
+export async function handleUseFrameCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawFrameQuery: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean; prefix?: string } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const prefix = options.prefix ?? "k!";
+  const code = rawCode.trim();
+  if (!code) {
+    return errReply(
+      "Missing Code",
+      `Use \`${prefix}uf <code> [frame name | remove]\` to apply or remove a frame with confirmation.\nTip: preview any frame first with \`${prefix}frame <code> <frame name>\`.`
+    );
+  }
+
+  const existing = getCardByCode(db, code);
+  if (!existing || existing.ownerId !== userId) {
+    return errReply("Card Not Found", `Card \`[${code}]\` was not found in your collection.`);
+  }
+
+  const state = getFullState(db, userId, now);
+  const ch = getCharacterById(existing.card.characterId);
+  const query = rawFrameQuery.trim().toLowerCase();
+
+  // Remove / unbind flow with confirmation
+  if (query === "remove" || query === "unbind" || query === "clear") {
+    if (!existing.card.frameInstanceId) {
+      return errReply("No Frame Equipped", `Card \`[${existing.card.code}]\` doesn't have a frame equipped.`);
+    }
+    if (state.inventory.swap_orb < 1) {
+      return errReply(
+        "Swap Orb Required",
+        `Unbinding a frame costs **1× Swap Orb**, and you currently own **0**. Craft one in \`${prefix}shop consumables\`.`
       );
     }
 
-    const chosen = query
-      ? unequippedFrames.find((inst) => {
-          const def = FRAMES.find((f) => f.id === inst.presetId);
-          return (
-            inst.id.toLowerCase() === query ||
-            inst.presetId.toLowerCase().includes(query) ||
-            (def?.name.toLowerCase().includes(query) ?? false)
-          );
-        })
-      : unequippedFrames[0];
+    const currentFrameDef =
+      FRAMES.find((f) => f.id === existing.card.cosmetics.frame) ?? FRAMES[0];
+    const attachment = await renderCardWithFrameOverride(
+      db,
+      existing.card,
+      existing.ownerId,
+      existing.wishlistCount,
+      existing.isOwnerWishlisted,
+      "common_silver",
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
 
-    if (!chosen) {
-      const avail = unequippedFrames
-        .map((f) => `\`${FRAMES.find((d) => d.id === f.presetId)?.name ?? f.presetId}\``)
-        .join(", ");
-      return errReply("Frame Not Found", `No unequipped frame matched \`${query}\`. Available: ${avail}`);
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle("🖼️ Confirm Remove Frame")
+      .setDescription(
+        `Remove **${currentFrameDef.name}** from **${ch.name}** \`[${existing.card.code}]\`?\n\n• **Cost:** 1× Swap Orb (you own **${state.inventory.swap_orb}**)\n• The frame will return to your Cosmetics inventory unequipped.`
+      )
+      .setImage(`attachment://${attachment.filename}`)
+      .setFooter({ text: "Click Remove Frame to confirm or Cancel to keep your current frame." });
+
+    const buttons: DiscordButtonSpec[] = [
+      {
+        customId: buildUseFrameCustomId("remove", userId, existing.card.code, "remove"),
+        label: "Remove Frame",
+        emoji: "🗑️",
+        disabled: false,
+        style: "danger",
+      },
+      {
+        customId: buildUseFrameCustomId("cancel", userId, existing.card.code, "remove"),
+        label: "Cancel",
+        emoji: "✖️",
+        disabled: false,
+        style: "secondary",
+      },
+    ];
+
+    return { embed, attachment, buttons };
+  }
+
+  // Apply owned frame flow with confirmation
+  const unequippedFrames = state.cosmeticInstances.filter(
+    (inst) => inst.type === "frame" && inst.equippedCardCode === null
+  );
+  if (unequippedFrames.length === 0) {
+    return errReply(
+      "No Unequipped Frames",
+      `You don't have any unequipped frames in your inventory. Craft one in \`${prefix}shop frames\` — or preview how frames look first with \`${prefix}frame ${existing.card.code} <name>\`!`
+    );
+  }
+
+  let chosen = unequippedFrames[0];
+  if (query) {
+    const ownedById = unequippedFrames.find((inst) => inst.id.toLowerCase() === query);
+    if (ownedById) {
+      chosen = ownedById;
+    } else {
+      const ownedFrameDefs = unequippedFrames
+        .map((inst) => FRAMES.find((f) => f.id === inst.presetId))
+        .filter((f): f is FrameOption => Boolean(f));
+      const matchedOwnedDef = matchFrameOption(query, ownedFrameDefs);
+      if (matchedOwnedDef) {
+        chosen = unequippedFrames.find((inst) => inst.presetId === matchedOwnedDef.id)!;
+      } else {
+        const matchedAnyDef = matchFrameOption(query, FRAMES);
+        const avail = unequippedFrames
+          .map((f) => `\`${FRAMES.find((d) => d.id === f.presetId)?.name ?? f.presetId}\``)
+          .join(", ");
+        if (matchedAnyDef) {
+          return errReply(
+            "Frame Not Owned",
+            `You don't own an unequipped **${matchedAnyDef.name}** yet.\nCraft one in \`${prefix}shop frames\`, or use one of your unequipped frames: ${avail}`
+          );
+        }
+        return errReply(
+          "Frame Not Found",
+          `No unequipped frame matched \`${rawFrameQuery.trim()}\`. Available in your inventory: ${avail}`
+        );
+      }
+    }
+  }
+
+  const targetFrameDef = FRAMES.find((f) => f.id === chosen.presetId) ?? FRAMES[0];
+  const replacingExisting = existing.card.frameInstanceId !== null;
+  if (replacingExisting && state.inventory.swap_orb < 1) {
+    const currentDef = FRAMES.find((f) => f.id === existing.card.cosmetics.frame) ?? FRAMES[0];
+    return errReply(
+      "Swap Orb Required",
+      `Card \`[${existing.card.code}]\` already has **${currentDef.name}** equipped. Replacing a frame requires **1× Swap Orb** (you currently own **0**).`
+    );
+  }
+
+  const attachment = await renderCardWithFrameOverride(
+    db,
+    existing.card,
+    existing.ownerId,
+    existing.wishlistCount,
+    existing.isOwnerWishlisted,
+    targetFrameDef.id,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const replaceNote = replacingExisting
+    ? `\n• ⚠️ Replaces currently equipped **${FRAMES.find((f) => f.id === existing.card.cosmetics.frame)?.name ?? "Frame"}** (uses **1× Swap Orb**, you own **${state.inventory.swap_orb}**).`
+    : `\n• **Cost:** Free to equip (binds this frame instance to \`[${existing.card.code}]\`).`;
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle("🖼️ Confirm Apply Frame")
+    .setDescription(
+      `Apply **${targetFrameDef.name}** onto **${ch.name}** \`[${existing.card.code}]\` · **#${existing.card.printNumber}** · ${formatStars(existing.card.stars)}?${replaceNote}`
+    )
+    .setImage(`attachment://${attachment.filename}`)
+    .setFooter({ text: "Click Apply Frame to confirm or Cancel to abort." });
+
+  const buttons: DiscordButtonSpec[] = [
+    {
+      customId: buildUseFrameCustomId("apply", userId, existing.card.code, chosen.id),
+      label: "Apply Frame",
+      emoji: "✅",
+      disabled: false,
+      style: "success",
+    },
+    {
+      customId: buildUseFrameCustomId("cancel", userId, existing.card.code, chosen.id),
+      label: "Cancel",
+      emoji: "✖️",
+      disabled: false,
+      style: "secondary",
+    },
+  ];
+
+  return { embed, attachment, buttons };
+}
+
+export async function handleUseFrameButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const now = options.now ?? Date.now();
+  const parsed = parseUseFrameCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid frame confirmation payload." };
+  }
+
+  if (parsed.userId !== clickerUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the player who started this frame action can confirm or cancel it.",
+    };
+  }
+
+  if (parsed.action === "cancel") {
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle("Frame Action Cancelled")
+          .setDescription(
+            `Cancelled frame change for \`[${parsed.cardCode}]\`. Nothing was applied or consumed.`
+          ),
+      },
+    };
+  }
+
+  try {
+    if (parsed.action === "remove") {
+      const { card } = applyWorkshopActionTx(
+        db,
+        parsed.userId,
+        parsed.cardCode,
+        { action: "remove_frame" },
+        now
+      );
+      const ch = getCharacterById(card.characterId);
+      return {
+        ok: true,
+        reply: {
+          embed: new EmbedBuilder()
+            .setColor(EMBED_COLOR_SUCCESS)
+            .setTitle("🖼️ Frame Removed")
+            .setDescription(
+              `Unbound the frame from **${ch.name}** \`[${card.code}]\` using **1× Swap Orb**. The frame is back in your Cosmetics inventory.`
+            ),
+        },
+      };
     }
 
-    applyWorkshopActionTx(
+    const { card } = applyWorkshopActionTx(
       db,
-      userId,
-      existing.card.code,
-      { action: "equip_frame", instanceId: chosen.id },
+      parsed.userId,
+      parsed.cardCode,
+      { action: "equip_frame", instanceId: parsed.targetId },
       now
     );
-    const frameName = FRAMES.find((f) => f.id === chosen.presetId)?.name ?? chosen.presetId;
+
+    const lookup = getCardByCode(db, card.code);
+    const ch = getCharacterById(card.characterId);
+    const frameDef = FRAMES.find((f) => f.id === card.cosmetics.frame) ?? FRAMES[0];
+
+    const attachment = lookup
+      ? await renderCardWithFrameOverride(
+          db,
+          lookup.card,
+          lookup.ownerId,
+          lookup.wishlistCount,
+          lookup.isOwnerWishlisted,
+          frameDef.id,
+          { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+        )
+      : undefined;
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_SUCCESS)
+      .setTitle("🖼️ Frame Applied!")
+      .setDescription(
+        `Applied **${frameDef.name}** onto **${ch.name}** \`[${card.code}]\` · **#${card.printNumber}** · ${formatStars(card.stars)}!`
+      )
+      .setFooter({ text: `Run /view ${card.code} anytime to showcase your framed card.` });
+
+    if (attachment) {
+      embed.setImage(`attachment://${attachment.filename}`);
+    }
+
     return {
-      embed: new EmbedBuilder()
-        .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🖼️ Frame Equipped")
-        .setDescription(
-          `Equipped **${frameName}** onto \`[${existing.card.code}]\`! Run \`k!v ${existing.card.code}\` to view it.`
-        ),
+      ok: true,
+      reply: {
+        embed,
+        attachment,
+      },
     };
   } catch (err) {
-    if (err instanceof EconomyError) return errReply("Frame Error", err.message);
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
     throw err;
   }
 }

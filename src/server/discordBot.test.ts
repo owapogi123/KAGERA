@@ -27,9 +27,11 @@ import {
   handlePrefixMessage,
   handleReminderButton,
   handleResolveDropContest,
+  handleUseFrameButton,
   handleViewCommand,
   handleWishlistSelectMenu,
   handleWorkerInfoCommand,
+  matchFrameOption,
   parseClaimCustomId,
   parsePrefixCommand,
 } from "./discordHandlers";
@@ -60,7 +62,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 32 required KAGERA slash commands", () => {
+test("registers all 33 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "aura",
@@ -90,6 +92,7 @@ test("registers all 32 required KAGERA slash commands", () => {
     "tag",
     "trade",
     "upgrade",
+    "useframe",
     "userinfo",
     "view",
     "wishlist",
@@ -1566,6 +1569,138 @@ test("multiplayer steal battle: fastest stealer wins when dropper does not click
 
   db.close();
 });
+
+test("k!frame / kframe previews any frame (with typo tolerance) without consuming, and k!useframe / k!uf applies or cancels via confirmation buttons", async () => {
+  assert.deepEqual(parsePrefixCommand("k!uf qrv5 bracket"), {
+    command: "useframe",
+    code: "qrv5",
+    query: "bracket",
+  });
+  assert.deepEqual(parsePrefixCommand("k!useframe qrv5 corner bracket"), {
+    command: "useframe",
+    code: "qrv5",
+    query: "corner bracket",
+  });
+  assert.deepEqual(parsePrefixCommand("kuf qrv5 bracket", "k"), {
+    command: "useframe",
+    code: "qrv5",
+    query: "bracket",
+  });
+  assert.equal(matchFrameOption("corner bracker collector slab")?.id, "arcade_cabinet");
+
+  const db = openKageraDatabase(":memory:");
+  const player = "992000000000000001";
+  const otherPlayer = "992000000000000002";
+  const t0 = 1_700_820_000_000;
+
+  await handlePrefixMessage(db, player, "k!prefix k", { now: t0 });
+
+  // Drop and claim 1 card
+  const dropReply = await handlePrefixMessage(db, player, "kd", {
+    now: t0,
+    randomFn: () => 0.35,
+    allowRemoteAutoFetch: false,
+  });
+  const claim = handleClaimButton(db, player, dropReply!.buttons![0].customId, t0 + 500);
+  assert.equal(claim.ok, true);
+  const code = claim.claimedCard!.code;
+
+  // 1. kframe previews an unowned frame with a 1-letter typo ("corner bracker collector slab")
+  const previewUnowned = await handlePrefixMessage(
+    db,
+    player,
+    `kframe ${code} corner bracker collector slab`,
+    { now: t0 + 1000, allowRemoteAutoFetch: false }
+  );
+  assert.ok(previewUnowned);
+  assert.equal(previewUnowned.embed.toJSON().title, "🖼️ Frame Preview — Corner Bracket Collector Slab");
+  assert.ok(previewUnowned.attachment);
+  const previewDims = readPngDimensions(previewUnowned.attachment.buffer);
+  assert.equal(previewDims.width, CARD_W);
+  assert.equal(previewDims.height, CARD_H);
+  assert.equal(previewUnowned.buttons, undefined, "preview should not attach apply buttons");
+  assert.match(previewUnowned.embed.toJSON().description ?? "", /Not in your inventory yet/);
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+
+  // Give player Gold + Ink and craft the Corner Bracket Collector Slab frame + 1 Swap Orb
+  db.prepare(
+    `INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'gold', 5000), (?, 'ink_essence', 500)`
+  ).run(player, player);
+  purchaseShopItemTx(db, player, "craft_frame_arcade_cabinet", t0 + 1500);
+  purchaseShopItemTx(db, player, "buy_swap_orb", t0 + 1600);
+
+  // 2. kframe now reports that the player owns 1 unequipped copy and still does NOT equip it
+  const previewOwned = await handlePrefixMessage(db, player, `kframe ${code} bracket`, {
+    now: t0 + 2000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(previewOwned);
+  assert.match(previewOwned.embed.toJSON().description ?? "", /You own \*\*1\*\* unequipped copy/);
+  assert.match(previewOwned.embed.toJSON().description ?? "", new RegExp(`kuf ${code} bracket`));
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+
+  // 3. kuf shows Apply Frame / Cancel confirmation buttons with a 600x840 preview
+  const confirmPrompt = await handlePrefixMessage(db, player, `kuf ${code} corner bracker`, {
+    now: t0 + 2500,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(confirmPrompt);
+  assert.equal(confirmPrompt.embed.toJSON().title, "🖼️ Confirm Apply Frame");
+  assert.ok(confirmPrompt.attachment);
+  assert.equal(confirmPrompt.buttons?.length, 2);
+  assert.equal(confirmPrompt.buttons?.[0].label, "Apply Frame");
+  assert.equal(confirmPrompt.buttons?.[1].label, "Cancel");
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+
+  // Another player cannot click the confirmation buttons
+  const hijack = await handleUseFrameButton(db, otherPlayer, confirmPrompt.buttons![0].customId, {
+    now: t0 + 2600,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(hijack.ok, false);
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+
+  // Clicking Cancel aborts cleanly without binding the frame
+  const cancelled = await handleUseFrameButton(db, player, confirmPrompt.buttons![1].customId, {
+    now: t0 + 2700,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.reply?.embed.toJSON().title, "Frame Action Cancelled");
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+
+  // Clicking Apply Frame equips the frame onto the card and returns the final 600x840 image
+  const applied = await handleUseFrameButton(db, player, confirmPrompt.buttons![0].customId, {
+    now: t0 + 2800,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.reply?.embed.toJSON().title, "🖼️ Frame Applied!");
+  assert.ok(applied.reply?.attachment);
+  const afterApply = getCardByCode(db, code);
+  assert.ok(afterApply?.card.frameInstanceId);
+  assert.equal(afterApply?.card.cosmetics.frame, "arcade_cabinet");
+
+  // 4. k!uf <code> remove asks for Remove Frame / Cancel confirmation and unbinds with 1 Swap Orb
+  const removePrompt = await handlePrefixMessage(db, player, `kuf ${code} remove`, {
+    now: t0 + 3000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(removePrompt);
+  assert.equal(removePrompt.embed.toJSON().title, "🖼️ Confirm Remove Frame");
+  assert.equal(removePrompt.buttons?.[0].label, "Remove Frame");
+  const removed = await handleUseFrameButton(db, player, removePrompt.buttons![0].customId, {
+    now: t0 + 3100,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.reply?.embed.toJSON().title, "🖼️ Frame Removed");
+  assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
+  assert.equal(getFullState(db, player, t0 + 3200).inventory.swap_orb, 0);
+
+  db.close();
+});
+
 
 
 

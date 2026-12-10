@@ -89,6 +89,7 @@ import {
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
+  USEFRAME_BUTTON_PREFIX,
   handleAuraCommand,
   handleBuyCommand,
   handleFrameCommand,
@@ -111,6 +112,9 @@ import {
   handleTradeButton,
   handleTradeCommand,
   handleUpgradeCommand,
+  handleUseFrameButton,
+  handleUseFrameCommand,
+  matchFrameOption,
 } from "./discordSocialHandlers";
 import type { LeaderboardCategory } from "./socialService";
 
@@ -122,6 +126,7 @@ export {
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
+  USEFRAME_BUTTON_PREFIX,
   handleAuraCommand,
   handleBuyCommand,
   handleFrameCommand,
@@ -144,6 +149,9 @@ export {
   handleTradeButton,
   handleTradeCommand,
   handleUpgradeCommand,
+  handleUseFrameButton,
+  handleUseFrameCommand,
+  matchFrameOption,
 };
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
@@ -622,14 +630,27 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("frame")
-    .setDescription("Equip an owned Frame onto a card or unbind with a Swap Orb")
+    .setDescription("Preview how any collector Frame looks on a card without consuming it")
     .addStringOption((opt) =>
       opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
     )
     .addStringOption((opt) =>
       opt
         .setName("frame")
-        .setDescription("Frame name/ID, or 'remove' to unbind")
+        .setDescription("Frame name or keyword (e.g. bracket, gold, obsidian, shrine)")
+        .setRequired(false)
+        .setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("useframe")
+    .setDescription("Apply an owned Frame onto a card (or remove with Swap Orb) with confirmation")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("frame")
+        .setDescription("Owned frame name/ID, or 'remove' to unbind")
         .setRequired(false)
         .setMaxLength(48)
     ),
@@ -3199,6 +3220,7 @@ export type ParsedPrefixCommand =
   | { command: "buy"; query: string }
   | { command: "upgrade"; code: string }
   | { command: "frame"; code: string; query: string }
+  | { command: "useframe"; code: string; query: string }
   | { command: "morph"; code: string; query: string }
   | { command: "aura"; code: string; query: string }
   | { command: "leaderboard"; category: LeaderboardCategory }
@@ -3548,6 +3570,13 @@ export function parsePrefixCommand(
     case "frame":
     case "fr":
       return { command: "frame", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
+    case "useframe":
+    case "uf":
+      return {
+        command: "useframe",
+        code: firstArg.slice(0, 16),
+        query: afterFirstArg.slice(0, 48),
+      };
     case "morph":
     case "mo":
       return { command: "morph", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
@@ -3700,7 +3729,17 @@ export async function handlePrefixMessage(
     case "upgrade":
       return handleUpgradeCommand(db, userId, parsed.code, options.now);
     case "frame":
-      return handleFrameCommand(db, userId, parsed.code, parsed.query, options.now);
+      return handleFrameCommand(db, userId, parsed.code, parsed.query, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
+    case "useframe":
+      return handleUseFrameCommand(db, userId, parsed.code, parsed.query, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
     case "morph":
       return handleMorphCommand(db, userId, parsed.code, parsed.query, options.now);
     case "aura":
