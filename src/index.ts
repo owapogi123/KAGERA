@@ -11,6 +11,15 @@ import {
 } from "discord.js";
 import { getSharedKageraDatabase } from "./server/db";
 import {
+  configureDiscordNetworkDefaults,
+  createDiscordRestAgent,
+  extractErrorCode,
+  formatDiscordNetworkErrorHelp,
+  isTransientDiscordNetworkError,
+  loginDiscordWithRetry,
+  resolveDiscordNetworkConfig,
+} from "./server/discordNetwork";
+import {
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
@@ -109,9 +118,16 @@ const lastDropMessageEditAt = new Map<string, number>();
 async function registerSlashCommands(
   token: string,
   applicationId: string,
-  guildId?: string
+  guildId?: string,
+  restOptions?: { timeout: number; retries: number; agent?: unknown }
 ): Promise<void> {
-  const rest = new REST({ version: "10" }).setToken(token);
+  const rest = new REST({
+    version: "10",
+    timeout: restOptions?.timeout,
+    retries: restOptions?.retries,
+    // @ts-expect-error undici Dispatcher is supported at runtime by @discordjs/rest
+    agent: restOptions?.agent,
+  }).setToken(token);
   if (guildId) {
     await rest.put(Routes.applicationGuildCommands(applicationId, guildId), {
       body: SLASH_COMMANDS,
@@ -1104,12 +1120,27 @@ async function main(): Promise<void> {
     return;
   }
 
+  const networkConfig = resolveDiscordNetworkConfig();
+  configureDiscordNetworkDefaults(networkConfig);
+  const restAgent = createDiscordRestAgent(networkConfig);
+  const restOptions = {
+    timeout: networkConfig.connectTimeoutMs,
+    retries: networkConfig.restRetries,
+    agent: restAgent,
+  };
+
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
     ],
+    rest: {
+      timeout: restOptions.timeout,
+      retries: restOptions.retries,
+      // @ts-expect-error undici Dispatcher is supported at runtime by @discordjs/rest
+      agent: restOptions.agent,
+    },
   });
 
   let reminderTimer: NodeJS.Timeout | null = null;
@@ -1153,7 +1184,7 @@ async function main(): Promise<void> {
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`KAGERA Discord bot online as ${readyClient.user.tag}`);
     try {
-      await registerSlashCommands(token, readyClient.application.id, guildId);
+      await registerSlashCommands(token, readyClient.application.id, guildId, restOptions);
     } catch (err) {
       console.error("Failed to register KAGERA slash commands:", err);
     }
@@ -1215,10 +1246,22 @@ async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  await client.login(token);
+  await loginDiscordWithRetry(() => client.login(token), {
+    onRetry: (attempt, maxAttempts, delayMs, err) => {
+      const code = extractErrorCode(err) ?? "TIMEOUT";
+      console.warn(
+        `Discord connection attempt ${attempt}/${maxAttempts} failed (${code}). Retrying in ${Math.round(
+          delayMs / 1000
+        )}s...`
+      );
+    },
+  });
 }
 
 main().catch((err) => {
   console.error("Fatal error starting KAGERA Discord bot:", err);
+  if (isTransientDiscordNetworkError(err)) {
+    console.error("\n" + formatDiscordNetworkErrorHelp(err));
+  }
   process.exit(1);
 });
