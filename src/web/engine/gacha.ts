@@ -143,6 +143,7 @@ export interface GachaState {
   rosterArtUrls: Record<string, string>;
   rosterArtCrops: Record<string, ArtCropConfig>;
   jobBoardSlots?: (string | null)[];
+  claimedLimitedIds?: string[];
 }
 
 export const DEFAULT_COSMETICS: CardCosmetics = {
@@ -188,6 +189,7 @@ export function createEmptyState(now: number = Date.now()): GachaState {
     rosterArtUrls: {},
     rosterArtCrops: {},
     jobBoardSlots: [null, null, null, null, null],
+    claimedLimitedIds: [],
   };
 }
 
@@ -495,6 +497,7 @@ export function selectLowStarDuplicateBurnTargets(
 ): LowStarDuplicateSelection {
   const byCharacter = new Map<string, OwnedCard[]>();
   for (const card of cards) {
+    if (getCharacterById(card.characterId).limitedEdition) continue;
     const bucket = byCharacter.get(card.characterId);
     if (bucket) {
       bucket.push(card);

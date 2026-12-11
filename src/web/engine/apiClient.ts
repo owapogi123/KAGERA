@@ -49,6 +49,16 @@ export function claimVoteApi(): Promise<{
   return apiRequest("/api/vote", { method: "POST", body: JSON.stringify({}) });
 }
 
+export function claimLimitedCardApi(eventId?: string): Promise<{
+  state: GachaState;
+  card: OwnedCard;
+}> {
+  return apiRequest("/api/event/claim", {
+    method: "POST",
+    body: JSON.stringify(eventId ? { eventId } : {}),
+  });
+}
+
 export function tripleDropApi(useDropPass: boolean): Promise<{
   state: GachaState;
   drop: ActiveDropSlot[];

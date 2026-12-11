@@ -219,6 +219,15 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS limited_claims (
+      user_id TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      card_code TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, event_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
     CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
@@ -228,6 +237,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     CREATE INDEX IF NOT EXISTS idx_market_card ON market_listings(card_code, status);
     CREATE INDEX IF NOT EXISTS idx_drop_attempts_slot ON active_drop_slot_attempts(drop_owner_id, slot_index, card_code, attempted_at ASC);
     CREATE INDEX IF NOT EXISTS idx_gem_orders_user ON gem_orders(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_limited_claims_user ON limited_claims(user_id, claimed_at DESC);
   `);
 
   // Safe migrations for existing kagera.db files created before grab/work/minigame timers

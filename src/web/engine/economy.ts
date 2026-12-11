@@ -78,7 +78,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Gems",
     shortName: "Gems",
     category: "currency",
-    description: "Premium real-money currency (USD) purchased in the Shop (k!shop gems). Used exclusively to buy Ink Essence and Drop Tickets.",
+    description: "Premium real-money currency (USD) purchased in the Shop (k!shop gems). Used exclusively to buy Collector Frames, Ink Essence, and Drop Tickets.",
     accentHex: "#E06D94",
   },
 
@@ -128,7 +128,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Ink / Essence",
     shortName: "Ink Essence",
     category: "material",
-    description: "Rare distilled pigment obtainable exclusively by spending Gems in the Shop. Used to craft Frames, Mystic Vials, Aura Scrolls, and Star Polishing.",
+    description: "Rare distilled pigment obtainable exclusively by spending Gems in the Shop. Used for Mystic Vials, Aura Scrolls, Swap Orbs, and Star Polishing.",
     accentHex: "#A499F0",
   },
 
@@ -808,7 +808,7 @@ export const GEM_STORE_PACKS: readonly GemStorePackDef[] = [
     priceUsdCents: 499,
     priceUsdLabel: "$4.99",
     bonusLabel: "+20% Value",
-    description: "Collector pack for crafting Frames, Mystic Vials, and Drop Ticket bundles.",
+    description: "Collector pack for buying Collector Frames, Ink Essence, and Drop Ticket bundles.",
   },
   {
     id: "gem_pack_vault",
@@ -868,7 +868,7 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     id: "buy_ink_bundle",
     name: "Ink Essence Bundle (50×)",
     section: "gem_shop",
-    description: "Bulk bundle of 50 Ink Essence for Frame crafting & Star Polishing (Save 12%).",
+    description: "Bulk bundle of 50 Ink Essence for Mystic Vials, Aura Scrolls & Star Polishing (Save 12%).",
     costs: [{ slug: "gems", quantity: 110 }],
     reward: { kind: "stackable", slug: "ink_essence", quantity: 50 },
   },
@@ -897,49 +897,37 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     reward: { kind: "stackable", slug: "tickets", quantity: 5 },
   },
 
-  // Physical Frames (mints unique cosmetic_instances rows)
+  // Physical Frames (mints unique cosmetic_instances rows — Gems ONLY)
   {
     id: "craft_frame_glitch_crt",
     name: "Minimalist Obsidian Border",
     section: "frames",
-    description: "Crafts 1 physical Obsidian Border frame instance for your Inventory.",
-    costs: [
-      { slug: "gold", quantity: 120 },
-      { slug: "ink_essence", quantity: 5 },
-    ],
+    description: "Purchases 1 physical Obsidian Border frame instance using Gems for your Inventory.",
+    costs: [{ slug: "gems", quantity: 60 }],
     reward: { kind: "frame_instance", presetId: "glitch_crt" },
   },
   {
     id: "craft_frame_arcade_cabinet",
     name: "Corner Bracket Collector Slab",
     section: "frames",
-    description: "Crafts 1 physical Collector Slab bracket frame instance for your Inventory.",
-    costs: [
-      { slug: "gold", quantity: 140 },
-      { slug: "ink_essence", quantity: 6 },
-    ],
+    description: "Purchases 1 physical Collector Slab bracket frame instance using Gems for your Inventory.",
+    costs: [{ slug: "gems", quantity: 80 }],
     reward: { kind: "frame_instance", presetId: "arcade_cabinet" },
   },
   {
     id: "craft_frame_retro_rpg",
     name: "Thin Gold Foil Pinstripe",
     section: "frames",
-    description: "Crafts 1 physical Gold Foil Pinstripe frame instance for your Inventory.",
-    costs: [
-      { slug: "gold", quantity: 160 },
-      { slug: "ink_essence", quantity: 8 },
-    ],
+    description: "Purchases 1 physical Gold Foil Pinstripe frame instance using Gems for your Inventory.",
+    costs: [{ slug: "gems", quantity: 100 }],
     reward: { kind: "frame_instance", presetId: "retro_rpg" },
   },
   {
     id: "craft_frame_pixel_shrine",
     name: "Subtle Shrine Seal",
     section: "frames",
-    description: "Crafts 1 physical Shrine Seal torii crest frame instance for your Inventory.",
-    costs: [
-      { slug: "gold", quantity: 190 },
-      { slug: "ink_essence", quantity: 10 },
-    ],
+    description: "Purchases 1 physical Shrine Seal torii crest frame instance using Gems for your Inventory.",
+    costs: [{ slug: "gems", quantity: 120 }],
     reward: { kind: "frame_instance", presetId: "pixel_shrine" },
   },
 

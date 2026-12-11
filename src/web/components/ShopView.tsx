@@ -71,7 +71,7 @@ export function ShopView({
     if (!ok) return;
     setRecentPurchase(
       item.reward.kind === "frame_instance"
-        ? `Crafted 1× ${item.name} — stored as a physical item in your Inventory.`
+        ? `Purchased 1× ${item.name} — stored as a physical item in your Inventory.`
         : `Purchased ${item.reward.quantity}× ${item.name}.`
     );
   };
@@ -103,12 +103,9 @@ export function ShopView({
     const isBuying = busyAction === `shop:${item.id}`;
     const isGemsOnly = item.costs.every((cost) => cost.slug === "gems");
 
-    const disabledLabel =
-      item.reward.kind === "frame_instance"
-        ? "Insufficient Materials"
-        : isGemsOnly
-          ? "Insufficient Gems"
-          : "Insufficient Gold / Ink";
+    const disabledLabel = isGemsOnly
+      ? "Insufficient Gems"
+      : "Insufficient Gold / Ink";
 
     return (
       <article
@@ -166,7 +163,7 @@ export function ShopView({
                 ? "Processing..."
                 : item.reward.kind === "frame_instance"
                   ? affordable
-                    ? "Craft Frame"
+                    ? "Buy Frame with Gems"
                     : disabledLabel
                   : affordable
                     ? isGemsOnly
@@ -188,8 +185,8 @@ export function ShopView({
             Shop &amp; Gem Store
           </h1>
           <p className="text-sm text-[#9AA3B5]">
-            Purchase real-money Gem packs (USD), exchange Gems for scarce Ink Essence or Drop
-            Tickets, and craft Collector Frames and Boosters.
+            Purchase real-money Gem packs (USD), spend Gems on Collector Frames, Ink Essence, or
+            Drop Tickets, and pick up Vials and Boosters.
           </p>
         </div>
 
@@ -271,7 +268,7 @@ export function ShopView({
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
-            Premium currency — required to purchase Ink Essence and extra Drop Tickets
+            Premium currency — required to purchase Collector Frames, Ink Essence, and extra Drop Tickets
           </span>
         </div>
 
@@ -355,17 +352,17 @@ export function ShopView({
         </div>
       </section>
 
-      {/* 3. Craftable Frames */}
-      <section aria-labelledby="shop-frames-heading" className="space-y-4">
+      {/* 3. Collector Frames (Gems Only) */}
+      <section aria-labelledby="shop-frames-heading" data-testid="shop-frames" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Frame className="h-4 w-4 text-[#E8C568]" aria-hidden="true" />
+            <Frame className="h-4 w-4 text-[#E06D94]" aria-hidden="true" />
             <h2 id="shop-frames-heading" className="text-base font-semibold text-[#F5F7FB]">
-              3. Collector Frames (Physical Instances)
+              3. Collector Frames (Gems Only)
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
-            Each craft creates 1 unique equippable Frame in your Inventory
+            Each purchase creates 1 unique equippable Frame in your Inventory · Purchased exclusively with Gems
           </span>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -414,8 +411,8 @@ export function ShopView({
           <Package className="h-4 w-4 text-[#9AA3B5] shrink-0" aria-hidden="true" />
           <span>
             Earn Gold from Daily Stipends, Work Shifts, Trivia, and card burns. Earn free Drop
-            Tickets by Voting every 12h in Inventory — or stock up on Gems above for Ink Essence
-            and extra Tickets.
+            Tickets by Voting every 12h in Inventory — or stock up on Gems above for Collector
+            Frames, Ink Essence, and extra Tickets.
           </span>
         </span>
         <button
@@ -491,9 +488,9 @@ export function ShopView({
             </div>
 
             <p className="text-[11px] leading-relaxed text-[#8F99AC]">
-              Gems are KAGERA&apos;s real-money store currency used to unlock Ink Essence and
-              premium Drop Tickets. Completing checkout records a USD order receipt in your vault
-              ledger.
+              Gems are KAGERA&apos;s real-money store currency used to unlock Collector Frames, Ink
+              Essence, and premium Drop Tickets. Completing checkout records a USD order receipt in
+              your vault ledger.
             </p>
 
             <div className="flex items-center gap-2.5 pt-1">

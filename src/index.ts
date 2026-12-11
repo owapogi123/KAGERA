@@ -63,6 +63,7 @@ import {
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
+  handleLimitedEventCommand,
   handleLiveTradeChatMessage,
   handleLockCommand,
   handleLookupCommand,
@@ -465,9 +466,9 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
                 .catch(() => {});
             }
 
-            if (resolved.resolved && resolved.embed) {
+            if (resolved.resolved && resolved.publicAnnouncement) {
               if (targetChannel && targetChannel.isTextBased() && "send" in targetChannel) {
-                void targetChannel.send({ embeds: [resolved.embed] }).catch(() => {});
+                void targetChannel.send({ content: resolved.publicAnnouncement }).catch(() => {});
               }
             }
           } catch (err) {
@@ -506,8 +507,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
     await interaction.update({ components });
     await interaction.followUp({
-      embeds: result.embed ? [result.embed] : undefined,
-      content: result.embed ? undefined : result.publicAnnouncement,
+      content: result.publicAnnouncement,
     });
     return;
   }
@@ -588,6 +588,16 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "event") {
+    await interaction.deferReply();
+    const reply = await handleLimitedEventCommand(db, userId);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
     });
     return;
   }
@@ -1013,10 +1023,9 @@ async function handleMessageCreate(message: Message): Promise<void> {
 
     if (!liveTrade.updated || !liveTrade.reply) {
       if (liveTrade.errorMessage) {
-        await message.react("⚠️").catch(() => {});
         await message
           .reply({
-            content: `⚠️ ${liveTrade.errorMessage}`,
+            content: liveTrade.errorMessage,
             allowedMentions: { repliedUser: false },
           })
           .catch(() => {});
@@ -1044,9 +1053,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
       }
     }
 
-    if (editedOriginal) {
-      await message.react("✅").catch(() => {});
-    } else {
+    if (!editedOriginal) {
       const sent = await message.reply({
         embeds: [liveTrade.reply.embed],
         components: buildReplyComponents(liveTrade.reply),

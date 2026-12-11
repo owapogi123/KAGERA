@@ -12,6 +12,19 @@ export type BgScene =
   | "cherry_dusk"
   | "eclipse_cliff";
 
+export interface LimitedEditionMeta {
+  /** Edition label shown on the card in place of stars & print (e.g. "December 2026") */
+  editionLabel: string;
+  /** Short badge label (e.g. "LIMITED") */
+  badge: string;
+  /** Inclusive UTC start timestamp of the limited claim window */
+  startsAt: number;
+  /** Exclusive UTC end timestamp of the limited claim window */
+  endsAt: number;
+  /** Hide star quality and print number everywhere on the card & embeds */
+  hideStarsAndPrint: boolean;
+}
+
 export interface CharacterDef {
   id: string;
   name: string;
@@ -21,6 +34,8 @@ export interface CharacterDef {
   portraitUrl: string;
   bgScene: BgScene;
   bgColors: [string, string, string]; // top, mid, accent
+  /** Optional limited-time event metadata (no stars, no print number, edition date plaque) */
+  limitedEdition?: LimitedEditionMeta;
 }
 
 export const CHARACTERS: CharacterDef[] = [
@@ -134,8 +149,48 @@ export const CHARACTERS: CharacterDef[] = [
   },
 ];
 
+export const KAGERA_DEC_2026_ID = "kagera_dec_2026";
+
+export const LIMITED_CHARACTERS: CharacterDef[] = [
+  {
+    id: KAGERA_DEC_2026_ID,
+    name: "KAGERA",
+    shortName: "KAGERA",
+    series: "Limited Time Edition",
+    portraitUrl: "/assets/aistudio/kagera-logo-2d-1024_2c20016c.png",
+    bgScene: "crimson_domain",
+    bgColors: ["#07080C", "#120B12", "#E03A4E"],
+    limitedEdition: {
+      editionLabel: "December 2026",
+      badge: "LIMITED",
+      startsAt: Date.UTC(2026, 11, 1, 0, 0, 0),
+      endsAt: Date.UTC(2027, 0, 1, 0, 0, 0),
+      hideStarsAndPrint: true,
+    },
+  },
+];
+
+export const ALL_CHARACTERS: CharacterDef[] = [...CHARACTERS, ...LIMITED_CHARACTERS];
+
 export function getCharacterById(id: string): CharacterDef {
-  return CHARACTERS.find((c) => c.id === id) ?? CHARACTERS[0];
+  return ALL_CHARACTERS.find((c) => c.id === id) ?? CHARACTERS[0];
+}
+
+export function getLimitedCharacterById(id: string): CharacterDef | null {
+  return LIMITED_CHARACTERS.find((c) => c.id === id) ?? null;
+}
+
+export function isLimitedEditionCharacter(charOrId: string | CharacterDef): boolean {
+  const char = typeof charOrId === "string" ? getCharacterById(charOrId) : charOrId;
+  return Boolean(char.limitedEdition);
+}
+
+export function isLimitedEditionActive(
+  char: CharacterDef,
+  now: number = Date.now()
+): boolean {
+  if (!char.limitedEdition) return false;
+  return now >= char.limitedEdition.startsAt && now < char.limitedEdition.endsAt;
 }
 
 export function getCharacterMonogram(name: string): string {

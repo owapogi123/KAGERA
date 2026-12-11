@@ -24,6 +24,7 @@ import {
   checkoutGemPackApi,
   claimDailyApi,
   claimDropSlotApi,
+  claimLimitedCardApi,
   claimVoteApi,
   fetchStateApi,
   runWorkApi,
@@ -219,6 +220,23 @@ export function App() {
       playRetroSfx(res.claimedCard.stars === 5 ? "mint" : "claim", soundEnabled);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Could not claim card.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClaimLimitedCard = async () => {
+    setBusyAction("claim_limited");
+    setErrorMessage(null);
+    try {
+      const res = await claimLimitedCardApi();
+      syncState(res.state);
+      setSelectedCardCode(res.card.code);
+      playRetroSfx("mint", soundEnabled);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not claim December 2026 limited card."
+      );
     } finally {
       setBusyAction(null);
     }
@@ -584,6 +602,7 @@ export function App() {
                 onSinglePull={handleSinglePull}
                 onThreeCardDrop={handleThreeCardDrop}
                 onClaimSlot={handleClaimSlot}
+                onClaimLimitedCard={handleClaimLimitedCard}
                 onOpenWorkshop={handleOpenWorkshop}
                 onGoToInventory={() => setActiveTab("inventory")}
                 onGoToShop={() => setActiveTab("shop")}

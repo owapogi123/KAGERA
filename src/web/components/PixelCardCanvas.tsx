@@ -85,10 +85,13 @@ export function PixelCardCanvas({
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
+    const charForAnim = getCharacterById(card.characterId);
+    const isLimitedNoStarsPrint = Boolean(charForAnim.limitedEdition?.hideStarsAndPrint);
     const needsAmbientAnimation =
       animate &&
       !prefersReducedMotion &&
-      (card.cosmetics.aura !== "none" || card.stars === 5 || card.printNumber <= 9);
+      (card.cosmetics.aura !== "none" ||
+        (!isLimitedNoStarsPrint && (card.stars === 5 || card.printNumber <= 9)));
 
     let activeTransition: {
       fromFrame: FrameId;
@@ -220,7 +223,11 @@ export function PixelCardCanvas({
       className={`block select-none rounded-[14px] shadow-[0_14px_34px_rgba(0,0,0,0.52)] ${className}`}
       data-testid={`pixel-card-${card.code}`}
       data-frame-transition={transitionPhase}
-      aria-label={`${char.name}, code ${card.code}, print #${card.printNumber}, ${card.stars} stars`}
+      aria-label={
+        char.limitedEdition?.hideStarsAndPrint
+          ? `${char.name}, ${char.limitedEdition.editionLabel} limited edition, code ${card.code}`
+          : `${char.name}, code ${card.code}, print #${card.printNumber}, ${card.stars} stars`
+      }
       role="img"
     />
   );
@@ -255,8 +262,11 @@ export function exportPixelCardPng(
     timeSec: 0,
   });
 
+  const char = getCharacterById(card.characterId);
   const link = document.createElement("a");
-  link.download = `kagera-${card.code}-p${card.printNumber}-1800x2520.png`;
+  link.download = char.limitedEdition?.hideStarsAndPrint
+    ? `kagera-${card.code}-december-2026-1800x2520.png`
+    : `kagera-${card.code}-p${card.printNumber}-1800x2520.png`;
   link.href = out.toDataURL("image/png");
   link.click();
 }

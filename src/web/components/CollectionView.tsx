@@ -890,29 +890,37 @@ export function CollectionView({
                           {card.code}
                         </span>{" "}
                         ·{" "}
-                        <span
-                          className={
-                            printTier === "gold"
-                              ? "text-[#F5C445]"
-                              : printTier === "silver"
-                              ? "text-[#DCE4F2]"
-                              : "text-[#9AA3B5]"
-                          }
-                        >
-                          #{card.printNumber}
-                        </span>{" "}
-                        ·{" "}
-                        <span
-                          className={
-                            card.stars === 5
-                              ? card.isNaturalMint
-                                ? "text-[#FFE27A]"
-                                : "text-[#B4B9F8]"
-                              : "text-[#C4CCDB]"
-                          }
-                        >
-                          {card.stars}★ {getStarLabel(card.stars, card.isNaturalMint)}
-                        </span>
+                        {char.limitedEdition?.hideStarsAndPrint ? (
+                          <span className="text-[#F4CE70]">
+                            {char.limitedEdition.editionLabel} · Limited
+                          </span>
+                        ) : (
+                          <>
+                            <span
+                              className={
+                                printTier === "gold"
+                                  ? "text-[#F5C445]"
+                                  : printTier === "silver"
+                                  ? "text-[#DCE4F2]"
+                                  : "text-[#9AA3B5]"
+                              }
+                            >
+                              #{card.printNumber}
+                            </span>{" "}
+                            ·{" "}
+                            <span
+                              className={
+                                card.stars === 5
+                                  ? card.isNaturalMint
+                                    ? "text-[#FFE27A]"
+                                    : "text-[#B4B9F8]"
+                                  : "text-[#C4CCDB]"
+                              }
+                            >
+                              {card.stars}★ {getStarLabel(card.stars, card.isNaturalMint)}
+                            </span>
+                          </>
+                        )}
                       </p>
                       <p className="mt-0.5 truncate text-[11px] text-[#7D879D]">
                         {char.series} · Grabbed{" "}
@@ -1047,7 +1055,11 @@ export function CollectionView({
                         <span>Workshop</span>
                       </button>
 
-                      {card.stars < 5 ? (
+                      {char.limitedEdition?.hideStarsAndPrint ? (
+                        <span className="inline-flex min-h-[34px] flex-1 items-center justify-center rounded-md border border-[#472933] bg-[#1E1318] px-2 font-mono text-[11px] font-medium text-[#F4CE70]">
+                          {char.limitedEdition.editionLabel}
+                        </span>
+                      ) : card.stars < 5 ? (
                         <button
                           type="button"
                           onClick={() => setPolishCardCode(card.code)}

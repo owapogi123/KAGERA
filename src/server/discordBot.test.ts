@@ -8,7 +8,7 @@ import {
   renderSingleCardPng,
   renderTripleDropSpreadPng,
 } from "../render";
-import { CHARACTERS } from "../web/data/characters";
+import { CHARACTERS, KAGERA_DEC_2026_ID } from "../web/data/characters";
 import { DAILY_COOLDOWN_MS, VOTE_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
@@ -72,7 +72,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 34 required KAGERA slash commands", () => {
+test("registers all 35 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "aura",
@@ -83,6 +83,7 @@ test("registers all 34 required KAGERA slash commands", () => {
     "cooldown",
     "daily",
     "drop",
+    "event",
     "frame",
     "give",
     "help",
@@ -136,11 +137,12 @@ test("new Discord user starts cleanly with 0 items and 0 cards on /inventory and
 
   const invReply = handleInventoryCommand(db, userId, 1_700_000_000_000);
   const invJson = invReply.embed.toJSON();
-  assert.equal(invJson.title, "🎒 Inventory");
-  assert.match(invJson.description ?? "", /🃏 \*\*0\*\* Cards/);
-  assert.match(invJson.description ?? "", /🪙 \*\*Gold\*\* — `0`/);
-  assert.match(invJson.description ?? "", /🎟️ \*\*Tickets\*\* — `0`/);
-  assert.match(invJson.description ?? "", /💎 \*\*Gems\*\* — `0`/);
+  assert.equal(invJson.title, "Inventory");
+  assert.match(invJson.description ?? "", /\*\*0\*\* Cards/);
+  assert.match(invJson.description ?? "", /\*\*Gold\*\* — `0`/);
+  assert.match(invJson.description ?? "", /\*\*Tickets\*\* — `0`/);
+  assert.match(invJson.description ?? "", /\*\*Gems\*\* — `0`/);
+  assert.doesNotMatch(invJson.description ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
   assert.equal(invJson.fields, undefined);
   assert.equal(invReply.buttons?.length, 4);
   assert.deepEqual(
@@ -162,7 +164,7 @@ test("/daily awards real Gold with streak multiplier, zero free Tickets/Ink/Gems
 
   const first = handleDailyCommand(db, userId, t0);
   assert.equal(first.ephemeral, undefined);
-  assert.equal(first.embed.toJSON().title, "Daily Stipend Claimed");
+  assert.equal(first.embed.toJSON().title, "Daily Claimed");
 
   const state = getFullState(db, userId, t0);
   assert.equal(state.inventory.gold, 250);
@@ -197,7 +199,7 @@ test("/vote and k!vote award +1 Drop Ticket via Vote Claim button and enforce 12
   assert.deepEqual(parsePrefixCommand("k!vt"), { command: "vote" });
 
   const votePrompt = handleVoteCommand(db, userId, t0);
-  assert.match(votePrompt.embed.toJSON().title ?? "", /Vote for KAGERA/);
+  assert.equal(votePrompt.embed.toJSON().title, "Vote");
   assert.equal(votePrompt.buttons?.length, 1);
 
   // Stranger cannot claim another user's vote button
@@ -207,7 +209,7 @@ test("/vote and k!vote award +1 Drop Ticket via Vote Claim button and enforce 12
   // Owner claims +1 Drop Ticket
   const claimRes = handleVoteButton(db, userId, votePrompt.buttons![0].customId, t0 + 200);
   assert.equal(claimRes.ok, true);
-  assert.equal(claimRes.reply?.embed.toJSON().title, "🗳️ Vote Reward Claimed!");
+  assert.equal(claimRes.reply?.embed.toJSON().title, "Vote Claimed");
   assert.equal(getFullState(db, userId, t0 + 200).inventory.tickets, 1);
   assert.equal(getFullState(db, userId, t0 + 200).votesCount, 1);
 
@@ -272,7 +274,7 @@ test("/drop renders 3-card PNG spread, enforces cooldown + Drop Pass, and handle
   // Double-clicking Claim #2 fails cleanly with ephemeral error
   const duplicateClaim = handleClaimButton(db, dropperId, claim2Btn.customId, t0 + 2_000);
   assert.equal(duplicateClaim.ok, false);
-  assert.match(duplicateClaim.ephemeralMessage ?? "", /already been claimed/i);
+  assert.match(duplicateClaim.ephemeralMessage ?? "", /already claimed/i);
 
   // Card is genuinely owned by otherPlayerId in SQLite
   const lookup = getCardByCode(db, claimRes.claimedCard!.code.toUpperCase());
@@ -329,11 +331,10 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   assert.equal(strangerBurn.ephemeral, true);
   assert.match(strangerBurn.embed.toJSON().description ?? "", /not found in your collection/i);
 
-  // Give owner earned daily gold (2 days) + Gems->Ink to purchase a Frame and equip it on card 1
+  // Give owner earned daily gold (2 days) + Gems to purchase a Collector Frame and equip it on card 1
   handleDailyCommand(db, ownerId, t0);
   handleDailyCommand(db, ownerId, t0 + 86_400_000 + 1000);
-  purchaseGemPackTx(db, ownerId, "gem_pack_starter", t0 + 86_400_000 + 1200);
-  purchaseShopItemTx(db, ownerId, "buy_ink_small", t0 + 86_400_000 + 1500);
+  purchaseGemPackTx(db, ownerId, "gem_pack_collector", t0 + 86_400_000 + 1200);
   const shopFrame = purchaseShopItemTx(
     db,
     ownerId,
@@ -370,7 +371,7 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
 
   // /inventory Wallet stays clean & Cosmetics tab shows the physical Frame equipped on [cardCode1]
   const invReply = handleInventoryCommand(db, ownerId, t0 + 86_400_000 + 4500);
-  assert.match(invReply.embed.toJSON().description ?? "", /🖼️ 1 Cosmetic/);
+  assert.match(invReply.embed.toJSON().description ?? "", /1 Cosmetic/);
   const cosmeticsBtn = invReply.buttons!.find((b) => b.label === "Cosmetics")!;
   const cosmeticsTab = handleInventoryTabButton(db, cosmeticsBtn.customId, t0 + 86_400_000 + 4500);
   assert.ok(cosmeticsTab);
@@ -643,7 +644,7 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   // k!daily claims real stipend and shares 24h cooldown with /daily
   const dailyPrefix = await handlePrefixMessage(db, userId, "K!Daily", { now: t0 });
   assert.ok(dailyPrefix);
-  assert.equal(dailyPrefix.embed.toJSON().title, "Daily Stipend Claimed");
+  assert.equal(dailyPrefix.embed.toJSON().title, "Daily Claimed");
   const dailySlash = handleDailyCommand(db, userId, t0 + 1000);
   assert.equal(dailySlash.ephemeral, true);
 
@@ -651,9 +652,9 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   const invPrefix = await handlePrefixMessage(db, userId, "k!i", { now: t0 + 1000 });
   assert.ok(invPrefix);
   const invDesc = invPrefix.embed.toJSON().description ?? "";
-  assert.match(invDesc, /🪙 \*\*Gold\*\* — `250`/);
-  assert.match(invDesc, /🎟️ \*\*Tickets\*\* — `0`/);
-  assert.match(invDesc, /💎 \*\*Gems\*\* — `0`/);
+  assert.match(invDesc, /\*\*Gold\*\* — `250`/);
+  assert.match(invDesc, /\*\*Tickets\*\* — `0`/);
+  assert.match(invDesc, /\*\*Gems\*\* — `0`/);
   assert.equal(invPrefix.buttons?.length, 4);
 
   const matTab = await handlePrefixMessage(db, userId, "k!i materials", { now: t0 + 1000 });
@@ -755,7 +756,7 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
   // Exact full name -> adds immediately without picker and increments live DB count to 1
   const exactReply = await handlePrefixMessage(db, userId, "k!wa toji fushiguro", { now: t0 });
   assert.ok(exactReply);
-  assert.equal(exactReply.embed.toJSON().title, "💖 Added to Wishlist");
+  assert.equal(exactReply.embed.toJSON().title, "Added to Wishlist");
   assert.equal(exactReply.selectMenu, undefined);
   assert.deepEqual(getFullState(db, userId, t0).wishlistedCharacterIds, ["toji"]);
   assert.equal(getCharacterWishlistCountFromDb(db, "toji"), 1);
@@ -763,7 +764,7 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
   // Partial name ("gojo" is not full name "Satoru Gojo") -> shows list & interactive select menu
   const partialReply = await handlePrefixMessage(db, userId, "k!wa gojo", { now: t0 + 100 });
   assert.ok(partialReply);
-  assert.equal(partialReply.embed.toJSON().title, "💖 Select a Character to Wishlist");
+  assert.equal(partialReply.embed.toJSON().title, "Select a Character to Wishlist");
   assert.ok(partialReply.selectMenu);
   assert.equal(partialReply.selectMenu.options.length, 1);
   assert.equal(partialReply.selectMenu.options[0].value, "gojo");
@@ -797,7 +798,7 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
     t0 + 500
   );
   assert.equal(picked.ok, true);
-  assert.equal(picked.embed?.toJSON().title, "💖 Added to Wishlist");
+  assert.equal(picked.embed?.toJSON().title, "Added to Wishlist");
   assert.deepEqual(
     [...getFullState(db, userId, t0 + 500).wishlistedCharacterIds].sort(),
     ["gojo", "toji"]
@@ -820,7 +821,7 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
     t0 + 800
   );
   assert.equal(removed.ok, true);
-  assert.equal(removed.embed?.toJSON().title, "💔 Removed from Wishlist");
+  assert.equal(removed.embed?.toJSON().title, "Removed from Wishlist");
   assert.deepEqual(getFullState(db, userId, t0 + 800).wishlistedCharacterIds, ["gojo"]);
 
   db.close();
@@ -926,10 +927,10 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   // k!work pays real Gold + Ink and enters 1h cooldown
   const workOk = await handlePrefixMessage(db, userId, "k!work", { now: t0 + 400 });
   assert.ok(workOk);
-  assert.equal(workOk.embed.toJSON().title, "💼 Collector Shift Complete");
+  assert.equal(workOk.embed.toJSON().title, "Work Complete");
   const workCd = await handlePrefixMessage(db, userId, "k!w", { now: t0 + 500 });
   assert.equal(workCd?.ephemeral, true);
-  assert.equal(workCd?.embed.toJSON().title, "⏳ Work Shift On Cooldown");
+  assert.equal(workCd?.embed.toJSON().title, "Work On Cooldown");
 
   // k!mg starts 4-option trivia; stranger blocked; owner answers and receives real reward
   const mgStart = await handlePrefixMessage(db, userId, "k!mg", {
@@ -1187,9 +1188,9 @@ test("kdaily tracks monthly 10 -> 20 -> 30 progress and announces Master, Suprem
 
   const day1 = await handlePrefixMessage(db, player, "kdaily", { now: dec1 });
   assert.ok(day1);
-  assert.equal(day1.embed.toJSON().title, "Daily Stipend Claimed");
+  assert.equal(day1.embed.toJSON().title, "Daily Claimed");
   const day1Fields = day1.embed.toJSON().fields ?? [];
-  const progressField1 = day1Fields.find((f) => f.name.includes("Monthly Prize Progress"));
+  const progressField1 = day1Fields.find((f) => f.name.includes("Monthly Progress"));
   assert.ok(progressField1);
   assert.match(progressField1.value, /\*\*1 \/ 30\*\* days in December 2026/);
   assert.match(progressField1.value, /Next: \*\*Master\*\* \(9d left\)/);
@@ -1201,17 +1202,17 @@ test("kdaily tracks monthly 10 -> 20 -> 30 progress and announces Master, Suprem
     assert.ok(reply);
     const json = reply.embed.toJSON();
     if (day === 10) {
-      assert.equal(json.title, "Daily Stipend + Master Monthly Prize");
+      assert.equal(json.title, "Daily Claimed + Master");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
       assert.match(unlocked.value, /\*\*Master\*\* \(10 Days\)/);
     } else if (day === 20) {
-      assert.equal(json.title, "Daily Stipend + Supreme Monthly Prize");
+      assert.equal(json.title, "Daily Claimed + Supreme");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
       assert.match(unlocked.value, /\*\*Supreme\*\* \(20 Days\)/);
     } else if (day === 30) {
-      assert.equal(json.title, "Daily Stipend + Extra Supreme Monthly Prize");
+      assert.equal(json.title, "Daily Claimed + Extra Supreme");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
       assert.match(unlocked.value, /\*\*Extra Supreme\*\* \(30 Days\)/);
@@ -1383,16 +1384,16 @@ test("kc and /collection omit Star Quality Distribution chart PNG and support st
   // Filter by 5*, unlocked, and untagged
   const fiveStarReply = await handlePrefixMessage(db, player, "kc 5*", { now: t0 + 2_100 });
   assert.ok(fiveStarReply);
-  assert.match(fiveStarReply.embed.toJSON().title ?? "", /5★ · 1 Card/);
+  assert.match(fiveStarReply.embed.toJSON().title ?? "", /5★ · 1$/);
   assert.equal(fiveStarReply.attachment, undefined);
 
   const unlockedReply = await handlePrefixMessage(db, player, "kc unlocked", { now: t0 + 2_200 });
   assert.ok(unlockedReply);
-  assert.match(unlockedReply.embed.toJSON().title ?? "", /Unlocked · 1 Card/);
+  assert.match(unlockedReply.embed.toJSON().title ?? "", /Unlocked · 1$/);
 
   const untaggedReply = await handlePrefixMessage(db, player, "kc untagged", { now: t0 + 2_300 });
   assert.ok(untaggedReply);
-  assert.match(untaggedReply.embed.toJSON().title ?? "", /Untagged · 1 Card/);
+  assert.match(untaggedReply.embed.toJSON().title ?? "", /Untagged · 1$/);
 
   db.close();
 });
@@ -1488,8 +1489,9 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(dropperClick.ok, true);
   assert.equal(dropperClick.status, "contested");
   assert.equal(dropperClick.attemptCount, 50);
-  assert.match(dropperClick.ephemeralMessage ?? "", /Dropper Priority locked in/);
-  assert.equal(dropperClick.updatedButtons?.[0].label, "⚔️ Claim #1 (50 fighting)");
+  assert.match(dropperClick.ephemeralMessage ?? "", /Fighting for #1 .* \(50 fighting\)\./);
+  assert.doesNotMatch(dropperClick.ephemeralMessage ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+  assert.equal(dropperClick.updatedButtons?.[0].label, "Claim #1 (50 fighting)");
   assert.equal(dropperClick.updatedButtons?.[0].style, "danger");
 
   // Duplicate click from the dropper does NOT double-count
@@ -1522,13 +1524,15 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(resolved.wonByDropperPriority, true);
   assert.equal(resolved.attemptCount, 100);
   assert.equal(resolved.rivalCount, 99);
-  assert.equal(resolved.updatedButtons?.[0].label, "Claimed #1 (100 tried)");
+  assert.equal(resolved.updatedButtons?.[0].label, "Claimed #1 (100)");
   assert.equal(resolved.updatedButtons?.[0].disabled, true);
-  assert.equal(resolved.embed?.toJSON().title, "Card Claimed · Dropper Priority");
+  assert.equal(resolved.embed?.toJSON().title, "Card Claimed");
   assert.match(
-    resolved.embed?.toJSON().description ?? "",
-    /100 players.*tried to click this card.*fought off \*\*99\*\* steal attempts/
+    resolved.publicAnnouncement ?? "",
+    new RegExp(`\\*\\*100 players\\*\\* fought for \\*\\*.+\\*\\* — <@${dropperId}> took \`${parsed.cardCode}\`\\.`)
   );
+  assert.doesNotMatch(resolved.publicAnnouncement ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+  assert.equal(resolved.embed?.toJSON().description, resolved.publicAnnouncement);
 
   // Card is in dropper's vault with dropper's exact click timestamp
   const cardLookup = getCardByCode(db, parsed.cardCode);
@@ -1547,8 +1551,9 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(lateClick.ok, false);
   assert.equal(lateClick.status, "already_claimed");
   assert.equal(lateClick.attemptCount, 101);
-  assert.match(lateClick.ephemeralMessage ?? "", /101 players.*tried to click it/);
-  assert.equal(lateClick.updatedButtons?.[0].label, "Claimed #1 (101 tried)");
+  assert.match(lateClick.ephemeralMessage ?? "", /already claimed.*\(101 players\)/i);
+  assert.doesNotMatch(lateClick.ephemeralMessage ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+  assert.equal(lateClick.updatedButtons?.[0].label, "Claimed #1 (101)");
 
   db.close();
 });
@@ -1604,13 +1609,13 @@ test("multiplayer steal battle: fastest stealer wins when dropper does not click
   assert.equal(res2.wonByDropperPriority, false);
   assert.equal(res2.attemptCount, 15);
   assert.equal(res2.rivalCount, 14);
-  assert.equal(res2.embed?.toJSON().title, "Card Stolen!");
-  assert.match(res2.embed?.toJSON().description ?? "", /stole/);
+  assert.equal(res2.embed?.toJSON().title, "Card Claimed");
   assert.match(
-    res2.embed?.toJSON().description ?? "",
-    /15 players.*tried to click this card.*beat \*\*14\*\* other contenders/
+    res2.publicAnnouncement ?? "",
+    new RegExp(`\\*\\*15 players\\*\\* fought for \\*\\*.+\\*\\* — <@${fastestStealer}> took \`${slot2.cardCode}\`\\.`)
   );
-  assert.equal(res2.updatedButtons?.[1].label, "Claimed #2 (15 tried)");
+  assert.doesNotMatch(res2.publicAnnouncement ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+  assert.equal(res2.updatedButtons?.[1].label, "Claimed #2 (15)");
 
   // Exact reaction timestamp preserved for Grab Speed stats
   const stolenCard = getCardByCode(db, slot2.cardCode);
@@ -1628,7 +1633,7 @@ test("multiplayer steal battle: fastest stealer wins when dropper does not click
   assert.equal(res1.resolved, true);
   assert.equal(res1.winnerUserId, secondStealer);
   assert.equal(res1.attemptCount, 2);
-  assert.equal(res1.updatedButtons?.[0].label, "Claimed #1 (2 tried)");
+  assert.equal(res1.updatedButtons?.[0].label, "Claimed #1 (2)");
 
   db.close();
 });
@@ -1691,7 +1696,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     { now: t0 + 1000, allowRemoteAutoFetch: false }
   );
   assert.ok(previewUnowned);
-  assert.equal(previewUnowned.embed.toJSON().title, "🖼️ Frame Preview — Corner Bracket Collector Slab");
+  assert.equal(previewUnowned.embed.toJSON().title, "Frame Preview — Corner Bracket Collector Slab");
   assert.ok(previewUnowned.attachment);
   assert.match(previewUnowned.attachment.filename, /\.gif$/);
   const previewGif = readGifInfo(previewUnowned.attachment.buffer);
@@ -1699,13 +1704,13 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
   assert.equal(previewGif.height, FRAME_GIF_H);
   assert.ok(previewGif.frameCount >= 12, `expected animated preview GIF with >=12 frames, got ${previewGif.frameCount}`);
   assert.equal(previewUnowned.buttons, undefined, "preview should not attach apply buttons");
-  assert.match(previewUnowned.embed.toJSON().description ?? "", /Not in your inventory yet/);
+  assert.match(previewUnowned.embed.toJSON().description ?? "", /Not owned/);
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
 
-  // Give player Gold + Ink and craft the Corner Bracket Collector Slab frame + 1 Swap Orb
+  // Give player Gold + Ink (for Swap Orb) + Gems (for Gems-only Collector Frame)
   db.prepare(
-    `INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'gold', 5000), (?, 'ink_essence', 500)`
-  ).run(player, player);
+    `INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'gold', 5000), (?, 'ink_essence', 500), (?, 'gems', 300)`
+  ).run(player, player, player);
   purchaseShopItemTx(db, player, "craft_frame_arcade_cabinet", t0 + 1500);
   purchaseShopItemTx(db, player, "buy_swap_orb", t0 + 1600);
 
@@ -1715,7 +1720,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     allowRemoteAutoFetch: false,
   });
   assert.ok(previewOwned);
-  assert.match(previewOwned.embed.toJSON().description ?? "", /You own \*\*1\*\* unequipped copy/);
+  assert.match(previewOwned.embed.toJSON().description ?? "", /Owned \(1\)/);
   assert.match(previewOwned.embed.toJSON().description ?? "", new RegExp(`kuf ${code} bracket`));
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
 
@@ -1725,7 +1730,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     allowRemoteAutoFetch: false,
   });
   assert.ok(confirmPrompt);
-  assert.equal(confirmPrompt.embed.toJSON().title, "🖼️ Confirm Apply Frame");
+  assert.equal(confirmPrompt.embed.toJSON().title, "Confirm Apply Frame");
   assert.ok(confirmPrompt.attachment);
   assert.match(confirmPrompt.attachment.filename, /\.gif$/);
   assert.ok(readGifInfo(confirmPrompt.attachment.buffer).frameCount >= 12);
@@ -1757,7 +1762,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     allowRemoteAutoFetch: false,
   });
   assert.equal(applied.ok, true);
-  assert.equal(applied.reply?.embed.toJSON().title, "🖼️ Frame Applied!");
+  assert.equal(applied.reply?.embed.toJSON().title, "Frame Applied");
   assert.ok(applied.reply?.attachment);
   assert.match(applied.reply.attachment.filename, /\.gif$/);
   const appliedGif = readGifInfo(applied.reply.attachment.buffer);
@@ -1774,14 +1779,14 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     allowRemoteAutoFetch: false,
   });
   assert.ok(removePrompt);
-  assert.equal(removePrompt.embed.toJSON().title, "🖼️ Confirm Remove Frame");
+  assert.equal(removePrompt.embed.toJSON().title, "Confirm Remove Frame");
   assert.equal(removePrompt.buttons?.[0].label, "Remove Frame");
   const removed = await handleUseFrameButton(db, player, removePrompt.buttons![0].customId, {
     now: t0 + 3100,
     allowRemoteAutoFetch: false,
   });
   assert.equal(removed.ok, true);
-  assert.equal(removed.reply?.embed.toJSON().title, "🖼️ Frame Removed");
+  assert.equal(removed.reply?.embed.toJSON().title, "Frame Removed");
   assert.ok(removed.reply?.attachment);
   assert.match(removed.reply.attachment.filename, /\.gif$/);
   assert.ok(readGifInfo(removed.reply.attachment.buffer).frameCount >= 12);
@@ -1790,6 +1795,87 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
 
   db.close();
 });
+
+test("k!event / k!dec2026 claims the December 2026 limited card (600x840 PNG) with no stars and no print number", async () => {
+  const db = openKageraDatabase(":memory:");
+  const player = "999888777666555123";
+  const inDec2026 = Date.UTC(2026, 11, 10, 18, 0, 0);
+  const inJan2027 = Date.UTC(2027, 0, 2, 0, 0, 0);
+
+  assert.deepEqual(parsePrefixCommand("k!event"), { command: "event" });
+  assert.deepEqual(parsePrefixCommand("k!limited"), { command: "event" });
+  assert.deepEqual(parsePrefixCommand("k!dec2026"), { command: "event" });
+  assert.deepEqual(parsePrefixCommand("K!DEC2026"), { command: "event" });
+  assert.ok(SLASH_COMMANDS.some((cmd) => cmd.name === "event"));
+
+  // Claim during December 2026 returns full 600x840 card PNG and December 2026 embed without stars or print number
+  const claimed = await handlePrefixMessage(db, player, "k!dec2026", {
+    now: inDec2026,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(claimed);
+  assert.notEqual(claimed.ephemeral, true);
+  assert.ok(claimed.attachment);
+  const dims = readPngDimensions(claimed.attachment.buffer);
+  assert.equal(dims.width, CARD_W);
+  assert.equal(dims.height, CARD_H);
+
+  const claimJson = claimed.embed.toJSON();
+  const claimText = `${claimJson.title ?? ""} ${claimJson.description ?? ""} ${(claimJson.fields ?? []).map((f) => `${f.name} ${f.value}`).join(" ")}`;
+  assert.match(claimText, /December 2026/i);
+  assert.doesNotMatch(claimText, /[★☆]/);
+  assert.doesNotMatch(claimText, /#\d+/);
+
+  const state = getFullState(db, player, inDec2026);
+  assert.equal(state.cards.length, 1);
+  assert.equal(state.cards[0].characterId, KAGERA_DEC_2026_ID);
+  const cardCode = state.cards[0].code;
+
+  // Duplicate claim is rejected cleanly
+  const dup = await handlePrefixMessage(db, player, "k!event", {
+    now: inDec2026 + 5000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dup);
+  assert.equal(dup.ephemeral, true);
+  assert.match(dup.embed.toJSON().description ?? "", /already claimed/i);
+
+  // k!view <code> renders 600x840 PNG and shows December 2026 with zero stars and zero print number
+  const viewed = await handlePrefixMessage(db, player, `k!view ${cardCode}`, {
+    now: inDec2026 + 10_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(viewed?.attachment);
+  const viewDims = readPngDimensions(viewed.attachment.buffer);
+  assert.equal(viewDims.width, CARD_W);
+  assert.equal(viewDims.height, CARD_H);
+  const viewJson = viewed.embed.toJSON();
+  const viewText = `${viewJson.title ?? ""} ${viewJson.description ?? ""} ${(viewJson.fields ?? []).map((f) => `${f.name} ${f.value}`).join(" ")}`;
+  assert.match(viewText, /December 2026/i);
+  assert.doesNotMatch(viewText, /[★☆]/);
+  assert.doesNotMatch(viewText, /#\d+/);
+
+  // k!c lists the limited card with December 2026 and no stars or print number
+  const col = await handlePrefixMessage(db, player, "k!c", { now: inDec2026 + 15_000 });
+  assert.ok(col);
+  const colDesc = col.embed.toJSON().description ?? "";
+  assert.match(colDesc, new RegExp(`\\[${cardCode}\\]`));
+  assert.match(colDesc, /December 2026/);
+  assert.doesNotMatch(colDesc, /[★☆]/);
+  assert.doesNotMatch(colDesc, /#\d+/);
+
+  // Different player trying after December 2026 ends gets a clean expired notice
+  const expired = await handlePrefixMessage(db, "777666555444333222", "k!event", {
+    now: inJan2027,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(expired);
+  assert.equal(expired.ephemeral, true);
+  assert.match(expired.embed.toJSON().description ?? "", /December 2026/i);
+
+  db.close();
+});
+
 
 
 

@@ -29,6 +29,8 @@ import {
   getStarUpgradeCost,
   getUtcMonthKey,
 } from "../web/engine/economy";
+import { KAGERA_DEC_2026_ID } from "../web/data/characters";
+import { selectLowStarDuplicateBurnTargets } from "../web/engine/gacha";
 import { openKageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
@@ -39,6 +41,7 @@ import {
   burnCardsTx,
   claimDailyReward,
   claimDropSlotTx,
+  claimLimitedCardTx,
   claimVoteRewardTx,
   collectDueRemindersTx,
   getFullState,
@@ -407,11 +410,11 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
   const db = openKageraDatabase(":memory:");
   try {
     const t0 = 1_700_000_000_000;
-    // Earn real currencies via 2 daily claims (Gold), 1 vote (Ticket), and Gem Store -> Ink Essence
+    // Earn real currencies via 2 daily claims (Gold), 1 vote (Ticket), and Gem Store (Gems -> Frame & Ink)
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
     claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0);
-    purchaseGemPackTx(db, DEFAULT_PLAYER_ID, "gem_pack_starter", t0 + 5);
+    purchaseGemPackTx(db, DEFAULT_PLAYER_ID, "gem_pack_collector", t0 + 5);
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 6);
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 7);
 
@@ -656,7 +659,16 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
       assert.ok(item.costs.every((c) => c.slug === "gems"));
     }
 
-    // Cannot buy Ink or Tickets with 0 Gems (even with lots of Gold)
+    const frameItems = SHOP_CATALOG.filter((i) => i.reward.kind === "frame_instance");
+    assert.ok(frameItems.length >= 4);
+    for (const item of frameItems) {
+      assert.equal(item.section, "frames");
+      assert.equal(item.costs.length, 1);
+      assert.equal(item.costs[0].slug, "gems");
+      assert.ok(item.costs[0].quantity > 0);
+    }
+
+    // Cannot buy Ink, Tickets, or Frames with 0 Gems (even with lots of Gold)
     claimDailyReward(db, userId, t0);
     assert.throws(
       () => purchaseShopItemTx(db, userId, "buy_ink_small", t0 + 10),
@@ -664,6 +676,10 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
     );
     assert.throws(
       () => purchaseShopItemTx(db, userId, "buy_ticket_single", t0 + 20),
+      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+    );
+    assert.throws(
+      () => purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 25),
       (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
     );
 
@@ -716,8 +732,73 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
     const ticketBuy = purchaseShopItemTx(db, userId, "buy_ticket_single", t0 + 120);
     assert.equal(ticketBuy.state.inventory.gems, 35);
     assert.equal(ticketBuy.state.inventory.tickets, 3);
+
+    // Still cannot afford 60-Gem Obsidian Border frame with 35 Gems (even with Gold & 10 Ink)
+    assert.throws(
+      () => purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 125),
+      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+    );
+
+    // Top up Gems and buy Minimalist Obsidian Border (60 Gems only — 0 Gold, 0 Ink spent)
+    purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 130); // 35 + 100 = 135 Gems
+    const goldBeforeFrame = getFullState(db, userId, t0 + 135).inventory.gold;
+    const inkBeforeFrame = getFullState(db, userId, t0 + 135).inventory.ink_essence;
+    const frameBuy = purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 140);
+    assert.ok(frameBuy.createdInstanceId);
+    assert.equal(frameBuy.state.inventory.gems, 75);
+    assert.equal(frameBuy.state.inventory.gold, goldBeforeFrame);
+    assert.equal(frameBuy.state.inventory.ink_essence, inkBeforeFrame);
+    assert.equal(frameBuy.state.cosmeticInstances.length, 1);
   } finally {
     db.close();
   }
 });
+
+test("December 2026 limited card enforces Dec 2026 window, 1 claim per collector, no star polish, and quick-burn protection", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const userId = "dec2026_player";
+    const beforeWindow = Date.UTC(2026, 10, 30, 23, 59, 59); // Nov 30, 2026
+    const inWindow = Date.UTC(2026, 11, 10, 12, 0, 0); // Dec 10, 2026
+    const afterWindow = Date.UTC(2027, 0, 1, 0, 0, 0); // Jan 1, 2027
+
+    assert.throws(
+      () => claimLimitedCardTx(db, userId, KAGERA_DEC_2026_ID, beforeWindow),
+      (err: unknown) => err instanceof EconomyError && /December 2026/i.test(err.message)
+    );
+
+    assert.throws(
+      () => claimLimitedCardTx(db, userId, KAGERA_DEC_2026_ID, afterWindow),
+      (err: unknown) => err instanceof EconomyError && /December 2026/i.test(err.message)
+    );
+
+    const claimed = claimLimitedCardTx(db, userId, KAGERA_DEC_2026_ID, inWindow);
+    assert.equal(claimed.card.characterId, KAGERA_DEC_2026_ID);
+    assert.ok(claimed.card.code.length >= 3);
+    assert.deepEqual(claimed.state.claimedLimitedIds, [KAGERA_DEC_2026_ID]);
+    assert.equal(claimed.state.cards.length, 1);
+
+    // Second claim by same user must fail
+    assert.throws(
+      () => claimLimitedCardTx(db, userId, KAGERA_DEC_2026_ID, inWindow + 60_000),
+      (err: unknown) => err instanceof EconomyError && /already claimed/i.test(err.message)
+    );
+
+    // Star polish must be blocked for limited-edition cards
+    assert.throws(
+      () => upgradeCardStarTx(db, userId, claimed.card.code, inWindow + 120_000),
+      (err: unknown) => err instanceof EconomyError && /cannot be polished/i.test(err.message)
+    );
+
+    // Quick-burn duplicate selector must never target limited-edition cards even if stars were low
+    const syntheticLowStarLimited = [
+      { ...claimed.card, code: "aa1", stars: 1 as const, isNaturalMint: false },
+      { ...claimed.card, code: "aa2", stars: 1 as const, isNaturalMint: false },
+    ];
+    assert.deepEqual(selectLowStarDuplicateBurnTargets(syntheticLowStarLimited).codes, []);
+  } finally {
+    db.close();
+  }
+});
+
 

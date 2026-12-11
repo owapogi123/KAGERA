@@ -750,10 +750,123 @@ function drawFloatingEditorialUi(
   timeSec: number
 ): void {
   const char = getCharacterById(card.characterId);
+  const limited = char.limitedEdition;
   const og = isOgCode(card.code);
   const printTier = getPrintTier(card.printNumber);
 
   ctx.save();
+
+  // Limited-Time Commemorative Card Layout (NO stars, NO print number — just edition date)
+  if (limited?.hideStarsAndPrint) {
+    if (card.cosmetics.frame === "common_silver") {
+      const limRim = ctx.createLinearGradient(0, 0, CARD_W, CARD_H);
+      limRim.addColorStop(0, "rgba(224, 58, 78, 0.72)");
+      limRim.addColorStop(0.5, "rgba(244, 206, 112, 0.65)");
+      limRim.addColorStop(1, "rgba(224, 58, 78, 0.72)");
+      traceRoundedRect(ctx, 1.5, 1.5, CARD_W - 3, CARD_H - 3, CARD_RADIUS - 1);
+      ctx.strokeStyle = limRim;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      traceRoundedRect(ctx, 12, 12, CARD_W - 24, CARD_H - 24, CARD_RADIUS - 9);
+      ctx.strokeStyle = "rgba(244, 206, 112, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Top-Right sleek LIMITED badge (leaves top-left artwork watermark untouched)
+    const badgeText = limited.badge.toUpperCase();
+    ctx.font = `700 12px ${FONT_MONO}`;
+    const bTextW = ctx.measureText(badgeText).width;
+    const bw = Math.ceil(bTextW + 24);
+    const bh = 27;
+    const bx = CARD_W - 26 - bw;
+    const by = 26;
+    traceRoundedRect(ctx, bx, by, bw, bh, 7);
+    ctx.fillStyle = "rgba(10, 11, 18, 0.84)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(224, 58, 78, 0.82)";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.fillStyle = "#F7DA82";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badgeText, bx + bw / 2, by + bh / 2 + 0.5);
+
+    // Crimson-gold divider hairline with centered diamond
+    const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 76, 0, CARD_W / 2 + 76, 0);
+    ruleGrad.addColorStop(0, "rgba(224, 58, 78, 0)");
+    ruleGrad.addColorStop(0.32, "rgba(224, 58, 78, 0.85)");
+    ruleGrad.addColorStop(0.5, "rgba(248, 214, 124, 0.95)");
+    ruleGrad.addColorStop(0.68, "rgba(224, 58, 78, 0.85)");
+    ruleGrad.addColorStop(1, "rgba(224, 58, 78, 0)");
+    ctx.fillStyle = ruleGrad;
+    ctx.fillRect(CARD_W / 2 - 76, 636, 152, 1.5);
+    drawDiamond(ctx, CARD_W / 2, 636.75, 4.2, "#E03A4E");
+
+    // Character Name
+    const displayName = char.name.toUpperCase();
+    ctx.font = `700 38px ${FONT_DISPLAY}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = "rgba(4, 6, 12, 0.95)";
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = "#F8FAFE";
+    ctx.fillText(displayName, CARD_W / 2, 678, CARD_W - 64);
+
+    // Hero Edition Plaque: ◆ DECEMBER 2026 ◆ (ZERO stars, ZERO print number)
+    const editionLabel = limited.editionLabel.toUpperCase();
+    const metaY = 740;
+    ctx.font = `700 25px ${FONT_MONO}`;
+    const labelW = ctx.measureText(editionLabel).width;
+    const diamondGap = 24;
+    const contentW = labelW + diamondGap * 2 + 12;
+    const plaqueW = Math.min(CARD_W - 64, Math.ceil(contentW + 46));
+    const plaqueH = 48;
+    const plaqueX = Math.round((CARD_W - plaqueW) / 2);
+    const plaqueY = Math.round(metaY - plaqueH / 2);
+
+    ctx.save();
+    ctx.shadowBlur = 0;
+    traceRoundedRect(ctx, plaqueX, plaqueY, plaqueW, plaqueH, 10);
+    ctx.fillStyle = "rgba(10, 11, 18, 0.9)";
+    ctx.fill();
+    const plaqueBorder = ctx.createLinearGradient(plaqueX, plaqueY, plaqueX + plaqueW, plaqueY + plaqueH);
+    plaqueBorder.addColorStop(0, "rgba(224, 58, 78, 0.85)");
+    plaqueBorder.addColorStop(0.5, "rgba(247, 214, 124, 0.9)");
+    plaqueBorder.addColorStop(1, "rgba(224, 58, 78, 0.85)");
+    ctx.strokeStyle = plaqueBorder;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.shadowBlur = 0;
+    drawDiamond(ctx, CARD_W / 2 - labelW / 2 - diamondGap, metaY, 5.2, "#E03A4E");
+    drawDiamond(ctx, CARD_W / 2 + labelW / 2 + diamondGap, metaY, 5.2, "#E03A4E");
+
+    ctx.shadowColor = "rgba(4, 6, 12, 0.95)";
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 1;
+    const dateGrad = ctx.createLinearGradient(0, metaY - 14, 0, metaY + 14);
+    dateGrad.addColorStop(0, "#FFF7D6");
+    dateGrad.addColorStop(0.55, "#F6CF6B");
+    dateGrad.addColorStop(1, "#D89A32");
+    ctx.fillStyle = dateGrad;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(editionLabel, CARD_W / 2, metaY + 1);
+
+    // Subtle edition footer caption (strictly no stars, no print number)
+    ctx.shadowBlur = 4;
+    ctx.font = `600 12.5px ${FONT_MONO}`;
+    ctx.fillStyle = "rgba(218, 206, 200, 0.72)";
+    ctx.fillText("LIMITED TIME EDITION", CARD_W / 2, 796);
+
+    ctx.restore();
+    return;
+  }
 
   // Top-Left OG Badge (3-char codes)
   if (og) {
@@ -1108,42 +1221,64 @@ export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
     actx.imageSmoothingEnabled = true;
     actx.imageSmoothingQuality = "high";
 
-    drawCharacterSceneBackdrop(actx, char);
-    const fit = computeFullArtFitRect(
-      artwork.width,
-      artwork.height,
-      CARD_W,
-      CARD_H,
-      artwork.isTransparent,
-      crop
-    );
-    actx.drawImage(
-      artwork.image,
-      fit.sx,
-      fit.sy,
-      fit.sw,
-      fit.sh,
-      fit.dx,
-      fit.dy,
-      fit.dw,
-      fit.dh
-    );
+    const isLimitedSquare =
+      Boolean(char.limitedEdition?.hideStarsAndPrint) &&
+      crop.zoom === 1 &&
+      crop.panY === 0;
+
+    if (isLimitedSquare) {
+      actx.fillStyle = char.bgColors[0];
+      actx.fillRect(0, 0, CARD_W, CARD_H);
+    } else {
+      drawCharacterSceneBackdrop(actx, char);
+    }
+
+    if (isLimitedSquare && Math.abs(artwork.width / artwork.height - 1) < 0.08) {
+      actx.drawImage(artwork.image, 0, 0, artwork.width, artwork.height, 0, 22, CARD_W, CARD_W);
+      const handFade = actx.createLinearGradient(0, 520, 0, 636);
+      handFade.addColorStop(0, "rgba(7, 8, 12, 0)");
+      handFade.addColorStop(1, char.bgColors[0]);
+      actx.fillStyle = handFade;
+      actx.fillRect(0, 520, CARD_W, 118);
+    } else {
+      const fit = computeFullArtFitRect(
+        artwork.width,
+        artwork.height,
+        CARD_W,
+        CARD_H,
+        artwork.isTransparent,
+        crop
+      );
+      actx.drawImage(
+        artwork.image,
+        fit.sx,
+        fit.sy,
+        fit.sw,
+        fit.sh,
+        fit.dx,
+        fit.dy,
+        fit.dw,
+        fit.dh
+      );
+    }
 
     applyNodePainterlyArtworkPass(artLayer, artFinish);
     ctx.drawImage(artLayer, 0, 0);
   }
 
+  const effectiveStars = char.limitedEdition?.hideStarsAndPrint ? 5 : card.stars;
+
   // Morph outer edge grade + top/bottom editorial vignettes + condition aging
-  drawMatteCardstockAndVignette(ctx, morph, card.stars);
+  drawMatteCardstockAndVignette(ctx, morph, effectiveStars);
 
   // Equipped collector frame recolored by Morph
-  drawMinimalistFrame(ctx, card.cosmetics.frame, morph, card.stars, timeSec);
+  drawMinimalistFrame(ctx, card.cosmetics.frame, morph, effectiveStars, timeSec);
 
-  // Floating editorial UI: OG tag, Wishlist count, Name, Series, [CODE] • #PRINT • ★★★★★
+  // Floating editorial UI: OG tag, Wishlist count, Name, Series, [CODE] • #PRINT • ★★★★★ (or Limited Date Plaque)
   drawFloatingEditorialUi(ctx, card, morph, wishlistCount, isWishlisted, timeSec);
 
   // Matte sketchbook paper grain across the full card
-  applyNodeMattePaperGrainOverlay(ctx, CARD_W, CARD_H, artFinish, card.stars);
+  applyNodeMattePaperGrainOverlay(ctx, CARD_W, CARD_H, artFinish, effectiveStars);
 
   // Subtle Aura accents
   drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);

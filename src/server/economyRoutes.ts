@@ -12,6 +12,7 @@ import {
   burnCardsTx,
   claimDailyReward,
   claimDropSlotTx,
+  claimLimitedCardTx,
   claimVoteRewardTx,
   getFullState,
   performSinglePullTx,
@@ -81,6 +82,19 @@ export function createEconomyRouter(db: KageraDatabase): Router {
   router.post("/vote", (_req, res) => {
     try {
       const result = claimVoteRewardTx(db, DEFAULT_PLAYER_ID);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/event/claim", (req, res) => {
+    try {
+      const eventId =
+        typeof req.body?.eventId === "string" && req.body.eventId.trim().length > 0
+          ? req.body.eventId.trim()
+          : undefined;
+      const result = claimLimitedCardTx(db, DEFAULT_PLAYER_ID, eventId);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);

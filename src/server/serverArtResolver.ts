@@ -112,7 +112,7 @@ export async function loadSafeNodeImage(rawUrl: string): Promise<LoadedNodeArtwo
   let buffer: Buffer | null = null;
 
   try {
-    if (trimmed.startsWith("/portraits/")) {
+    if (trimmed.startsWith("/portraits/") || trimmed.startsWith("/assets/")) {
       const relative = trimmed.replace(/^\/+/, "");
       const resolved = path.resolve(PUBLIC_DIR, relative);
       if (!resolved.startsWith(PUBLIC_DIR + path.sep)) {

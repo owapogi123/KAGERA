@@ -275,7 +275,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     aliases: ["sh", "store"],
     args: "[gems|ink|tickets|frames|consumables|boosters]",
     slash: "/shop",
-    summary: "Browse the real-money USD Gem Store, Gem-only Ink Essence & Drop Tickets, Collector Frames, Vials, and Boosters.",
+    summary: "Browse the real-money USD Gem Store, Gem-only Collector Frames, Ink Essence & Drop Tickets, Vials, and Boosters.",
     exampleToken: "shop gems",
   },
   {
@@ -286,7 +286,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     aliases: ["craft"],
     args: "<item>",
     slash: "/buy",
-    summary: "Buy Ink Essence or Drop Tickets with Gems, or craft Frames, Vials, and Boosters from the Shop.",
+    summary: "Buy Collector Frames, Ink Essence, or Drop Tickets with Gems, or buy Vials and Boosters from the Shop.",
     exampleToken: "buy ink",
   },
   {
@@ -299,6 +299,16 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     summary: "Vote every 12 hours to earn +1 Drop Ticket — the only free way to earn Drop Tickets.",
     exampleToken: "vote",
     cooldown: "12h",
+  },
+  {
+    id: "event",
+    name: "Limited Event Card",
+    category: "cards",
+    primaryToken: "event",
+    aliases: ["limited", "dec2026"],
+    slash: "/event",
+    summary: "Claim the limited-time December 2026 KAGERA commemorative card (1 per collector, available December 2026 only).",
+    exampleToken: "event",
   },
   {
     id: "daily",

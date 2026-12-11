@@ -10,7 +10,11 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { getCharacterById } from "../data/characters";
+import {
+  KAGERA_DEC_2026_ID,
+  getCharacterById,
+  isLimitedEditionActive,
+} from "../data/characters";
 import { OG_CODE_THRESHOLD, isOgCode } from "../engine/codes";
 import {
   DAILY_COOLDOWN_MS,
@@ -22,11 +26,29 @@ import {
 import {
   type ActiveDropSlot,
   type GachaState,
+  type OwnedCard,
   getPrintTier,
   getStarLabel,
   getWishlistCount,
 } from "../engine/gacha";
 import { PixelCardCanvas } from "./PixelCardCanvas";
+
+const PREVIEW_LIMITED_DEC_2026_CARD: OwnedCard = {
+  code: "kgr",
+  characterId: KAGERA_DEC_2026_ID,
+  printNumber: 1,
+  stars: 5,
+  isNaturalMint: true,
+  droppedAt: Date.UTC(2026, 11, 1),
+  frameInstanceId: null,
+  auraInstanceId: null,
+  cosmetics: {
+    frame: "common_silver",
+    morph: "default_silver",
+    aura: "none",
+    artFinish: "raw_original",
+  },
+};
 
 interface DropViewProps {
   state: GachaState;
@@ -38,6 +60,7 @@ interface DropViewProps {
   onSinglePull: () => Promise<void>;
   onThreeCardDrop: (useDropPass: boolean) => Promise<void>;
   onClaimSlot: (slotIndex: number) => Promise<void>;
+  onClaimLimitedCard: () => Promise<void>;
   onOpenWorkshop: (cardCode: string) => void;
   onGoToInventory: () => void;
   onGoToShop: () => void;
@@ -53,6 +76,7 @@ export function DropView({
   onSinglePull,
   onThreeCardDrop,
   onClaimSlot,
+  onClaimLimitedCard,
   onOpenWorkshop,
   onGoToInventory,
   onGoToShop,
@@ -94,6 +118,12 @@ export function DropView({
 
   const dropPasses = state.inventory.drop_pass;
   const tickets = state.inventory.tickets;
+
+  const limitedChar = getCharacterById(KAGERA_DEC_2026_ID);
+  const limitedActive = isLimitedEditionActive(limitedChar, tickNow);
+  const limitedAlreadyClaimed = (state.claimedLimitedIds ?? []).includes(KAGERA_DEC_2026_ID);
+  const ownedLimitedCard = state.cards.find((c) => c.characterId === KAGERA_DEC_2026_ID) ?? null;
+  const limitedDisplayCard = ownedLimitedCard ?? PREVIEW_LIMITED_DEC_2026_CARD;
 
   return (
     <div className="flex flex-col gap-8">
@@ -249,7 +279,9 @@ export function DropView({
                         size="md"
                       />
                       <span className="font-mono text-xs text-[#9AA3B5] group-hover:text-white">
-                        {sample.code} · #{sample.printNumber} · {sample.stars}★
+                        {char.limitedEdition?.hideStarsAndPrint
+                          ? `${sample.code} · ${char.limitedEdition.editionLabel} · Limited`
+                          : `${sample.code} · #${sample.printNumber} · ${sample.stars}★`}
                       </span>
                     </button>
                   );
@@ -260,7 +292,7 @@ export function DropView({
               </h2>
               <p className="mt-1.5 max-w-xl text-sm text-[#8F99AC]">
                 Run a Free 3-Card Drop when your timer is ready, spend Tickets for instant 1x pulls,
-                or burn duplicates in Collection to craft Frames, Morph Vials, and Star Upgrades.
+                or burn duplicates in Collection for Gold and Dust to unlock Morph Vials and Star Upgrades.
               </p>
             </>
           ) : (
@@ -422,6 +454,99 @@ export function DropView({
           </div>
         </section>
       )}
+
+      {/* December 2026 Limited Time Edition Showcase */}
+      <section
+        aria-label="December 2026 Limited Edition Event"
+        data-testid="limited-event-showcase"
+        className="grid grid-cols-1 items-center gap-6 rounded-xl border border-[#3C222A] bg-gradient-to-br from-[#161119] via-[#11131B] to-[#171216] p-6 md:grid-cols-[auto_1fr]"
+      >
+        <div className="flex justify-center">
+          <PixelCardCanvas
+            card={limitedDisplayCard}
+            wishlistCount={getWishlistCount(limitedChar.id, state.wishlistCounts)}
+            isWishlisted={state.wishlistedCharacterIds.includes(limitedChar.id)}
+            rosterArtUrls={state.rosterArtUrls}
+            rosterArtCrops={state.rosterArtCrops}
+            size="sm"
+          />
+        </div>
+
+        <div className="flex flex-col items-start gap-3">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest">
+            <span className="text-[#F4CE70]">Limited Time Edition</span>
+            <span aria-hidden="true" className="text-[#4B3741]">
+              ·
+            </span>
+            <span className="text-[#E04F5F]">
+              {limitedChar.limitedEdition?.editionLabel ?? "December 2026"}
+            </span>
+          </div>
+
+          <h2 className="text-xl font-bold tracking-tight text-[#F5F7FB] sm:text-2xl">
+            {limitedChar.name} — {limitedChar.limitedEdition?.editionLabel ?? "December 2026"} Card
+          </h2>
+
+          <p className="max-w-2xl text-sm leading-relaxed text-[#A3ACBE]">
+            Commemorative full-art KAGERA edition available strictly during{" "}
+            <strong className="font-semibold text-[#F4CE70]">December 2026</strong>. Issued with no
+            star rating and no print number — strictly 1 claim per collector across Web and Discord.
+          </p>
+
+          <p className="font-mono text-xs text-[#8E98AE]">
+            Discord: <span className="text-[#E8EDF7]">k!event</span> ·{" "}
+            <span className="text-[#E8EDF7]">k!dec2026</span> ·{" "}
+            <span className="text-[#E8EDF7]">/event</span>
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {limitedAlreadyClaimed ? (
+              <>
+                <span className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#28352E] bg-[#131F19] px-4 py-2 text-xs font-semibold text-[#7CE0A6]">
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    Claimed{ownedLimitedCard ? ` · [${ownedLimitedCard.code}]` : " (1 per collector)"}
+                  </span>
+                </span>
+                {ownedLimitedCard && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkshop(ownedLimitedCard.code)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#2C3347] bg-[#161A26] px-4 py-2 text-xs font-semibold text-[#F5F7FB] transition-colors hover:border-[#E04F5F] cursor-pointer"
+                  >
+                    <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Open in Workshop</span>
+                  </button>
+                )}
+              </>
+            ) : limitedActive ? (
+              <button
+                type="button"
+                data-testid="claim-limited-dec2026-btn"
+                disabled={busyAction === "claim_limited"}
+                onClick={() => void onClaimLimitedCard()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#E04F5F] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#EE5D6D] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F] whitespace-nowrap cursor-pointer"
+              >
+                <Gift className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {busyAction === "claim_limited"
+                    ? "Claiming..."
+                    : "Claim December 2026 Limited Card"}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-[#252B3B] bg-[#12151E] px-4 py-2 text-xs font-medium text-[#8F99AC] cursor-not-allowed"
+              >
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Available December 2026 Only</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Honest Economy Progression Hint */}
       <section

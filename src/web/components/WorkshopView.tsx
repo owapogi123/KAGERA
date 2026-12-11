@@ -559,19 +559,27 @@ export function WorkshopView({
             <p className="pt-1 font-mono text-xs text-[#A9B2C4] tabular-nums">
               <span className={og ? "text-[#FFE27A]" : "text-[#DCE3F0]"}>[{activeCard.code}]</span>
               {og ? " OG" : ""} ·{" "}
-              <span
-                className={
-                  printTier === "gold"
-                    ? "text-[#F5C445]"
-                    : printTier === "silver"
-                    ? "text-[#DCE4F2]"
-                    : "text-[#9AA3B5]"
-                }
-              >
-                #{activeCard.printNumber} ({printTier})
-              </span>{" "}
-              · {activeCard.stars}★ {getStarLabel(activeCard.stars, activeCard.isNaturalMint)} · ♥{" "}
-              {wlCount}
+              {char.limitedEdition?.hideStarsAndPrint ? (
+                <span className="text-[#F4CE70]">
+                  {char.limitedEdition.editionLabel} · Limited Time Edition
+                </span>
+              ) : (
+                <>
+                  <span
+                    className={
+                      printTier === "gold"
+                        ? "text-[#F5C445]"
+                        : printTier === "silver"
+                        ? "text-[#DCE4F2]"
+                        : "text-[#9AA3B5]"
+                    }
+                  >
+                    #{activeCard.printNumber} ({printTier})
+                  </span>{" "}
+                  · {activeCard.stars}★ {getStarLabel(activeCard.stars, activeCard.isNaturalMint)} ·
+                  ♥ {wlCount}
+                </>
+              )}
             </p>
           </div>
 
@@ -800,7 +808,9 @@ export function WorkshopView({
                   const ch = getCharacterById(c.characterId);
                   return (
                     <option key={c.code} value={c.code}>
-                      [{c.code}] {ch.name} — #{c.printNumber} · {c.stars}★
+                      {ch.limitedEdition?.hideStarsAndPrint
+                        ? `[${c.code}] ${ch.name} — ${ch.limitedEdition.editionLabel} (Limited)`
+                        : `[${c.code}] ${ch.name} — #${c.printNumber} · ${c.stars}★`}
                     </option>
                   );
                 })}

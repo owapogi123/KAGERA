@@ -11,7 +11,12 @@ import {
   StringSelectMenuOptionBuilder,
 } from "discord.js";
 import { renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
-import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/characters";
+import {
+  CHARACTERS,
+  type CharacterDef,
+  KAGERA_DEC_2026_ID,
+  getCharacterById,
+} from "../web/data/characters";
 import {
   BOT_COMMANDS,
   BOT_COMMAND_CATEGORIES,
@@ -66,6 +71,7 @@ import {
   attemptDiscordDropSlotTx,
   burnCardsTx,
   claimDailyReward,
+  claimLimitedCardTx,
   claimVoteRewardTx,
   getCardByCode,
   getCharacterLookupStats,
@@ -613,7 +619,7 @@ export const SLASH_COMMANDS = [
         .addChoices(
           { name: "Gem Store (Real Money · USD)", value: "gems" },
           { name: "Ink Essence & Drop Tickets (Gems)", value: "gem_shop" },
-          { name: "Collector Frames", value: "frames" },
+          { name: "Collector Frames (Gems)", value: "frames" },
           { name: "Vials, Scrolls & Orbs", value: "consumables" },
           { name: "Boosters (Drop Pass & Charm)", value: "boosters" }
         )
@@ -622,8 +628,11 @@ export const SLASH_COMMANDS = [
     .setName("vote")
     .setDescription("Vote every 12h to earn +1 Drop Ticket (only free way to earn Tickets)"),
   new SlashCommandBuilder()
+    .setName("event")
+    .setDescription("Claim the limited-time December 2026 KAGERA commemorative card"),
+  new SlashCommandBuilder()
     .setName("buy")
-    .setDescription("Purchase Ink/Tickets with Gems or craft Frames & Boosters from the Shop")
+    .setDescription("Buy Frames, Ink & Tickets with Gems or Vials & Boosters from the Shop")
     .addStringOption((opt) =>
       opt
         .setName("item")
@@ -825,7 +834,7 @@ export function buildClaimButtonSpecs(
         customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
         label:
           attemptCount > 1
-            ? `Claimed #${slotNum} (${attemptCount} tried)`
+            ? `Claimed #${slotNum} (${attemptCount})`
             : `Claimed #${slotNum}`,
         disabled: true,
         style: "secondary",
@@ -835,7 +844,7 @@ export function buildClaimButtonSpecs(
     if (slot.contestResolvesAt && attemptCount > 0) {
       return {
         customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
-        label: `⚔️ Claim #${slotNum} (${attemptCount} fighting)`,
+        label: `Claim #${slotNum} (${attemptCount} fighting)`,
         disabled: false,
         style: "danger",
       };
@@ -871,17 +880,16 @@ export function buildInventoryTabButtons(
   userId: string,
   activeTab: InventoryTab
 ): DiscordButtonSpec[] {
-  const tabs: { id: InventoryTab; label: string; emoji: string }[] = [
-    { id: "wallet", label: "Wallet", emoji: "🪙" },
-    { id: "materials", label: "Materials", emoji: "✨" },
-    { id: "items", label: "Items", emoji: "🧪" },
-    { id: "cosmetics", label: "Cosmetics", emoji: "🖼️" },
+  const tabs: { id: InventoryTab; label: string }[] = [
+    { id: "wallet", label: "Wallet" },
+    { id: "materials", label: "Materials" },
+    { id: "items", label: "Items" },
+    { id: "cosmetics", label: "Cosmetics" },
   ];
 
   return tabs.map((t) => ({
     customId: buildInventoryCustomId(userId, t.id),
     label: t.label,
-    emoji: t.emoji,
     disabled: t.id === activeTab,
     style: t.id === activeTab ? "primary" : "secondary",
   }));
@@ -1075,29 +1083,23 @@ export async function handleDropCommand(
   const pngBuffer = await renderTripleDropSpreadPng(renderInputs);
   const filename = `kagera-drop-${slots.map((s) => s.card.code).join("-")}.png`;
 
-  const lines = slots.map((slot) => {
-    const ch = getCharacterById(slot.card.characterId);
-    const ogTag = isOgCode(slot.card.code) ? " `OG`" : "";
-    const mintTag = slot.card.isNaturalMint ? " · Natural Mint" : "";
-    return `**#${slot.slotIndex + 1}** — **${ch.name}** (${ch.series})\n\`[${slot.card.code}]\`${ogTag} · **${formatPrintTierTag(slot.card.printNumber)}** · ${formatStars(slot.card.stars)}${mintTag}`;
-  });
-
   const hasLowPrintOrMint = slots.some(
     (s) => s.card.printNumber <= 9 || s.card.stars === 5
   );
   const charmActive =
     dropState.wishlistCharmUntil !== null && dropState.wishlistCharmUntil > now;
 
+  const modifiers = [
+    useDropPass ? "Drop Pass" : null,
+    charmActive ? "Wishlist Charm" : null,
+  ].filter((m): m is string => m !== null);
+
   const embed = new EmbedBuilder()
     .setColor(hasLowPrintOrMint ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
-    .setTitle("KAGERA · 3-Card Drop")
     .setDescription(
-      `${formatOwnerDisplay(userId)} dropped 3 cards!${useDropPass ? " *(Drop Pass used)*" : ""}${charmActive ? " *(Wishlist Charm 3× active)*" : ""}\n\n${lines.join("\n\n")}`
+      `${formatOwnerDisplay(userId)} is dropping 3 cards!${modifiers.length > 0 ? ` (${modifiers.join(" · ")})` : ""}`
     )
-    .setImage(`attachment://${filename}`)
-    .setFooter({
-      text: "Click Claim #1, #2, or #3 · Anyone can steal, but the dropper always has priority during the 2.5s grab window!",
-    });
+    .setImage(`attachment://${filename}`);
 
   return {
     embed,
@@ -1120,38 +1122,20 @@ function buildClaimOutcomeEmbed(params: {
     dropOwnerId,
     winnerUserId,
     attemptCount,
-    rivalCount,
     wasStolen,
-    wonByDropperPriority,
   } = params;
 
   const ch = getCharacterById(claimedCard.characterId);
-  const ogTag = isOgCode(claimedCard.code) ? " `OG`" : "";
-  const mintTag = claimedCard.isNaturalMint ? " · **Natural Mint**" : "";
-  const playerWord = attemptCount === 1 ? "player" : "players";
 
-  let headline: string;
-  let reminderLine: string;
-  let title: string;
-
-  if (wonByDropperPriority) {
-    title = "Card Claimed · Dropper Priority";
-    headline = `${formatOwnerDisplay(winnerUserId)} claimed **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag}!`;
-    reminderLine = `👥 **${attemptCount} ${playerWord}** tried to click this card — dropper priority fought off **${rivalCount}** steal ${rivalCount === 1 ? "attempt" : "attempts"}!`;
+  let announcement: string;
+  if (attemptCount > 1) {
+    announcement = `**${attemptCount} players** fought for **${ch.name}** — ${formatOwnerDisplay(winnerUserId)} took \`${claimedCard.code}\`.`;
   } else if (wasStolen) {
-    title = "Card Stolen!";
-    headline = `${formatOwnerDisplay(winnerUserId)} **stole** **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag} from ${formatOwnerDisplay(dropOwnerId)}'s drop!`;
-    reminderLine =
-      attemptCount > 1
-        ? `👥 **${attemptCount} ${playerWord}** tried to click this card — beat **${rivalCount}** other ${rivalCount === 1 ? "contender" : "contenders"}!`
-        : `👥 **1 player** tried to click this card (uncontested steal).`;
+    announcement = `${formatOwnerDisplay(winnerUserId)} took **${ch.name}** \`${claimedCard.code}\` from ${formatOwnerDisplay(dropOwnerId)}'s drop.`;
   } else {
-    title = "Card Claimed";
-    headline = `${formatOwnerDisplay(winnerUserId)} claimed **${ch.name}** \`[${claimedCard.code}]\`${ogTag} · **#${claimedCard.printNumber}** · ${formatStars(claimedCard.stars)}${mintTag}!`;
-    reminderLine = `👥 **${Math.max(1, attemptCount)} ${Math.max(1, attemptCount) === 1 ? "player" : "players"}** tried to click this card.`;
+    announcement = `${formatOwnerDisplay(winnerUserId)} took **${ch.name}** \`${claimedCard.code}\`.`;
   }
 
-  const announcement = `${headline}\n${reminderLine}`;
   const embedColor =
     claimedCard.printNumber <= 9 || claimedCard.stars === 5
       ? EMBED_COLOR_GOLD
@@ -1161,11 +1145,8 @@ function buildClaimOutcomeEmbed(params: {
 
   const embed = new EmbedBuilder()
     .setColor(embedColor)
-    .setTitle(title)
-    .setDescription(announcement)
-    .setFooter({
-      text: `Run /view ${claimedCard.code} to inspect the full 600×840 card.`,
-    });
+    .setTitle("Card Claimed")
+    .setDescription(announcement);
 
   return { announcement, embed };
 }
@@ -1208,7 +1189,7 @@ export function handleClaimButton(
       return {
         ok: false,
         status: "already_claimed",
-        ephemeralMessage: `Card **${ch.name}** \`[${result.cardCode}]\` has already been claimed${ownerNote}. 👥 **${result.attemptCount} ${playerWord}** tried to click it!`,
+        ephemeralMessage: `**${ch.name}** \`[${result.cardCode}]\` already claimed${ownerNote} (${result.attemptCount} ${playerWord}).`,
         updatedButtons,
         attemptCount: result.attemptCount,
         rivalCount: result.rivalCount,
@@ -1219,22 +1200,10 @@ export function handleClaimButton(
     }
 
     if (result.status === "contested") {
-      const remainingSec = Math.max(
-        0.5,
-        Math.round(((result.resolvesAt ?? now + DROP_CONTEST_WINDOW_MS) - now) / 100) / 10
-      ).toFixed(1);
       const contestKey = `${parsed.dropOwnerId}:${parsed.slotIndex}:${result.cardCode.toLowerCase()}`;
-
-      let ephemeralMessage: string;
-      if (result.isDropper) {
-        ephemeralMessage = result.alreadyTriedByClaimer
-          ? `🛡️ You already locked in **Dropper Priority** for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`. 👥 **${result.attemptCount} ${playerWord}** fighting for it — resolving in ~${remainingSec}s!`
-          : `🛡️ **Dropper Priority locked in** for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`! 👥 **${result.attemptCount} ${playerWord}** ${result.attemptCount === 1 ? "is" : "are"} trying to click it — it goes to you in ${remainingSec}s!`;
-      } else {
-        ephemeralMessage = result.alreadyTriedByClaimer
-          ? `⚔️ You're already in the grab fight for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`. 👥 **${result.attemptCount} ${playerWord}** trying to click it — resolving in ~${remainingSec}s!`
-          : `⚔️ Grab attempt registered for **#${slotNum} ${ch.name}** \`[${result.cardCode}]\`! 👥 **${result.attemptCount} ${playerWord}** trying to click it — if ${formatOwnerDisplay(parsed.dropOwnerId)} doesn't claim it within ${remainingSec}s, the fastest click steals it!`;
-      }
+      const ephemeralMessage = result.alreadyTriedByClaimer
+        ? `Already fighting for #${slotNum} **${ch.name}** (${result.attemptCount} fighting).`
+        : `Fighting for #${slotNum} **${ch.name}** (${result.attemptCount} fighting).`;
 
       return {
         ok: true,
@@ -1392,16 +1361,42 @@ export async function handleViewCommand(
   const finishDef =
     ART_FINISHES.find((f) => f.id === card.cosmetics.artFinish) ?? ART_FINISHES[0];
 
+  const limited = character.limitedEdition;
+  const codeDisplay = isOgCode(card.code)
+    ? `\`[${card.code}]\` · OG 3-Char`
+    : `\`[${card.code}]\``;
+
+  if (limited?.hideStarsAndPrint) {
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_GOLD)
+      .setTitle(`${character.name} · ${limited.editionLabel}`)
+      .setDescription(
+        `Owner: ${formatOwnerDisplay(ownerId)}${ownerId === viewerUserId ? " *(You)*" : ""}`
+      )
+      .addFields(
+        { name: "Card Code", value: `\`[${card.code}]\``, inline: true },
+        { name: "Edition", value: `**${limited.editionLabel}**`, inline: true },
+        { name: "Availability", value: "Limited Time Only", inline: true },
+        {
+          name: "Cosmetics",
+          value: `Frame: **${card.frameInstanceId ? frameDef.name : "Limited Rim"}** · Morph: **${morphDef.name}** · Aura: **${card.auraInstanceId ? auraDef.name : "None"}** · Finish: **${finishDef.name}**`,
+          inline: false,
+        }
+      )
+      .setImage(`attachment://${filename}`);
+
+    return {
+      embed,
+      attachment: { buffer: pngBuffer, filename },
+    };
+  }
+
   const conditionText =
     card.stars === 5
       ? card.isNaturalMint
         ? "★★★★★ · Natural Mint (Original 5★ Pull)"
         : "★★★★★ · Polished Mint (Upgraded)"
       : `${formatStars(card.stars)} (${card.stars}★ Condition)`;
-
-  const codeDisplay = isOgCode(card.code)
-    ? `\`[${card.code}]\` · OG 3-Char`
-    : `\`[${card.code}]\``;
 
   const embed = new EmbedBuilder()
     .setColor(
@@ -1414,7 +1409,7 @@ export async function handleViewCommand(
     .addFields(
       { name: "Card Code", value: codeDisplay, inline: true },
       { name: "Print Number", value: formatPrintTierTag(card.printNumber), inline: true },
-      { name: "Wishlists", value: `♥ ${wishlistCount.toLocaleString()}`, inline: true },
+      { name: "Wishlists", value: `${wishlistCount.toLocaleString()}`, inline: true },
       { name: "Quality", value: conditionText, inline: false },
       {
         name: "Cosmetics",
@@ -1428,6 +1423,54 @@ export async function handleViewCommand(
     embed,
     attachment: { buffer: pngBuffer, filename },
   };
+}
+
+export async function handleLimitedEventCommand(
+  db: KageraDatabase,
+  userId: string,
+  options: { now?: number; eventId?: string; allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const eventId = options.eventId ?? KAGERA_DEC_2026_ID;
+  try {
+    const { card, character } = claimLimitedCardTx(db, userId, eventId, now);
+    const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, userId);
+    const resolved = await resolveAndLoadServerCardArtwork(
+      db,
+      card.characterId,
+      rosterArtUrls,
+      rosterArtCrops,
+      card.customPortraitUrl,
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+    const pngBuffer = await renderSingleCardPng({
+      card,
+      wishlistCount: 0,
+      isWishlisted: false,
+      artwork: resolved.artwork,
+      crop: resolved.crop,
+      timeSec: 1.1,
+    });
+    const filename = `kagera-limited-${card.code}.png`;
+    const editionLabel = character.limitedEdition?.editionLabel ?? "December 2026";
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_GOLD)
+      .setTitle(`Limited Edition · ${editionLabel}`)
+      .setDescription(
+        `${formatOwnerDisplay(userId)} claimed **${character.name}** (${editionLabel}) · \`[${card.code}]\`.`
+      )
+      .setImage(`attachment://${filename}`);
+
+    return {
+      embed,
+      attachment: { buffer: pngBuffer, filename },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return errorReply("Limited Edition Unavailable", err.message);
+    }
+    throw err;
+  }
 }
 
 export function handleCollectionCommand(
@@ -1505,30 +1548,28 @@ export function handleCollectionCommand(
   const lines = displaySlice.map((card, idx) => {
     const ch = getCharacterById(card.characterId);
     const ogTag = isOgCode(card.code) ? " `OG`" : "";
-    const mintTag = card.isNaturalMint ? " ✦" : "";
-    const lockIcon = card.isLocked ? " 🔒" : "";
-    const marketIcon = card.isListedOnMarket ? " 🏪" : "";
+    const mintTag = card.isNaturalMint ? " (Mint)" : "";
+    const lockTag = card.isLocked ? " [Locked]" : "";
+    const marketTag = card.isListedOnMarket ? " [Market]" : "";
     const tagBadge = card.tag ? ` \`#${card.tag}\`` : "";
     const printBadge = card.printNumber <= 9 ? `**#${card.printNumber}**` : `#${card.printNumber}`;
-    const cosmeticsCount =
-      (card.frameInstanceId ? 1 : 0) +
-      (card.auraInstanceId ? 1 : 0) +
-      (card.cosmetics.morph !== "default_silver" ? 1 : 0);
-    const cosmeticTag = cosmeticsCount > 0 ? ` · ✧${cosmeticsCount}` : "";
-    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockIcon}${marketIcon} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}${cosmeticTag}`;
+    if (ch.limitedEdition?.hideStarsAndPrint) {
+      return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
+    }
+    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
   });
 
   const sortLabel =
     sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
   const footerNote =
     filteredCards.length > displaySlice.length
-      ? `Showing top ${displaySlice.length} of ${filteredCards.length} cards (${sortLabel}) · Use /view <code> to inspect any card`
-      : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · ✦ = Natural Mint · 🔒 = Locked · Use /view <code>`;
+      ? `Showing ${displaySlice.length} of ${filteredCards.length} (${sortLabel})`
+      : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel})`;
 
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle(`KAGERA Collection${filterBadge} · ${filteredCards.length} Card${filteredCards.length === 1 ? "" : "s"}`)
+      .setTitle(`Collection${filterBadge} · ${filteredCards.length}`)
       .setDescription(lines.join("\n"))
       .setFooter({ text: footerNote }),
   };
@@ -1573,7 +1614,7 @@ export function handleBurnCommand(
   if (card.isLocked) {
     return errorReply(
       "Card Is Locked",
-      `Card [${card.code}] is locked 🔒. Run \`k!unlock ${card.code}\` before burning.`
+      `Card [${card.code}] is locked. Unlock it with \`k!unlock ${card.code}\` first.`
     );
   }
   if (card.isListedOnMarket) {
@@ -1600,7 +1641,7 @@ export function handleBurnCommand(
     .setColor(EMBED_COLOR_GOLD)
     .setTitle("Confirm Card Burn")
     .setDescription(
-      `Are you sure you want to permanently burn **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}${card.isNaturalMint ? " ✦" : ""}?${highValueNote}`
+      `Burn **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}?${highValueNote}`
     )
     .addFields(
       { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
@@ -1609,8 +1650,7 @@ export function handleBurnCommand(
         value: `+${payout.dustQty}× ${ITEM_CATALOG_MAP[payout.dustSlug].name}`,
         inline: true,
       }
-    )
-    .setFooter({ text: "Click Burn to confirm, or Cancel to keep your card." });
+    );
 
   return {
     embed,
@@ -1735,10 +1775,10 @@ export function handleInventoryCommand(
   const totalCosmetics = state.cosmeticInstances.length;
 
   const footerText = dailyReady
-    ? `🎁 Daily ready! Run ${PREFIX_COMMAND_TOKEN}daily or /daily to claim.`
-    : `⏳ Next daily in ${formatDurationMs(dailyCountdown)}`;
+    ? `Daily ready`
+    : `Next daily in ${formatDurationMs(dailyCountdown)}`;
 
-  const headerLine = `${formatOwnerDisplay(userId)} · 🃏 **${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
+  const headerLine = `${formatOwnerDisplay(userId)} · **${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
   const buttons = buildInventoryTabButtons(userId, tab);
 
   if (tab === "materials") {
@@ -1746,22 +1786,22 @@ export function handleInventoryCommand(
     for (const tier of [1, 2, 3, 4, 5] as const) {
       const qty = inv[`dust_${tier}` as ItemSlug];
       if (qty > 0) {
-        materialLines.push(`⭐ **${tier}★ Star Dust** — \`${qty.toLocaleString()}\``);
+        materialLines.push(`**${tier}★ Star Dust** — \`${qty.toLocaleString()}\``);
       }
     }
     if (inv.ink_essence > 0) {
-      materialLines.push(`🖋️ **Ink Essence** — \`${inv.ink_essence.toLocaleString()}\``);
+      materialLines.push(`**Ink Essence** — \`${inv.ink_essence.toLocaleString()}\``);
     }
 
     const body =
       materialLines.length > 0
         ? materialLines.join("\n")
-        : `*No upgrade materials yet. Burn spare cards with \`${PREFIX_COMMAND_TOKEN}burn <code>\` for Star Dust, or buy Ink Essence with Gems in \`${PREFIX_COMMAND_TOKEN}shop gem_shop\`.*`;
+        : `*No upgrade materials yet.*`;
 
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("✨ Inventory · Materials")
+        .setTitle("Inventory · Materials")
         .setDescription(`${headerLine}\n\n${body}`)
         .setFooter({ text: footerText }),
       buttons,
@@ -1769,17 +1809,16 @@ export function handleInventoryCommand(
   }
 
   if (tab === "items") {
-    const itemEntries: { emoji: string; label: string; qty: number; note?: string }[] = [
-      { emoji: "🧪", label: "Standard Morph Vial", qty: inv.morph_vial_standard },
-      { emoji: "🔮", label: "Mystic Morph Vial", qty: inv.morph_vial_mystic },
-      { emoji: "📜", label: "Aura Scroll", qty: inv.aura_scroll },
-      { emoji: "🔄", label: "Swap Orb", qty: inv.swap_orb },
-      { emoji: "⚡", label: "Drop Pass", qty: inv.drop_pass },
+    const itemEntries: { label: string; qty: number; note?: string }[] = [
+      { label: "Standard Morph Vial", qty: inv.morph_vial_standard },
+      { label: "Mystic Morph Vial", qty: inv.morph_vial_mystic },
+      { label: "Aura Scroll", qty: inv.aura_scroll },
+      { label: "Swap Orb", qty: inv.swap_orb },
+      { label: "Drop Pass", qty: inv.drop_pass },
       {
-        emoji: "🍀",
         label: "Wishlist Charm",
         qty: inv.wishlist_charm,
-        note: charmRemainingMs > 0 ? ` *(Active · ${formatDurationMs(charmRemainingMs)} left)*` : "",
+        note: charmRemainingMs > 0 ? ` *(Active · ${formatDurationMs(charmRemainingMs)})*` : "",
       },
     ];
 
@@ -1787,16 +1826,15 @@ export function handleInventoryCommand(
       .filter((entry) => entry.qty > 0 || (entry.note && entry.note.length > 0))
       .map(
         (entry) =>
-          `${entry.emoji} **${entry.label}** — \`${entry.qty.toLocaleString()}\`${entry.note ?? ""}`
+          `**${entry.label}** — \`${entry.qty.toLocaleString()}\`${entry.note ?? ""}`
       );
 
-    const body =
-      lines.length > 0 ? lines.join("\n") : "*No consumables or boosters in your bag yet.*";
+    const body = lines.length > 0 ? lines.join("\n") : "*No items yet.*";
 
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("🧪 Inventory · Items & Boosters")
+        .setTitle("Inventory · Items")
         .setDescription(`${headerLine}\n\n${body}`)
         .setFooter({ text: footerText }),
       buttons,
@@ -1815,9 +1853,7 @@ export function handleInventoryCommand(
               const auraName =
                 AURAS.find((a) => a.id === inst.presetId)?.name ?? inst.presetId;
               const label =
-                inst.type === "frame"
-                  ? `🖼️ **${frameName}**`
-                  : `✨ **${auraName}**`;
+                inst.type === "frame" ? `**${frameName}**` : `**${auraName}**`;
               const status = inst.equippedCardCode
                 ? `Equipped on \`[${inst.equippedCardCode}]\``
                 : "Unequipped";
@@ -1831,40 +1867,39 @@ export function handleInventoryCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle(`🖼️ Inventory · Cosmetics (${totalCosmetics})`)
+        .setTitle(`Inventory · Cosmetics (${totalCosmetics})`)
         .setDescription(`${headerLine}\n\n${cosmeticLines}`)
         .setFooter({ text: footerText }),
       buttons,
     };
   }
 
-  // Default main view: clean, scannable Wallet highlighting Gold, Tickets, and Gems
   const walletLines = [
-    `🪙 **Gold** — \`${inv.gold.toLocaleString()}\``,
-    `🎟️ **Tickets** — \`${inv.tickets.toLocaleString()}\``,
-    `💎 **Gems** — \`${inv.gems.toLocaleString()}\``,
+    `**Gold** — \`${inv.gold.toLocaleString()}\``,
+    `**Tickets** — \`${inv.tickets.toLocaleString()}\``,
+    `**Gems** — \`${inv.gems.toLocaleString()}\``,
   ];
 
   const bagSummaryParts: string[] = [];
   if (totalDust > 0 || inv.ink_essence > 0) {
     const matCount = totalDust + inv.ink_essence;
-    bagSummaryParts.push(`✨ ${matCount.toLocaleString()} Materials`);
+    bagSummaryParts.push(`${matCount.toLocaleString()} Materials`);
   }
   if (totalItems > 0) {
-    bagSummaryParts.push(`🧪 ${totalItems.toLocaleString()} Item${totalItems === 1 ? "" : "s"}`);
+    bagSummaryParts.push(`${totalItems.toLocaleString()} Item${totalItems === 1 ? "" : "s"}`);
   }
   if (totalCosmetics > 0) {
     bagSummaryParts.push(
-      `🖼️ ${totalCosmetics.toLocaleString()} Cosmetic${totalCosmetics === 1 ? "" : "s"}`
+      `${totalCosmetics.toLocaleString()} Cosmetic${totalCosmetics === 1 ? "" : "s"}`
     );
   }
 
   const extraLines: string[] = [];
   if (charmRemainingMs > 0) {
-    extraLines.push(`🍀 Wishlist Charm active — **${formatDurationMs(charmRemainingMs)}** left`);
+    extraLines.push(`Wishlist Charm active — **${formatDurationMs(charmRemainingMs)}**`);
   }
   if (bagSummaryParts.length > 0) {
-    extraLines.push(`🎒 **Bag:** ${bagSummaryParts.join(" · ")}`);
+    extraLines.push(`**Bag:** ${bagSummaryParts.join(" · ")}`);
   }
 
   const description = [
@@ -1876,7 +1911,7 @@ export function handleInventoryCommand(
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
-    .setTitle("🎒 Inventory")
+    .setTitle("Inventory")
     .setDescription(description)
     .setFooter({ text: footerText });
 
@@ -1921,20 +1956,20 @@ export function handleDailyCommand(
 
     const fields = [
       {
-        name: "Gold Stipend",
+        name: "Gold",
         value:
           streakPayout.bonus.gold > 0
-            ? `🪙 **+${goldReward.toLocaleString()} Gold** *(+${streakPayout.bonus.gold} streak)*`
-            : `🪙 **+${goldReward.toLocaleString()} Gold**`,
+            ? `**+${goldReward.toLocaleString()} Gold** (+${streakPayout.bonus.gold} streak)`
+            : `**+${goldReward.toLocaleString()} Gold**`,
         inline: true,
       },
       {
-        name: "Daily Streak & Multiplier",
-        value: `🔥 **${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** · ${streakMultiplierText} (Best: ${state.bestDailyStreak}d)\n${nextStreakHint}`,
+        name: "Streak",
+        value: `**${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** · ${streakMultiplierText} (Best: ${state.bestDailyStreak}d)\n${nextStreakHint}`,
         inline: true,
       },
       {
-        name: "Monthly Prize Progress (10 → 20 → 30)",
+        name: "Monthly Progress",
         value: monthlyProgressLine,
         inline: false,
       },
@@ -1953,7 +1988,7 @@ export function handleDailyCommand(
     }
 
     fields.push({
-      name: "Current Balances",
+      name: "Balances",
       value: `Gold: **${state.inventory.gold.toLocaleString()}** · Tickets: **${state.inventory.tickets.toLocaleString()}** · Gems: **${state.inventory.gems.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}**`,
       inline: false,
     });
@@ -1962,18 +1997,15 @@ export function handleDailyCommand(
       .setColor(EMBED_COLOR_GOLD)
       .setTitle(
         unlockedMonthlyTiers.length > 0
-          ? `Daily Stipend + ${unlockedMonthlyTiers[unlockedMonthlyTiers.length - 1].name} Monthly Prize`
-          : "Daily Stipend Claimed"
+          ? `Daily Claimed + ${unlockedMonthlyTiers[unlockedMonthlyTiers.length - 1].name}`
+          : "Daily Claimed"
       )
       .setDescription(
         streakPayout.bonusPercent > 0
-          ? `${formatOwnerDisplay(userId)} claimed their Day **${state.dailyStreak}** Gold stipend with a **${multLabel}** streak multiplier!`
-          : `${formatOwnerDisplay(userId)} claimed their 24-hour collector Gold stipend!`
+          ? `${formatOwnerDisplay(userId)} claimed Day **${state.dailyStreak}** daily (**${multLabel}**).`
+          : `${formatOwnerDisplay(userId)} claimed daily stipend.`
       )
-      .addFields(fields)
-      .setFooter({
-        text: "Next daily unlocks in 24h · Earn Tickets via k!vote or Gems · Buy Ink with Gems in k!shop.",
-      });
+      .addFields(fields);
 
     return { embed };
   } catch (err) {
@@ -2043,15 +2075,12 @@ function buildWishlistAddedEmbed(
   const count = getCharacterWishlistCountFromDb(db, character.id);
   return new EmbedBuilder()
     .setColor(added ? EMBED_COLOR_SUCCESS : EMBED_COLOR_PRIMARY)
-    .setTitle(added ? "💖 Added to Wishlist" : "💖 Already on Wishlist")
+    .setTitle(added ? "Added to Wishlist" : "Already on Wishlist")
     .setDescription(
       added
-        ? `${formatOwnerDisplay(userId)} added **${character.name}** *(${character.series})* to their wishlist!\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
-        : `**${character.name}** *(${character.series})* is already on your wishlist.\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Your Wishlist: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
-    )
-    .setFooter({
-      text: `Use ${PREFIX_COMMAND_TOKEN}wl to view your wishlist · Activate a Wishlist Charm for 3× drop weight!`,
-    });
+        ? `${formatOwnerDisplay(userId)} added **${character.name}** (${character.series}) · Wishlists: **${count.toLocaleString()}** · Yours: **${totalWishlisted}**`
+        : `**${character.name}** (${character.series}) is already on your wishlist · Wishlists: **${count.toLocaleString()}**`
+    );
 }
 
 function buildWishlistRemovedEmbed(
@@ -2064,11 +2093,11 @@ function buildWishlistRemovedEmbed(
   const count = getCharacterWishlistCountFromDb(db, character.id);
   return new EmbedBuilder()
     .setColor(removed ? EMBED_COLOR_PRIMARY : EMBED_COLOR_ERROR)
-    .setTitle(removed ? "💔 Removed from Wishlist" : "Not on Wishlist")
+    .setTitle(removed ? "Removed from Wishlist" : "Not on Wishlist")
     .setDescription(
       removed
-        ? `${formatOwnerDisplay(userId)} removed **${character.name}** *(${character.series})* from their wishlist.\n\n♥ **${count.toLocaleString()}** Total Wishlists · 📋 Remaining: **${totalWishlisted}** character${totalWishlisted === 1 ? "" : "s"}`
-        : `**${character.name}** is not currently on your wishlist.`
+        ? `${formatOwnerDisplay(userId)} removed **${character.name}** (${character.series}) · Wishlists: **${count.toLocaleString()}** · Remaining: **${totalWishlisted}**`
+        : `**${character.name}** is not on your wishlist.`
     );
 }
 
@@ -2103,32 +2132,28 @@ export function handleWishlistAddCommand(
 
   const lines = listToDisplay.map((ch, idx) => {
     const count = getCharacterWishlistCountFromDb(db, ch.id);
-    const badge = wishSet.has(ch.id) ? " · ❤️ *Wishlisted*" : "";
-    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}${badge}`;
+    const badge = wishSet.has(ch.id) ? " · Wishlisted" : "";
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** (${ch.series}) · ${count.toLocaleString()}${badge}`;
   });
 
   const intro = !trimmed
-    ? "Choose a character below to add to your wishlist:"
+    ? "Select a character to wishlist:"
     : hasMatches
-      ? `Found **${listToDisplay.length}** match${listToDisplay.length === 1 ? "" : "es"} for \`${trimmed}\`. Pick the character you want to add:`
-      : `No character matched \`${trimmed}\`. Choose from the available roster below:`;
+      ? `Matches for \`${trimmed}\`:`
+      : `No match for \`${trimmed}\`. Select from roster:`;
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
-    .setTitle("💖 Select a Character to Wishlist")
-    .setDescription(`${intro}\n\n${lines.join("\n")}`)
-    .setFooter({
-      text: `Tip: Type a character's full name (e.g. ${PREFIX_COMMAND_TOKEN}wa toji fushiguro) to add instantly.`,
-    });
+    .setTitle("Select a Character to Wishlist")
+    .setDescription(`${intro}\n\n${lines.join("\n")}`);
 
   const selectMenu: DiscordSelectMenuSpec = {
     customId: buildWishlistSelectCustomId("add", userId),
-    placeholder: "Choose a character to wishlist...",
+    placeholder: "Choose a character...",
     options: listToDisplay.map((ch) => ({
       label: ch.name,
       value: ch.id,
-      description: `${ch.series}${wishSet.has(ch.id) ? " · Already wishlisted" : ""}`,
-      emoji: wishSet.has(ch.id) ? "❤️" : "🤍",
+      description: `${ch.series}${wishSet.has(ch.id) ? " · Wishlisted" : ""}`,
     })),
   };
 
@@ -2150,10 +2175,8 @@ export function handleWishlistRemoveCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("💔 Wishlist Empty")
-        .setDescription(
-          `${formatOwnerDisplay(userId)}, you don't have any characters on your wishlist yet.\nRun \`${PREFIX_COMMAND_TOKEN}wa <name>\` or \`/wishlist add\` to add one.`
-        ),
+        .setTitle("Wishlist Empty")
+        .setDescription(`${formatOwnerDisplay(userId)}, your wishlist is empty.`),
     };
   }
 
@@ -2176,27 +2199,26 @@ export function handleWishlistRemoveCommand(
   const listToDisplay = candidates.length > 0 ? candidates : wishlistedChars;
   const lines = listToDisplay.map((ch, idx) => {
     const count = getCharacterWishlistCountFromDb(db, ch.id);
-    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}`;
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** (${ch.series}) · ${count.toLocaleString()}`;
   });
 
   const intro =
     trimmed && candidates.length === 0
-      ? `No wishlisted character matched \`${trimmed}\`. Pick from your wishlist below:`
-      : "Choose a character below to remove from your wishlist:";
+      ? `No match for \`${trimmed}\`. Select from your wishlist:`
+      : "Select a character to remove:";
 
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle("💔 Remove from Wishlist")
+      .setTitle("Remove from Wishlist")
       .setDescription(`${intro}\n\n${lines.join("\n")}`),
     selectMenu: {
       customId: buildWishlistSelectCustomId("remove", userId),
-      placeholder: "Choose a character to remove...",
+      placeholder: "Choose a character...",
       options: listToDisplay.map((ch) => ({
         label: ch.name,
         value: ch.id,
         description: ch.series,
-        emoji: "💔",
       })),
     },
   };
@@ -2220,33 +2242,28 @@ export function handleWishlistListCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("💖 Wishlist · 0 Characters")
-        .setDescription(
-          `${formatOwnerDisplay(userId)}, your wishlist is empty.\nRun \`${PREFIX_COMMAND_TOKEN}wa <name>\` (or just \`${PREFIX_COMMAND_TOKEN}wa\`) to choose characters to wishlist.`
-        ),
+        .setTitle("Wishlist · 0 Characters")
+        .setDescription(`${formatOwnerDisplay(userId)}, your wishlist is empty.`),
     };
   }
 
   const lines = wishlistedChars.map((ch, idx) => {
     const count = getCharacterWishlistCountFromDb(db, ch.id);
-    return `\`${String(idx + 1).padStart(2, " ")}.\` ❤️ **${ch.name}** *(${ch.series})* · ♥ ${count.toLocaleString()}`;
+    return `\`${String(idx + 1).padStart(2, " ")}.\` **${ch.name}** (${ch.series}) · ${count.toLocaleString()}`;
   });
 
   const charmLine =
     charmRemainingMs > 0
-      ? `\n\n🍀 **Wishlist Charm Active** — 3× spawn rate for **${formatDurationMs(charmRemainingMs)}**`
+      ? `\n\nWishlist Charm active — **${formatDurationMs(charmRemainingMs)}**`
       : "";
 
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
       .setTitle(
-        `💖 Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
+        `Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
       )
-      .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`)
-      .setFooter({
-        text: `Use ${PREFIX_COMMAND_TOKEN}wa <name> to add · ${PREFIX_COMMAND_TOKEN}wr <name> to remove`,
-      }),
+      .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`),
   };
 }
 
@@ -3038,22 +3055,18 @@ export function handleWorkCommand(
       bonusBits.push(`+${res.payout.cardBonusGold} Gold from ${res.ownedCardCount} cards`);
     }
     const bonusLine =
-      bonusBits.length > 0 ? `\n✨ **Collection Bonus:** ${bonusBits.join(" · ")}` : "";
+      bonusBits.length > 0 ? `\nCollection Bonus: ${bonusBits.join(" · ")}` : "";
     const workerLine =
       res.workerCount > 0
-        ? `\n💼 **Job Board (${res.workerCount}/5 · ${res.payout.workerEffortTotal.toLocaleString()} Effort):** +${res.payout.workerBonusGold} Gold`
-        : `\n💡 *Assign up to 5 workers with \`${PREFIX_COMMAND_TOKEN}jb auto\` to earn bonus shift Gold!*`;
+        ? `\nJob Board (${res.workerCount}/5 · ${res.payout.workerEffortTotal.toLocaleString()} Effort): +${res.payout.workerBonusGold} Gold`
+        : "";
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
-      .setTitle("💼 Collector Shift Complete")
+      .setTitle("Work Complete")
       .setDescription(
-        `${formatOwnerDisplay(userId)} completed a collector shift!\n\n` +
-          `🪙 **+${res.payout.gold.toLocaleString()} Gold**${bonusLine}${workerLine}`
-      )
-      .setFooter({
-        text: `Next shift ready in ${formatDurationMs(WORK_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm work for a ping`,
-      });
+        `${formatOwnerDisplay(userId)} earned **+${res.payout.gold.toLocaleString()} Gold**.${bonusLine}${workerLine}`
+      );
     return { embed };
   } catch (err) {
     if (err instanceof EconomyError) {
@@ -3066,10 +3079,8 @@ export function handleWorkCommand(
         ephemeral: true,
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_ERROR)
-          .setTitle("⏳ Work Shift On Cooldown")
-          .setDescription(
-            `${err.message}\nNext shift ready in **${formatDurationMs(remaining)}**.\nTip: Run \`${PREFIX_COMMAND_TOKEN}rm work\` to get pinged when ready.`
-          ),
+          .setTitle("Work On Cooldown")
+          .setDescription(`Ready in **${formatDurationMs(remaining)}**.`),
       };
     }
     throw err;
@@ -3086,19 +3097,17 @@ export function handleVoteCommand(
     state.lastVoteAt !== null ? Math.max(0, state.lastVoteAt + VOTE_COOLDOWN_MS - now) : 0;
   const ready = remainingMs === 0;
   const voteUrl = process.env.KAGERA_VOTE_URL?.trim();
-  const voteLinkLine = voteUrl ? `\n🔗 Vote page: ${voteUrl}` : "";
+  const voteLinkLine = voteUrl ? `\nVote page: ${voteUrl}` : "";
 
   const embed = new EmbedBuilder()
     .setColor(ready ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
-    .setTitle("🗳️ Vote for KAGERA · Earn Drop Tickets")
+    .setTitle("Vote")
     .setDescription(
-      `${formatOwnerDisplay(userId)} — **Voting is the only free way to earn Drop Tickets!**\n\n` +
-        `• Reward: 🎟️ **+1 Drop Ticket** every **12 hours**\n` +
-        `• Your Votes: **${state.votesCount.toLocaleString()}** · Tickets Owned: **${state.inventory.tickets.toLocaleString()}**\n` +
-        `• Status: ${ready ? "✅ **Ready to vote & claim!**" : `⏳ Next vote ready in **${formatDurationMs(remainingMs)}**`}` +
+      `${formatOwnerDisplay(userId)} · Reward: **+1 Drop Ticket** every 12h\n` +
+        `Votes: **${state.votesCount.toLocaleString()}** · Tickets: **${state.inventory.tickets.toLocaleString()}**\n` +
+        `Status: ${ready ? "**Ready**" : `Ready in **${formatDurationMs(remainingMs)}**`}` +
         `${voteLinkLine}`
-    )
-    .setFooter({ text: "Need more Tickets or Ink Essence? Spend Gems in k!shop gem_shop." });
+    );
 
   if (!ready) {
     return { embed };
@@ -3109,7 +3118,7 @@ export function handleVoteCommand(
     buttons: [
       {
         customId: `${VOTE_BUTTON_PREFIX}:${userId}:claim`,
-        label: "🗳️ Vote & Claim +1 Ticket",
+        label: "Vote & Claim +1 Ticket",
         disabled: false,
         style: "success",
       },
@@ -3131,20 +3140,18 @@ export function handleVoteButton(
   if (clickerId !== ownerId) {
     return {
       ok: false,
-      ephemeralMessage: `Run \`${PREFIX_COMMAND_TOKEN}vote\` to claim your own vote reward!`,
+      ephemeralMessage: `Run \`${PREFIX_COMMAND_TOKEN}vote\` to claim your own vote.`,
     };
   }
   try {
     const res = claimVoteRewardTx(db, clickerId, now);
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_SUCCESS)
-      .setTitle("🗳️ Vote Reward Claimed!")
+      .setTitle("Vote Claimed")
       .setDescription(
-        `Thank you for voting, ${formatOwnerDisplay(clickerId)}!\n\n` +
-          `Granted: 🎟️ **+${res.granted.tickets ?? 1} Drop Ticket**\n` +
-          `Total Votes: **${res.votesCount.toLocaleString()}** · Drop Tickets: **${res.state.inventory.tickets.toLocaleString()}**`
-      )
-      .setFooter({ text: "You can vote again in 12h 0m 0s." });
+        `${formatOwnerDisplay(clickerId)} received **+${res.granted.tickets ?? 1} Drop Ticket**.\n` +
+          `Votes: **${res.votesCount.toLocaleString()}** · Tickets: **${res.state.inventory.tickets.toLocaleString()}**`
+      );
     return { ok: true, reply: { embed } };
   } catch (err) {
     if (err instanceof EconomyError) {
@@ -3166,13 +3173,10 @@ export function handleMinigameCommand(
     const optionLines = res.challenge.options.map((opt, idx) => `**${letters[idx]}.** ${opt}`);
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle(res.resumed ? "🎮 Minigame (Active Challenge)" : "🎮 KAGERA Anime Trivia")
+      .setTitle(res.resumed ? "Minigame (Active)" : "Minigame")
       .setDescription(
         `${formatOwnerDisplay(userId)}\n\n${res.challenge.prompt}\n\n${optionLines.join("\n")}`
-      )
-      .setFooter({
-        text: "Win: +120 Gold · Participation: +25 Gold",
-      });
+      );
 
     const buttons: DiscordButtonSpec[] = res.challenge.options.map((opt, idx) => ({
       customId: buildMinigameButtonCustomId(userId, idx),
@@ -3193,10 +3197,8 @@ export function handleMinigameCommand(
         ephemeral: true,
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_ERROR)
-          .setTitle("⏳ Minigame On Cooldown")
-          .setDescription(
-            `${err.message}\nNext minigame ready in **${formatDurationMs(remaining)}**.\nTip: Run \`${PREFIX_COMMAND_TOKEN}rm mg\` to get pinged when ready.`
-          ),
+          .setTitle("Minigame On Cooldown")
+          .setDescription(`Ready in **${formatDurationMs(remaining)}**.`),
       };
     }
     throw err;
@@ -3216,29 +3218,24 @@ export function handleMinigameButton(
   if (actorUserId !== parsed.userId) {
     return {
       ok: false,
-      ephemeralMessage: `Only the player who started this minigame can answer! Run \`${PREFIX_COMMAND_TOKEN}mg\` to play your own.`,
+      ephemeralMessage: `Only the player who started this minigame can answer.`,
     };
   }
 
   try {
     const res = answerMinigameTx(db, actorUserId, parsed.choiceIndex, now);
     const rewardParts: string[] = [];
-    if (res.granted.gold) rewardParts.push(`🪙 **+${res.granted.gold} Gold**`);
-    if (res.granted.ink_essence) rewardParts.push(`🖋️ **+${res.granted.ink_essence} Ink Essence**`);
-    if (res.granted.tickets) rewardParts.push(`🎟️ **+${res.granted.tickets} Drop Ticket**`);
+    if (res.granted.gold) rewardParts.push(`**+${res.granted.gold} Gold**`);
+    if (res.granted.ink_essence) rewardParts.push(`**+${res.granted.ink_essence} Ink Essence**`);
+    if (res.granted.tickets) rewardParts.push(`**+${res.granted.tickets} Drop Ticket**`);
 
     const embed = new EmbedBuilder()
       .setColor(res.correct ? EMBED_COLOR_SUCCESS : EMBED_COLOR_ERROR)
-      .setTitle(res.correct ? "🎉 Correct Answer!" : "❌ Not Quite!")
+      .setTitle(res.correct ? "Correct" : "Incorrect")
       .setDescription(
-        `${formatOwnerDisplay(actorUserId)}\n\n` +
-          `${res.prompt}\n` +
-          `Your pick: **${res.selectedOption}**${res.correct ? "" : `\nCorrect answer: **${res.correctOption}**`}\n\n` +
+        `${formatOwnerDisplay(actorUserId)} · ${res.selectedOption}${res.correct ? "" : ` (Answer: **${res.correctOption}**)`}\n` +
           `Rewards: ${rewardParts.join(" · ")}`
-      )
-      .setFooter({
-        text: `Next minigame ready in ${formatDurationMs(MINIGAME_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm mg for a ping`,
-      });
+      );
 
     return { ok: true, reply: { embed } };
   } catch (err) {
@@ -3301,6 +3298,7 @@ export type ParsedPrefixCommand =
   | { command: "inventory"; tab: InventoryTab }
   | { command: "daily" }
   | { command: "vote" }
+  | { command: "event" }
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
   | { command: "wishlist_list" }
@@ -3494,7 +3492,7 @@ export function parsePrefixCommand(
   const trimmed = rawContent.trim();
   if (trimmed.length < normalizedPrefix.length + 1 || trimmed.length > 256) return null;
 
-  const pattern = new RegExp(`^${escapeRegexLiteral(normalizedPrefix)}([a-z]+)(?:\\s+([\\s\\S]*))?$`, "i");
+  const pattern = new RegExp(`^${escapeRegexLiteral(normalizedPrefix)}([a-z][a-z0-9]*)(?:\\s+([\\s\\S]*))?$`, "i");
   const match = pattern.exec(trimmed);
   if (!match) return null;
 
@@ -3583,6 +3581,10 @@ export function parsePrefixCommand(
     case "vote":
     case "vt":
       return { command: "vote" };
+    case "event":
+    case "limited":
+    case "dec2026":
+      return { command: "event" };
     case "wa":
     case "wishadd":
     case "wish":
@@ -3785,6 +3787,11 @@ export async function handlePrefixMessage(
       return handleDailyCommand(db, userId, options.now);
     case "vote":
       return handleVoteCommand(db, userId, options.now);
+    case "event":
+      return handleLimitedEventCommand(db, userId, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":

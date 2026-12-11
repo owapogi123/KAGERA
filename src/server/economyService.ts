@@ -1,5 +1,13 @@
 import crypto from "node:crypto";
-import { CHARACTERS, type CharacterDef } from "../web/data/characters";
+import {
+  ALL_CHARACTERS,
+  CHARACTERS,
+  type CharacterDef,
+  KAGERA_DEC_2026_ID,
+  getCharacterById,
+  getLimitedCharacterById,
+  isLimitedEditionActive,
+} from "../web/data/characters";
 import {
   AURAS,
   FRAMES,
@@ -76,7 +84,7 @@ export const DEFAULT_PLAYER_ID =
 /** Multiplayer grab-fight & dropper priority window in milliseconds (2.5s) */
 export const DROP_CONTEST_WINDOW_MS = 2_500;
 
-const VALID_CHARACTER_IDS = new Set(CHARACTERS.map((c) => c.id));
+const VALID_CHARACTER_IDS = new Set(ALL_CHARACTERS.map((c) => c.id));
 const VALID_FRAME_IDS = new Set<string>(FRAMES.map((f) => f.id));
 const VALID_MORPH_IDS = new Set<string>(MORPHS.map((m) => m.id));
 const VALID_AURA_IDS = new Set<string>(AURAS.map((a) => a.id));
@@ -611,6 +619,11 @@ export function getFullState(
     now
   );
 
+  const limitedClaimRows = db
+    .prepare(`SELECT event_id FROM limited_claims WHERE user_id = ?`)
+    .all(userId) as { event_id: string }[];
+  const claimedLimitedIds = limitedClaimRows.map((r) => r.event_id);
+
   return {
     serverNow: now,
     lastDailyAt: user.last_daily_at,
@@ -640,7 +653,74 @@ export function getFullState(
     rosterArtUrls,
     rosterArtCrops,
     jobBoardSlots,
+    claimedLimitedIds,
   };
+}
+
+export function claimLimitedCardTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  eventId: string = KAGERA_DEC_2026_ID,
+  now: number = Date.now(),
+  randomFn: () => number = Math.random
+): { state: GachaState; card: OwnedCard; character: CharacterDef } {
+  const char = getLimitedCharacterById(eventId);
+  if (!char || !char.limitedEdition) {
+    throw new EconomyError(404, `Unknown limited edition event "${eventId}".`);
+  }
+  if (!isLimitedEditionActive(char, now)) {
+    const label = char.limitedEdition.editionLabel;
+    if (now < char.limitedEdition.startsAt) {
+      throw new EconomyError(400, `The ${label} Limited Edition card is not open yet.`);
+    }
+    throw new EconomyError(
+      400,
+      `The ${label} Limited Edition claim window has ended and is no longer obtainable.`
+    );
+  }
+
+  let mintedCode = "";
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+
+    const existing = db
+      .prepare(`SELECT card_code FROM limited_claims WHERE user_id = ? AND event_id = ?`)
+      .get(userId, eventId) as { card_code: string } | undefined;
+    if (existing) {
+      throw new EconomyError(
+        400,
+        `You already claimed the ${char.limitedEdition!.editionLabel} Limited Edition ${char.name} card ([${existing.card_code}]).`
+      );
+    }
+
+    const totalDrops = getGlobalDropsIssued(db);
+    const usedCodes = getUsedCardCodes(db);
+    mintedCode = generateUniqueCardCode(usedCodes, totalDrops, randomFn);
+    const nextDrops = totalDrops + 1;
+    setGlobalDropsIssued(db, nextDrops);
+
+    // Internal print_number=1 and stars=5 satisfy DB checks; limitedEdition.hideStarsAndPrint
+    // hides both stars and print number across card rendering, Discord embeds, and Web UI.
+    db.prepare(
+      `INSERT INTO cards
+         (code, owner_id, character_id, print_number, stars, is_natural_mint, frame_instance_id, morph_preset_id, aura_instance_id, art_finish, custom_portrait_url, dropped_at, dropped_by, grabbed_by, grabbed_at)
+       VALUES (?, ?, ?, 1, 5, 1, NULL, 'default_silver', NULL, ?, NULL, ?, ?, ?, ?)`
+    ).run(mintedCode, userId, char.id, DEFAULT_ART_FINISH, now, userId, userId, now);
+
+    db.prepare(
+      `INSERT INTO limited_claims (user_id, event_id, card_code, claimed_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(userId, eventId, mintedCode, now);
+  });
+
+  tx();
+  const state = getFullState(db, userId, now);
+  const card = state.cards.find((c) => c.code === mintedCode);
+  if (!card) {
+    throw new EconomyError(500, "Failed to read newly claimed limited edition card.");
+  }
+  return { state, card, character: char };
 }
 
 export function claimDailyReward(
@@ -1139,13 +1219,20 @@ export function upgradeCardStarTx(
   const tx = db.transaction(() => {
     ensureUserExists(db, userId, now);
     const row = db
-      .prepare(`SELECT code, stars, is_natural_mint FROM cards WHERE code = ? AND owner_id = ?`)
+      .prepare(`SELECT code, character_id, stars, is_natural_mint FROM cards WHERE code = ? AND owner_id = ?`)
       .get(code, userId) as
-      | { code: string; stars: number; is_natural_mint: number }
+      | { code: string; character_id: string; stars: number; is_natural_mint: number }
       | undefined;
 
     if (!row) {
       throw new EconomyError(404, `Card [${code}] not found.`);
+    }
+
+    if (getCharacterById(row.character_id).limitedEdition?.hideStarsAndPrint) {
+      throw new EconomyError(
+        400,
+        `Card [${code}] is a Limited Edition card without star tiers and cannot be polished.`
+      );
     }
 
     const cost = getStarUpgradeCost(row.stars as StarTier);

@@ -156,8 +156,8 @@ export function handleLockCommand(
         .setTitle(locked ? "Card Locked" : "Card Unlocked")
         .setDescription(
           locked
-            ? `🔒 Locked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.\nThis card is now protected from burning, trading, gifting, and Marketplace listings.`
-            : `🔓 Unlocked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.`
+            ? `Locked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.`
+            : `Unlocked **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.`
         ),
     };
   } catch (err) {
@@ -185,8 +185,8 @@ export function handleTagCommand(
         .setTitle(tag ? "Card Tagged" : "Card Tag Cleared")
         .setDescription(
           tag
-            ? `🏷️ Tagged **${ch.name}** \`[${card.code}]\` with \`#${tag}\`.\nFilter your collection with \`k!c tag:${tag}\`.`
-            : `Cleared the tag from **${ch.name}** \`[${card.code}]\`.`
+            ? `Tagged **${ch.name}** \`[${card.code}]\` with \`#${tag}\`.`
+            : `Cleared tag from **${ch.name}** \`[${card.code}]\`.`
         ),
     };
   } catch (err) {
@@ -261,22 +261,21 @@ export function handleJobBoardCommand(
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
-    .setTitle(`💼 Job Board · ${jb.assignedCount}/${JOB_BOARD_SLOT_COUNT} Workers`)
+    .setTitle(`Job Board · ${jb.assignedCount}/${JOB_BOARD_SLOT_COUNT}`)
     .setDescription(desc)
     .addFields(
       { name: "Team Effort", value: `**${jb.totalEffort.toLocaleString()}** Effort`, inline: true },
       {
-        name: "Worker Shift Bonus",
+        name: "Shift Bonus",
         value: `+${jb.projectedPayout.workerBonusGold} Gold · +${jb.projectedPayout.workerBonusInk} Ink`,
         inline: true,
       },
       {
-        name: "Projected k!work Payout",
-        value: `🪙 **${jb.projectedPayout.gold} Gold** · 🖋️ **${jb.projectedPayout.inkEssence} Ink Essence**`,
+        name: "Projected Work Payout",
+        value: `**${jb.projectedPayout.gold} Gold** · **${jb.projectedPayout.inkEssence} Ink Essence**`,
         inline: false,
       }
-    )
-    .setFooter({ text: "Use k!jb auto · k!jb set <1-5> <code> · k!jb remove <1-5>" });
+    );
 
   return { embed };
 }
@@ -327,20 +326,20 @@ export function handleGiveCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("🎁 Card Gifted")
+          .setTitle("Card Gifted")
           .setDescription(
-            `${formatOwner(senderId)} gifted **${ch.name}** \`[${result.card.code}]\` · #${result.card.printNumber} · ${formatStars(result.card.stars)} to ${formatOwner(targetUserId)}!`
+            `${formatOwner(senderId)} gifted **${ch.name}** \`[${result.card.code}]\` · #${result.card.printNumber} · ${formatStars(result.card.stars)} to ${formatOwner(targetUserId)}.`
           ),
       };
     }
 
-    const label = result.kind === "gold" ? "🪙 Gold" : "🎟️ Drop Tickets";
+    const label = result.kind === "gold" ? "Gold" : "Drop Tickets";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🎁 Gift Sent")
+        .setTitle("Gift Sent")
         .setDescription(
-          `${formatOwner(senderId)} gifted **${(result.amount ?? 0).toLocaleString()} ${label}** to ${formatOwner(targetUserId)}!`
+          `${formatOwner(senderId)} gifted **${(result.amount ?? 0).toLocaleString()} ${label}** to ${formatOwner(targetUserId)}.`
         ),
     };
   } catch (err) {
@@ -348,24 +347,6 @@ export function handleGiveCommand(
     throw err;
   }
 }
-
-const TRADE_ITEM_EMOJI: Readonly<Record<ItemSlug, string>> = {
-  gold: "🪙",
-  tickets: "🎟️",
-  gems: "💎",
-  ink_essence: "🖋️",
-  dust_1: "✨",
-  dust_2: "✨",
-  dust_3: "✨",
-  dust_4: "✨",
-  dust_5: "✨",
-  morph_vial_standard: "🧪",
-  morph_vial_mystic: "🧪",
-  aura_scroll: "📜",
-  swap_orb: "🔮",
-  drop_pass: "🎫",
-  wishlist_charm: "💖",
-};
 
 function formatTradeSideOffer(
   db: KageraDatabase,
@@ -393,22 +374,21 @@ function formatTradeSideOffer(
   }
   if (gold > 0) {
     offerCount += 1;
-    lines.push(`• 🪙 **${gold.toLocaleString()} Gold**`);
+    lines.push(`• **${gold.toLocaleString()} Gold**`);
   }
   if (tickets > 0) {
     offerCount += 1;
-    lines.push(`• 🎟️ **${tickets} Drop Ticket${tickets === 1 ? "" : "s"}**`);
+    lines.push(`• **${tickets} Drop Ticket${tickets === 1 ? "" : "s"}**`);
   }
   for (const [slug, qty] of Object.entries(items) as [ItemSlug, number][]) {
     if (!qty || qty <= 0) continue;
     offerCount += 1;
     const meta = ITEM_CATALOG_MAP[slug];
-    const emoji = TRADE_ITEM_EMOJI[slug] ?? "📦";
-    lines.push(`• ${emoji} **${qty.toLocaleString()}× ${meta.name}**`);
+    lines.push(`• **${qty.toLocaleString()}× ${meta.name}**`);
   }
 
-  if (offerCount === 0) lines.push("*Nothing offered yet*");
-  lines.push(confirmed ? "\n✅ **Confirmed**" : "\n⏳ *Waiting for confirmation*");
+  if (offerCount === 0) lines.push("*Nothing offered*");
+  lines.push(confirmed ? "\n**Confirmed**" : "\n*Waiting*");
   return lines.join("\n");
 }
 
@@ -419,10 +399,10 @@ function buildTradeReply(
 ): DiscordCommandReply {
   const title =
     trade.status === "completed"
-      ? "🤝 Trade Completed"
+      ? "Trade Completed"
       : trade.status === "cancelled"
         ? "Trade Cancelled"
-        : `🤝 Trade Window · \`${trade.id}\``;
+        : `Trade · \`${trade.id}\``;
   const color =
     trade.status === "completed"
       ? EMBED_COLOR_SUCCESS
@@ -785,9 +765,9 @@ export function handleTradeButton(
 
 function buildShopTabButtons(userId: string, active: ShopSectionTab): DiscordButtonSpec[] {
   const tabs: { id: ShopSectionTab; label: string }[] = [
-    { id: "gems", label: "💎 Gems ($)" },
-    { id: "gem_shop", label: "🎟️ Ink & Tickets" },
-    { id: "frames", label: "Frames" },
+    { id: "gems", label: "Gems ($)" },
+    { id: "gem_shop", label: "Ink & Tickets" },
+    { id: "frames", label: "Frames (Gems)" },
     { id: "consumables", label: "Vials & Orbs" },
     { id: "boosters", label: "Boosters" },
   ];
@@ -833,25 +813,24 @@ export function handleShopCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
-  const balanceLine = `Your Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 💎 **${state.inventory.gems.toLocaleString()} Gems** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink** · 🎟️ **${state.inventory.tickets.toLocaleString()} Tickets**`;
+  const balanceLine = `Balance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`;
 
   if (section === "gems") {
     const storeUrl = process.env.KAGERA_STORE_URL?.trim();
     const packLines = GEM_STORE_PACKS.map((pack) => {
-      const badge = pack.bonusLabel ? ` *(${pack.bonusLabel})*` : "";
-      return `• 💎 **${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel} USD\`${badge}\n  ${pack.description}`;
+      const badge = pack.bonusLabel ? ` (${pack.bonusLabel})` : "";
+      return `• **${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel} USD\`${badge}`;
     });
     const checkoutHint = storeUrl
-      ? `Purchase Gems with real money (USD) at ${storeUrl}`
-      : "Purchase Gems with real money (USD) in the **KAGERA Web Shop → Gem Store**.";
+      ? `Checkout (USD): ${storeUrl}`
+      : "Buy Gems (USD) in the **KAGERA Web Shop → Gem Store**.";
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
-      .setTitle("💎 KAGERA Shop · Gem Store (Real Money · USD)")
+      .setTitle("Shop · Gem Store (USD)")
       .setDescription(
-        `${balanceLine}\n\n${packLines.join("\n\n")}\n\n💳 ${checkoutHint}\nℹ️ *Ink Essence is Gems-only. Drop Tickets come only from \`k!vote\` (every 12h) or Gems.*`
-      )
-      .setFooter({ text: "Switch to 🎟️ Ink & Tickets to spend Gems, or run k!vote for a free Drop Ticket." });
+        `${balanceLine}\n\n${packLines.join("\n")}\n\n${checkoutHint}\nFrames & Ink are Gems-only. Tickets come from \`k!vote\` or Gems.`
+      );
 
     return {
       embed,
@@ -862,28 +841,21 @@ export function handleShopCommand(
   const items = SHOP_CATALOG.filter((item) => item.section === section);
   const sectionLabel =
     section === "gem_shop"
-      ? "Ink Essence & Drop Tickets (Gems Only)"
+      ? "Ink & Tickets (Gems)"
       : section === "frames"
-        ? "Collector Frames"
+        ? "Frames (Gems)"
         : section === "consumables"
-          ? "Morph Vials, Aura Scrolls & Swap Orbs"
-          : "Drop Passes & Wishlist Charms";
+          ? "Vials & Orbs"
+          : "Boosters";
 
   const lines = items.map(
-    (item) =>
-      `• **${item.name}** — \`${formatShopCosts(item)}\`\n  ${item.description}\n  Buy: \`k!buy ${item.id}\``
+    (item) => `• **${item.name}** — \`${formatShopCosts(item)}\` (\`k!buy ${item.id}\`)`
   );
-
-  const footerNote =
-    section === "gem_shop"
-      ? "Ink Essence is Gems-only · Drop Tickets can also be earned free via k!vote every 12h."
-      : "Run k!buy <item name or id> to purchase immediately.";
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
-    .setTitle(`🛒 KAGERA Shop · ${sectionLabel}`)
-    .setDescription(`${balanceLine}\n\n${lines.join("\n\n")}`)
-    .setFooter({ text: footerNote });
+    .setTitle(`Shop · ${sectionLabel}`)
+    .setDescription(`${balanceLine}\n\n${lines.join("\n")}`);
 
   return {
     embed,
@@ -948,11 +920,10 @@ export function handleBuyCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_GOLD)
-        .setTitle(`💎 Real-Money Checkout · ${gemPack.name}`)
+        .setTitle(`Gem Checkout · ${gemPack.name}`)
         .setDescription(
-          `**${gemPack.gems.toLocaleString()} Gems** costs **${gemPack.priceUsdLabel} USD** (real money) and cannot be claimed for free in chat.\n\n💳 ${checkoutNote}`
-        )
-        .setFooter({ text: "Once Gems are credited, spend them in k!shop gem_shop for Ink Essence or Drop Tickets." }),
+          `**${gemPack.gems.toLocaleString()} Gems** costs **${gemPack.priceUsdLabel} USD**.\n\n${checkoutNote}`
+        ),
     };
   }
 
@@ -960,20 +931,20 @@ export function handleBuyCommand(
   if (!matched) {
     return errReply(
       "Item Not Found",
-      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`. Run \`k!shop\` to see available items.`
+      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`.`
     );
   }
   try {
     const { state, createdInstanceId } = purchaseShopItemTx(db, userId, matched.id, now);
     const extra = createdInstanceId
-      ? `\nMinted physical frame instance \`${createdInstanceId}\` — equip it with \`k!useframe <code>\`.`
+      ? `\nInstance \`${createdInstanceId}\` added.`
       : "";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🛒 Purchase Complete")
+        .setTitle("Purchase Complete")
         .setDescription(
-          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`!${extra}\n\nRemaining Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 💎 **${state.inventory.gems.toLocaleString()} Gems** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink** · 🎟️ **${state.inventory.tickets.toLocaleString()} Tickets**`
+          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`.${extra}\nBalance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`
         ),
     };
   } catch (err) {
@@ -990,7 +961,7 @@ export function handleUpgradeCommand(
 ): DiscordCommandReply {
   const cleaned = rawCode.trim();
   if (!cleaned) {
-    return errReply("Missing Code", "Specify a card code to polish (e.g. `k!upgrade k7m`).");
+    return errReply("Missing Code", "Specify a card code (e.g. `k!upgrade k7m`).");
   }
   const existing = getCardByCode(db, cleaned);
   if (!existing || existing.ownerId !== userId) {
@@ -998,7 +969,7 @@ export function handleUpgradeCommand(
   }
   const cost = getStarUpgradeCost(existing.card.stars);
   if (!cost) {
-    return errReply("Already Max Stars", `Card [${existing.card.code}] is already at 5★ quality.`);
+    return errReply("Already Max Stars", `Card [${existing.card.code}] is already 5★.`);
   }
 
   try {
@@ -1007,19 +978,19 @@ export function handleUpgradeCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_GOLD)
-        .setTitle("✨ Card Star Quality Polished")
+        .setTitle("Card Polished")
         .setDescription(
-          `Polished **${ch.name}** \`[${card.code}]\` from **${cost.fromStars}★** to **${card.stars}★ ${getStarLabel(card.stars, card.isNaturalMint)}**!`
+          `Polished **${ch.name}** \`[${card.code}]\` from **${cost.fromStars}★** to **${card.stars}★**.`
         )
         .addFields(
           {
-            name: "Materials Spent",
+            name: "Spent",
             value: `${cost.gold} Gold · ${cost.dustQty}× ${ITEM_CATALOG_MAP[cost.dustSlug].shortName}${cost.inkEssence > 0 ? ` · ${cost.inkEssence} Ink` : ""}`,
             inline: false,
           },
           {
-            name: "Remaining Balance",
-            value: `🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**`,
+            name: "Balance",
+            value: `**${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.ink_essence.toLocaleString()} Ink**`,
             inline: false,
           }
         ),
@@ -1229,16 +1200,16 @@ export async function handleFrameCommand(
       ephemeral: true,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("🖼️ Frame Preview")
+        .setTitle("Frame Preview")
         .setDescription(
-          `Preview how a frame fits any card without consuming it:\n\`${prefix}frame <code> <frame name>\`\n\n**Available Frames:**\n${formatFrameCatalogSummary()}\n\nReady to apply a frame you own? Use \`${prefix}uf <code> <frame name>\` (with Apply / Cancel confirmation).`
+          `\`${prefix}frame <code> <frame name>\`\n\n**Frames:**\n${formatFrameCatalogSummary()}`
         ),
     };
   }
 
   const existing = getCardByCode(db, code);
   if (!existing) {
-    return errReply("Card Not Found", `No card with code \`[${code}]\` exists in the KAGERA vault.`);
+    return errReply("Card Not Found", `Card \`[${code}]\` not found.`);
   }
 
   const state = getFullState(db, userId, now);
@@ -1250,7 +1221,6 @@ export async function handleFrameCommand(
   let matchedFrame: FrameOption | null = null;
 
   if (query) {
-    // Allow matching by owned cosmetic instance ID too
     const ownedById = unequippedFrames.find(
       (inst) => inst.id.toLowerCase() === query.toLowerCase()
     );
@@ -1263,12 +1233,10 @@ export async function handleFrameCommand(
     if (!matchedFrame) {
       return errReply(
         "Frame Not Found",
-        `No frame matched \`${query}\`.\n\n**Available Frames to Preview:**\n${formatFrameCatalogSummary()}`
+        `No frame matched \`${query}\`.\n\n**Frames:**\n${formatFrameCatalogSummary()}`
       );
     }
   } else {
-    // Blank frame query: auto-preview their first unequipped frame if they own one,
-    // otherwise show available frames to preview
     if (unequippedFrames.length > 0) {
       matchedFrame = FRAMES.find((f) => f.id === unequippedFrames[0].presetId) ?? null;
     }
@@ -1277,9 +1245,9 @@ export async function handleFrameCommand(
         ephemeral: true,
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_PRIMARY)
-          .setTitle(`🖼️ Frame Preview · [${existing.card.code}]`)
+          .setTitle(`Frame Preview · [${existing.card.code}]`)
           .setDescription(
-            `Choose a frame to preview on \`[${existing.card.code}]\`:\n\n${formatFrameCatalogSummary()}\n\nExample: \`${prefix}frame ${existing.card.code} bracket\` or \`${prefix}frame ${existing.card.code} gold\``
+            `Select a frame for \`[${existing.card.code}]\`:\n\n${formatFrameCatalogSummary()}`
           ),
       };
     }
@@ -1305,28 +1273,27 @@ export async function handleFrameCommand(
 
   let statusLine: string;
   if (matchedFrame.id === "common_silver") {
-    statusLine = "Base borderless look (no collector frame equipped).";
+    statusLine = "Base borderless frame.";
   } else if (!isCardOwner) {
-    statusLine = `Previewing on ${formatOwner(existing.ownerId)}'s card. You can only apply frames to cards you own.`;
+    statusLine = `Preview on ${formatOwner(existing.ownerId)}'s card.`;
   } else if (ownedCount > 0) {
-    statusLine = `✅ You own **${ownedCount}** unequipped copy — run \`${prefix}uf ${existing.card.code} ${shortKw}\` to apply it!`;
+    statusLine = `Owned (${ownedCount}) · \`${prefix}uf ${existing.card.code} ${shortKw}\``;
   } else {
     const costText = formatShopCostForFrame(matchedFrame.id);
     statusLine = costText
-      ? `🛒 Not in your inventory yet — craft it for ${costText} with \`${prefix}buy ${shortKw}\`, then run \`${prefix}uf ${existing.card.code} ${shortKw}\`.`
-      : `🛒 Not in your inventory yet — craft it in \`${prefix}shop frames\`.`;
+      ? `Not owned · ${costText} (\`${prefix}buy ${shortKw}\`)`
+      : `Not owned · Gems-only (\`${prefix}shop frames\`)`;
   }
+
+  const cardLine = ch.limitedEdition?.hideStarsAndPrint
+    ? `**${ch.name}** \`[${existing.card.code}]\` · ${ch.limitedEdition.editionLabel}`
+    : `**${ch.name}** \`[${existing.card.code}]\` · #${existing.card.printNumber} · ${formatStars(existing.card.stars)}`;
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
-    .setTitle(`🖼️ Frame Preview — ${matchedFrame.name}`)
-    .setDescription(
-      `**${ch.name}** \`[${existing.card.code}]\` · **#${existing.card.printNumber}** · ${formatStars(existing.card.stars)}\n*${matchedFrame.tagline}*\n\n${statusLine}`
-    )
-    .setImage(`attachment://${attachment.filename}`)
-    .setFooter({
-      text: `Preview only — nothing was applied or consumed. Use ${prefix}useframe (${prefix}uf) to apply with confirmation.`,
-    });
+    .setTitle(`Frame Preview — ${matchedFrame.name}`)
+    .setDescription(`${cardLine}\n${statusLine}`)
+    .setImage(`attachment://${attachment.filename}`);
 
   return {
     embed,
@@ -1393,25 +1360,22 @@ export async function handleUseFrameCommand(
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle("🖼️ Confirm Remove Frame")
+      .setTitle("Confirm Remove Frame")
       .setDescription(
-        `Remove **${currentFrameDef.name}** from **${ch.name}** \`[${existing.card.code}]\`?\n\n• **Cost:** 1× Swap Orb (you own **${state.inventory.swap_orb}**)\n• The frame will return to your Cosmetics inventory unequipped.`
+        `Remove **${currentFrameDef.name}** from **${ch.name}** \`[${existing.card.code}]\`? (1× Swap Orb)`
       )
-      .setImage(`attachment://${attachment.filename}`)
-      .setFooter({ text: "Click Remove Frame to confirm or Cancel to keep your current frame." });
+      .setImage(`attachment://${attachment.filename}`);
 
     const buttons: DiscordButtonSpec[] = [
       {
         customId: buildUseFrameCustomId("remove", userId, existing.card.code, "remove"),
         label: "Remove Frame",
-        emoji: "🗑️",
         disabled: false,
         style: "danger",
       },
       {
         customId: buildUseFrameCustomId("cancel", userId, existing.card.code, "remove"),
         label: "Cancel",
-        emoji: "✖️",
         disabled: false,
         style: "secondary",
       },
@@ -1427,7 +1391,7 @@ export async function handleUseFrameCommand(
   if (unequippedFrames.length === 0) {
     return errReply(
       "No Unequipped Frames",
-      `You don't have any unequipped frames in your inventory. Craft one in \`${prefix}shop frames\` — or preview how frames look first with \`${prefix}frame ${existing.card.code} <name>\`!`
+      `You don't have any unequipped frames in your inventory. Buy one with Gems in \`${prefix}shop frames\` — or preview how frames look first with \`${prefix}frame ${existing.card.code} <name>\`!`
     );
   }
 
@@ -1451,7 +1415,7 @@ export async function handleUseFrameCommand(
         if (matchedAnyDef) {
           return errReply(
             "Frame Not Owned",
-            `You don't own an unequipped **${matchedAnyDef.name}** yet.\nCraft one in \`${prefix}shop frames\`, or use one of your unequipped frames: ${avail}`
+            `You don't own an unequipped **${matchedAnyDef.name}** yet.\nBuy one with Gems in \`${prefix}shop frames\`, or use one of your unequipped frames: ${avail}`
           );
         }
         return errReply(
@@ -1486,30 +1450,29 @@ export async function handleUseFrameCommand(
   );
 
   const replaceNote = replacingExisting
-    ? `\n• ⚠️ Replaces currently equipped **${FRAMES.find((f) => f.id === existing.card.cosmetics.frame)?.name ?? "Frame"}** (uses **1× Swap Orb**, you own **${state.inventory.swap_orb}**).`
-    : `\n• **Cost:** Free to equip (binds this frame instance to \`[${existing.card.code}]\`).`;
+    ? `\nReplaces **${FRAMES.find((f) => f.id === existing.card.cosmetics.frame)?.name ?? "Frame"}** (1× Swap Orb).`
+    : "";
+
+  const applyCardLine = ch.limitedEdition?.hideStarsAndPrint
+    ? `**${ch.name}** \`[${existing.card.code}]\` · ${ch.limitedEdition.editionLabel}`
+    : `**${ch.name}** \`[${existing.card.code}]\` · #${existing.card.printNumber} · ${formatStars(existing.card.stars)}`;
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
-    .setTitle("🖼️ Confirm Apply Frame")
-    .setDescription(
-      `Apply **${targetFrameDef.name}** onto **${ch.name}** \`[${existing.card.code}]\` · **#${existing.card.printNumber}** · ${formatStars(existing.card.stars)}?${replaceNote}`
-    )
-    .setImage(`attachment://${attachment.filename}`)
-    .setFooter({ text: "Click Apply Frame to confirm or Cancel to abort." });
+    .setTitle("Confirm Apply Frame")
+    .setDescription(`Apply **${targetFrameDef.name}** to ${applyCardLine}?${replaceNote}`)
+    .setImage(`attachment://${attachment.filename}`);
 
   const buttons: DiscordButtonSpec[] = [
     {
       customId: buildUseFrameCustomId("apply", userId, existing.card.code, chosen.id),
       label: "Apply Frame",
-      emoji: "✅",
       disabled: false,
       style: "success",
     },
     {
       customId: buildUseFrameCustomId("cancel", userId, existing.card.code, chosen.id),
       label: "Cancel",
-      emoji: "✖️",
       disabled: false,
       style: "secondary",
     },
@@ -1581,9 +1544,9 @@ export async function handleUseFrameButton(
         : undefined;
       const embed = new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🖼️ Frame Removed")
+        .setTitle("Frame Removed")
         .setDescription(
-          `Unbound the frame from **${ch.name}** \`[${card.code}]\` using **1× Swap Orb**. The frame is back in your Cosmetics inventory.`
+          `Removed frame from **${ch.name}** \`[${card.code}]\` (1× Swap Orb).`
         );
       if (attachment) {
         embed.setImage(`attachment://${attachment.filename}`);
@@ -1624,13 +1587,14 @@ export async function handleUseFrameButton(
         )
       : undefined;
 
+    const appliedLine = ch.limitedEdition?.hideStarsAndPrint
+      ? `**${ch.name}** \`[${card.code}]\` · ${ch.limitedEdition.editionLabel}`
+      : `**${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}`;
+
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_SUCCESS)
-      .setTitle("🖼️ Frame Applied!")
-      .setDescription(
-        `Applied **${frameDef.name}** onto **${ch.name}** \`[${card.code}]\` · **#${card.printNumber}** · ${formatStars(card.stars)}!`
-      )
-      .setFooter({ text: `Run /view ${card.code} anytime to showcase your framed card.` });
+      .setTitle("Frame Applied")
+      .setDescription(`Applied **${frameDef.name}** to ${appliedLine}.`);
 
     if (attachment) {
       embed.setImage(`attachment://${attachment.filename}`);
@@ -1662,7 +1626,7 @@ export function handleMorphCommand(
   const query = rawMorphQuery.trim().toLowerCase();
   if (!code || !query) {
     const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
-    return errReply("Morph Usage", `Use \`k!morph <code> <preset>\`.\nAvailable morphs: ${names}`);
+    return errReply("Morph Usage", `Use \`k!morph <code> <preset>\`.\nMorphs: ${names}`);
   }
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
@@ -1688,10 +1652,8 @@ export function handleMorphCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🧪 Color Morph Applied")
-        .setDescription(
-          `Applied **${matched.name}** morph to \`[${existing.card.code}]\`! Run \`k!v ${existing.card.code}\` to see the new trim.`
-        ),
+        .setTitle("Morph Applied")
+        .setDescription(`Applied **${matched.name}** to \`[${existing.card.code}]\`.`),
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Morph Error", err.message);
@@ -1723,8 +1685,8 @@ export function handleAuraCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("✨ Aura Unbound")
-          .setDescription(`Unbound the aura from \`[${existing.card.code}]\` using 1 Swap Orb.`),
+          .setTitle("Aura Unbound")
+          .setDescription(`Removed aura from \`[${existing.card.code}]\` (1× Swap Orb).`),
       };
     }
 
@@ -1755,8 +1717,8 @@ export function handleAuraCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("✨ Aura Equipped")
-          .setDescription(`Equipped owned **${auraName}** onto \`[${existing.card.code}]\`.`),
+          .setTitle("Aura Equipped")
+          .setDescription(`Equipped **${auraName}** onto \`[${existing.card.code}]\`.`),
       };
     }
 
@@ -1769,7 +1731,7 @@ export function handleAuraCommand(
     );
     if (!auraDef || auraDef.id === "none") {
       const names = AURAS.filter((a) => a.id !== "none").map((a) => `\`${a.name}\``).join(", ");
-      return errReply("Aura Not Found", `Specify an aura preset to inscribe with an Aura Scroll: ${names}`);
+      return errReply("Aura Not Found", `Auras: ${names}`);
     }
 
     applyWorkshopActionTx(
@@ -1782,9 +1744,9 @@ export function handleAuraCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("📜 Aura Inscribed")
+        .setTitle("Aura Inscribed")
         .setDescription(
-          `Used 1 Aura Scroll to inscribe **${auraDef.name}** onto \`[${existing.card.code}]\`!`
+          `Inscribed **${auraDef.name}** onto \`[${existing.card.code}]\` (1× Aura Scroll).`
         ),
     };
   } catch (err) {
@@ -1892,7 +1854,7 @@ export function handleMultiBurnCommand(
           ? `Melt **${targetCards.length}** unequipped, unlocked 1★–2★ duplicate card${targetCards.length === 1 ? "" : "s"}? Your best copy of every character stays safe.`
           : `Permanently burn **${targetCards.length}** selected card${targetCards.length === 1 ? "" : "s"}?`,
         hasValuable
-          ? "⚠️ **Warning:** Selection includes a valuable low-print, 5★, or OG 3-char card!"
+          ? "**Warning:** Selection includes a low-print, 5★, or OG card."
           : null,
         "",
         previewLines.join("\n"),
@@ -1901,10 +1863,9 @@ export function handleMultiBurnCommand(
         .join("\n")
     )
     .addFields(
-      { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
+      { name: "Gold", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
       { name: "Star Dust", value: formatDustSummary(payout), inline: true }
-    )
-    .setFooter({ text: "Click Burn to confirm, or Cancel to keep your cards." });
+    );
 
   return {
     embed,
@@ -1952,7 +1913,7 @@ export function handleMultiBurnButton(
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_PRIMARY)
           .setTitle("Burn Cancelled")
-          .setDescription(`Cancelled burning **${pending.codes.length}** card(s). Your collection is untouched.`),
+          .setDescription(`Cancelled burning **${pending.codes.length}** card(s).`),
       },
     };
   }
@@ -1971,14 +1932,14 @@ export function handleMultiBurnButton(
               : `Burned ${burnedCodes.length} Cards`
           )
           .setDescription(
-            `Permanently burned **${burnedCodes.length}** card${burnedCodes.length === 1 ? "" : "s"}.`
+            `Burned **${burnedCodes.length}** card${burnedCodes.length === 1 ? "" : "s"}.`
           )
           .addFields(
-            { name: "Gold Earned", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
+            { name: "Gold", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
             { name: "Star Dust", value: formatDustSummary(payout), inline: true },
             {
-              name: "Updated Vault Balance",
-              value: `Gold: **${state.inventory.gold.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
+              name: "Balance",
+              value: `Gold: **${state.inventory.gold.toLocaleString()}** · Cards: **${state.cards.length}**`,
               inline: false,
             }
           ),
@@ -1996,12 +1957,12 @@ export function handleMultiBurnButton(
 // 6. Leaderboards (k!lb / k!top / /leaderboard)
 // ---------------------------------------------------------------------------
 
-const LEADERBOARD_META: Record<LeaderboardCategory, { label: string; emoji: string }> = {
-  effort: { label: "Total Effort", emoji: "⚡" },
-  mints: { label: "5★ Natural Mints", emoji: "✦" },
-  gold: { label: "Richest Gold", emoji: "🪙" },
-  streak: { label: "Daily Streaks", emoji: "🔥" },
-  cards: { label: "Largest Vaults", emoji: "🃏" },
+const LEADERBOARD_META: Record<LeaderboardCategory, { label: string }> = {
+  effort: { label: "Total Effort" },
+  mints: { label: "5★ Natural Mints" },
+  gold: { label: "Richest Gold" },
+  streak: { label: "Daily Streaks" },
+  cards: { label: "Largest Vaults" },
 };
 
 function buildLeaderboardButtons(
@@ -2025,22 +1986,20 @@ export function handleLeaderboardCommand(
 ): DiscordCommandReply {
   const entries = getLeaderboard(db, category, { limit: 10, now });
   const meta = LEADERBOARD_META[category];
-  const medals = ["🥇", "🥈", "🥉"];
 
   const lines =
     entries.length === 0
-      ? ["*No ranked collectors yet. Start dropping cards and claiming dailies!*"]
+      ? ["*No ranked collectors yet.*"]
       : entries.map((e) => {
-          const rankBadge = medals[e.rank - 1] ?? `\`#${e.rank}\``;
-          const youTag = e.userId === userId ? " *(You)*" : "";
+          const rankBadge = `\`#${e.rank}\``;
+          const youTag = e.userId === userId ? " (You)" : "";
           return `${rankBadge} ${formatOwner(e.userId)}${youTag} — **${e.summaryText}**`;
         });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
-    .setTitle(`${meta.emoji} KAGERA Leaderboard · ${meta.label}`)
-    .setDescription(lines.join("\n"))
-    .setFooter({ text: "Switch ranking category with the buttons below." });
+    .setTitle(`Leaderboard · ${meta.label}`)
+    .setDescription(lines.join("\n"));
 
   return {
     embed,
@@ -2092,27 +2051,20 @@ export function handleMarketCommand(
   const shown = listings.slice(0, 12);
   const lines =
     shown.length === 0
-      ? [
-          mineOnly
-            ? "*You have no active Marketplace listings. List a card with `k!sell <code> <price>`.*"
-            : "*No active Marketplace listings match right now. List a card with `k!sell <code> <price>`!*",
-        ]
+      ? [mineOnly ? "*No active listings.*" : "*No active market listings.*"]
       : shown.map((entry) => {
           const ch = getCharacterById(entry.card.characterId);
-          return `• \`${entry.id}\` · **${ch.name}** \`[${entry.cardCode}]\` · #${entry.card.printNumber} · ${formatStars(entry.card.stars)} · ⚡${entry.effort} — 🪙 **${entry.priceGold.toLocaleString()} Gold** *(by ${formatOwner(entry.sellerId)})*`;
+          return `• \`${entry.id}\` · **${ch.name}** \`[${entry.cardCode}]\` · #${entry.card.printNumber} · ${formatStars(entry.card.stars)} · ${entry.effort} Effort — **${entry.priceGold.toLocaleString()} Gold** (${formatOwner(entry.sellerId)})`;
         });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle(
       mineOnly
-        ? `🏪 Your Market Listings (${listings.length})`
-        : `🏪 KAGERA Player Marketplace (${listings.length} Active)`
+        ? `Your Market Listings (${listings.length})`
+        : `Marketplace (${listings.length})`
     )
-    .setDescription(lines.join("\n"))
-    .setFooter({
-      text: "Sell: k!sell <code> <gold> · Buy: k!mbuy <code|id> · Cancel: k!mcancel <code|id>",
-    });
+    .setDescription(lines.join("\n"));
 
   return { embed };
 }
@@ -2126,7 +2078,7 @@ export function handleSellCommand(
 ): DiscordCommandReply {
   const price = Number(rawPrice);
   if (!rawCode.trim() || !Number.isFinite(price)) {
-    return errReply("Sell Usage", "Use `k!sell <code> <price_gold>` (for example `k!sell k7m 450`).");
+    return errReply("Sell Usage", "Use `k!sell <code> <price_gold>`.");
   }
   try {
     const { listing } = listCardOnMarketTx(db, sellerId, rawCode, price, now);
@@ -2134,9 +2086,9 @@ export function handleSellCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_GOLD)
-        .setTitle("🏪 Card Listed on Marketplace")
+        .setTitle("Card Listed")
         .setDescription(
-          `Listed **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} for 🪙 **${listing.priceGold.toLocaleString()} Gold**!\nListing ID: \`${listing.id}\` · Cancel anytime with \`k!mcancel ${listing.cardCode}\`.`
+          `Listed **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} for **${listing.priceGold.toLocaleString()} Gold** (\`${listing.id}\`).`
         ),
     };
   } catch (err) {
@@ -2152,7 +2104,7 @@ export function handleMarketBuyCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   if (!listingIdOrCode.trim()) {
-    return errReply("Buy Usage", "Use `k!mbuy <listing_id | card_code>` (e.g. `k!mbuy k7m`).");
+    return errReply("Buy Usage", "Use `k!mbuy <listing_id | card_code>`.");
   }
   try {
     const { listing, state } = buyMarketListingTx(db, buyerId, listingIdOrCode, now);
@@ -2160,9 +2112,9 @@ export function handleMarketBuyCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("🎉 Marketplace Purchase Complete")
+        .setTitle("Market Purchase Complete")
         .setDescription(
-          `${formatOwner(buyerId)} bought **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} from ${formatOwner(listing.sellerId)} for 🪙 **${listing.priceGold.toLocaleString()} Gold**!\nRemaining Gold: **${state.inventory.gold.toLocaleString()}**`
+          `${formatOwner(buyerId)} bought **${ch.name}** \`[${listing.cardCode}]\` from ${formatOwner(listing.sellerId)} for **${listing.priceGold.toLocaleString()} Gold**.\nGold: **${state.inventory.gold.toLocaleString()}**`
         ),
     };
   } catch (err) {

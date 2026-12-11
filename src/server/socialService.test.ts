@@ -116,7 +116,7 @@ test("Job Board assigns up to 5 workers, auto-fills highest Effort, and boosts k
   // Auto-fill best 5 via Discord k!jb auto
   const autoReply = await handlePrefixMessage(db, alice, "k!jb auto", { now });
   assert.ok(autoReply);
-  assert.match(autoReply.embed.toJSON().title ?? "", /5\/5 Workers/);
+  assert.match(autoReply.embed.toJSON().title ?? "", /Job Board · 5\/5/);
 
   const filledJb = getJobBoardSummary(db, alice, now);
   assert.equal(filledJb.assignedCount, 5);
@@ -164,7 +164,7 @@ test("Two-sided Trade resets confirmations on edit and atomically swaps cards & 
   assert.equal(r1.ok, true);
   const r2 = handleTradeButton(db, bob, btnId, now);
   assert.equal(r2.ok, true);
-  assert.equal(r2.reply?.embed.toJSON().title, "🤝 Trade Completed");
+  assert.equal(r2.reply?.embed.toJSON().title, "Trade Completed");
 
   // Ownership and gold swapped atomically
   assert.equal(getCardByCode(db, aliceCard)?.ownerId, bob);
@@ -173,7 +173,7 @@ test("Two-sided Trade resets confirmations on edit and atomically swaps cards & 
   // Direct gift works too
   const giftRes = await handlePrefixMessage(db, bob, `k!give <@${alice}> 50g`, { now });
   assert.ok(giftRes);
-  assert.equal(giftRes.embed.toJSON().title, "🎁 Gift Sent");
+  assert.equal(giftRes.embed.toJSON().title, "Gift Sent");
 
   db.close();
 });
@@ -266,7 +266,7 @@ test("Karuta-style live trade chat accepts direct card codes and inventory items
   assert.equal(handleTradeButton(db, alice, btnId, now).ok, true);
   const done = handleTradeButton(db, bob, btnId, now);
   assert.equal(done.ok, true);
-  assert.equal(done.reply?.embed.toJSON().title, "🤝 Trade Completed");
+  assert.equal(done.reply?.embed.toJSON().title, "Trade Completed");
 
   assert.equal(getCardByCode(db, aliceCard1)?.ownerId, bob);
   assert.equal(getCardByCode(db, bobCard1)?.ownerId, alice);
@@ -327,33 +327,39 @@ test("Discord Shop, Buy, Multi-Burn Dupes confirmation, and Leaderboards work en
   // Shop defaults to real-money Gem Store (USD), with 5 tabs: Gems ($), Ink & Tickets, Frames, Vials & Orbs, Boosters
   const shopReply = await handlePrefixMessage(db, alice, "k!shop", { now });
   assert.ok(shopReply);
-  assert.match(shopReply.embed.toJSON().title ?? "", /Gem Store \(Real Money · USD\)/);
+  assert.match(shopReply.embed.toJSON().title ?? "", /Shop · Gem Store \(USD\)/);
   assert.equal(shopReply.buttons?.length, 5);
 
   const gemShopTab = handleShopTabButton(db, shopReply.buttons![1].customId, now);
   assert.ok(gemShopTab);
-  assert.match(gemShopTab.embed.toJSON().title ?? "", /Ink Essence & Drop Tickets/);
+  assert.match(gemShopTab.embed.toJSON().title ?? "", /Ink & Tickets/);
 
   const framesTab = handleShopTabButton(db, shopReply.buttons![2].customId, now);
   assert.ok(framesTab);
-  assert.match(framesTab.embed.toJSON().title ?? "", /Collector Frames/);
+  assert.match(framesTab.embed.toJSON().title ?? "", /Frames \(Gems\)/);
+  assert.match(framesTab.embed.toJSON().description ?? "", /60 Gems/);
 
   // Buying a Gem Pack in Discord returns a real-money USD checkout embed (never credits free Gems)
   const gemBuyReply = await handlePrefixMessage(db, alice, "k!buy gem_pack_starter", { now });
   assert.ok(gemBuyReply);
-  assert.match(gemBuyReply.embed.toJSON().title ?? "", /Real-Money Checkout/);
+  assert.match(gemBuyReply.embed.toJSON().title ?? "", /Gem Checkout/);
   assert.equal(getFullState(db, alice, now).inventory.gems, 0);
 
-  // Buying Ink Essence without Gems fails cleanly
+  // Buying Ink Essence or a Collector Frame without Gems fails cleanly
   const inkNoGems = await handlePrefixMessage(db, alice, "k!buy ink", { now });
   assert.ok(inkNoGems);
   assert.equal(inkNoGems.ephemeral, true);
   assert.match(inkNoGems.embed.toJSON().description ?? "", /Gems/i);
 
+  const frameNoGems = await handlePrefixMessage(db, alice, "k!buy obsidian", { now });
+  assert.ok(frameNoGems);
+  assert.equal(frameNoGems.ephemeral, true);
+  assert.match(frameNoGems.embed.toJSON().description ?? "", /Gems/i);
+
   // Buying Drop Pass with earned Gold succeeds
   const buyReply = await handlePrefixMessage(db, alice, "k!buy drop_pass", { now });
   assert.ok(buyReply);
-  assert.equal(buyReply.embed.toJSON().title, "🛒 Purchase Complete");
+  assert.equal(buyReply.embed.toJSON().title, "Purchase Complete");
   assert.ok(getFullState(db, alice, now).inventory.drop_pass >= 1);
 
   // Multi-burn two specific cards via k!b <c1> <c2> -> confirm button
