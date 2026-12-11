@@ -2,6 +2,7 @@ import { type CharacterDef, getCharacterById, getCharacterMonogram } from "../da
 import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "../data/cosmetics";
 import { type ArtCropConfig, CARD_H, CARD_W, computeFullArtFitRect } from "./cardLayout";
 import { isOgCode } from "./codes";
+import { buildPaletteFromDyeHex } from "./dyeUtils";
 import {
   type OwnedCard,
   getPrintTier,
@@ -654,8 +655,9 @@ function drawFloatingEditorialUi(
   }
 
   // --- Top-Left Subtle OG Badge (only for scarce 3-char OG codes) ---
+  let topLeftOffset = 28;
   if (og) {
-    const bx = 28;
+    const bx = topLeftOffset;
     const by = 28;
     const bw = 52;
     const bh = 28;
@@ -671,6 +673,27 @@ function drawFloatingEditorialUi(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("OG", bx + bw / 2, by + bh / 2 + 0.5);
+    topLeftOffset += bw + 8;
+  }
+
+  // --- Top-Left Bonded Badge (when Koibito Bond unlocked at 100+ Affection) ---
+  if (card.isBonded) {
+    const bx = topLeftOffset;
+    const by = 28;
+    const bw = 78;
+    const bh = 28;
+    traceRoundedRect(ctx, bx, by, bw, bh, 7);
+    ctx.fillStyle = "rgba(18, 12, 20, 0.78)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(240, 142, 180, 0.85)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.font = '700 11.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = "#F9B8D0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("BONDED", bx + bw / 2, by + bh / 2 + 0.5);
   }
 
   // --- Top-Right Minimalist Wishlist Counter ---
@@ -709,8 +732,9 @@ function drawFloatingEditorialUi(
   ctx.fillStyle = ruleGrad;
   ctx.fillRect(CARD_W / 2 - 52, 638, 104, 1.5);
 
-  // Row 1: Character Name
-  const displayName = char.name.toUpperCase();
+  // Row 1: Character Name (or Custom Alias when inscribed)
+  const hasAlias = Boolean(card.alias && card.alias.trim().length > 0);
+  const displayName = (hasAlias ? card.alias!.trim() : char.name).toUpperCase();
   const nameFontSize = displayName.length > 14 ? 30 : 35;
   ctx.font = `700 ${nameFontSize}px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.textAlign = "center";
@@ -721,11 +745,14 @@ function drawFloatingEditorialUi(
   ctx.fillStyle = "#F8FAFE";
   ctx.fillText(displayName, CARD_W / 2, 674, CARD_W - 64);
 
-  // Series subtitle directly beneath name
+  // Series subtitle directly beneath name (preserves original character name when aliased)
   ctx.shadowBlur = 6;
   ctx.font = '600 15px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillStyle = "rgba(218, 226, 240, 0.86)";
-  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 706, CARD_W - 80);
+  const subtitle = hasAlias
+    ? `${char.name.toUpperCase()} · ${char.series.toUpperCase()}`
+    : char.series.toUpperCase();
+  ctx.fillText(subtitle, CARD_W / 2, 706, CARD_W - 80);
 
   // Row 2: High-Contrast [CODE] · #PRINT Bar
   const metaY = 749;
@@ -1060,7 +1087,9 @@ function getOrBuildBaseComposite(
 ): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   const char = getCharacterById(card.characterId);
-  const morph = getMorphById(card.cosmetics.morph);
+  const morph = card.dyeHex
+    ? buildPaletteFromDyeHex(card.dyeHex, card.dyeSecondaryHex, card.dyeTier ?? "standard")
+    : getMorphById(card.cosmetics.morph);
   const artFinish = card.cosmetics.artFinish ?? DEFAULT_ART_FINISH;
   const crop = resolveCharacterArtCrop(card.characterId, rosterArtCrops);
   const effectiveUrl = resolveCharacterArtUrl(
@@ -1080,6 +1109,11 @@ function getOrBuildBaseComposite(
     card.stars,
     card.cosmetics.frame,
     card.cosmetics.morph,
+    card.dyeHex ?? "",
+    card.dyeSecondaryHex ?? "",
+    card.dyeTier ?? "",
+    card.alias ?? "",
+    card.isBonded ? 1 : 0,
     artFinish,
     crop.panY,
     crop.zoom,
@@ -1193,7 +1227,9 @@ export function renderPixelCard(
     timeSec = 0,
     frameTransition = null,
   } = options;
-  const morph = getMorphById(card.cosmetics.morph);
+  const morph = card.dyeHex
+    ? buildPaletteFromDyeHex(card.dyeHex, card.dyeSecondaryHex, card.dyeTier ?? "standard")
+    : getMorphById(card.cosmetics.morph);
 
   ctx.save();
   ctx.clearRect(0, 0, CARD_W, CARD_H);

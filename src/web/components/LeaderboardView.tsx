@@ -1,13 +1,17 @@
-import { Coins, Flame, Layers, Sparkles, Trophy, Zap } from "lucide-react";
+import { Coins, Flame, Layers, Shield, Sparkles, Trophy, Zap } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
+  type ClanLeaderboardEntryApi,
   type LeaderboardCategoryApi,
   type LeaderboardEntryApi,
+  fetchClanLeaderboardApi,
   fetchLeaderboardApi,
 } from "../engine/apiClient";
 
+type ExtendedLeaderboardCategory = LeaderboardCategoryApi | "clans";
+
 const CATEGORIES: {
-  id: LeaderboardCategoryApi;
+  id: ExtendedLeaderboardCategory;
   label: string;
   description: string;
   icon: typeof Zap;
@@ -42,6 +46,12 @@ const CATEGORIES: {
     description: "Most total KAGERA cards owned",
     icon: Layers,
   },
+  {
+    id: "clans",
+    label: "Clans",
+    description: "Real player clans ranked by combined Effort and Clan Level",
+    icon: Shield,
+  },
 ];
 
 function formatCollectorLabel(userId: string, currentUserId: string | null): string {
@@ -51,19 +61,26 @@ function formatCollectorLabel(userId: string, currentUserId: string | null): str
 }
 
 export function LeaderboardView() {
-  const [category, setCategory] = useState<LeaderboardCategoryApi>("effort");
+  const [category, setCategory] = useState<ExtendedLeaderboardCategory>("effort");
   const [entries, setEntries] = useState<LeaderboardEntryApi[]>([]);
+  const [clanEntries, setClanEntries] = useState<ClanLeaderboardEntryApi[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadCategory = useCallback(async (cat: LeaderboardCategoryApi) => {
+  const loadCategory = useCallback(async (cat: ExtendedLeaderboardCategory) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchLeaderboardApi(cat);
-      setEntries(res.entries);
-      setCurrentUserId(res.currentUserId);
+      if (cat === "clans") {
+        const res = await fetchClanLeaderboardApi();
+        setClanEntries(res.entries);
+        setCurrentUserId(res.currentUserId);
+      } else {
+        const res = await fetchLeaderboardApi(cat);
+        setEntries(res.entries);
+        setCurrentUserId(res.currentUserId);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load leaderboard.");
     } finally {
@@ -86,8 +103,8 @@ export function LeaderboardView() {
           </h1>
           <p className="text-sm text-[#9AA3B5]">
             Live server rankings shared across Web Studio and Discord (
-            <code className="font-mono text-[#D6DCE8]">k!lb</code> /{" "}
-            <code className="font-mono text-[#D6DCE8]">/leaderboard</code>).
+            <code className="font-mono text-[#D6DCE8]">k!lb</code> ·{" "}
+            <code className="font-mono text-[#D6DCE8]">k!clan lb</code>).
           </p>
         </div>
 
@@ -141,6 +158,57 @@ export function LeaderboardView() {
 
         {loading ? (
           <div className="p-8 text-center text-sm text-[#9AA3B5]">Loading rankings...</div>
+        ) : category === "clans" ? (
+          clanEntries.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#8F99AC]">
+              No clans founded yet. Create the first real clan in the Clans tab or via{" "}
+              <code className="font-mono text-[#D6DCE8]">k!clan create</code>.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#1A202E]">
+              {clanEntries.map((clan) => {
+                const rankColor =
+                  clan.rank === 1
+                    ? "text-[#FFE27A]"
+                    : clan.rank === 2
+                      ? "text-[#DCE4F2]"
+                      : clan.rank === 3
+                        ? "text-[#E6A972]"
+                        : "text-[#7D879D]";
+                return (
+                  <div
+                    key={clan.clanId}
+                    data-testid={`clan-leaderboard-row-${clan.rank}`}
+                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <span
+                        className={`w-8 shrink-0 font-mono text-sm font-bold tabular-nums ${rankColor}`}
+                      >
+                        #{clan.rank}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#F5F7FB]">
+                          <span className="mr-1.5 font-mono text-xs text-[#FFE27A]">
+                            [{clan.tag}]
+                          </span>
+                          {clan.name}
+                        </p>
+                        <p className="font-mono text-[11px] text-[#8F99AC] tabular-nums">
+                          Lv {clan.level} · {clan.memberCount} member
+                          {clan.memberCount === 1 ? "" : "s"} · Treasury{" "}
+                          {clan.treasuryGold.toLocaleString()}g
+                        </p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-semibold text-[#D6DCE8] tabular-nums sm:text-sm">
+                      {clan.totalEffort.toLocaleString()} Effort
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )
         ) : entries.length === 0 ? (
           <div className="p-10 text-center text-sm text-[#8F99AC]">
             No ranked collectors yet. Pull cards and claim dailies to claim the #1 spot!
@@ -153,10 +221,10 @@ export function LeaderboardView() {
                 entry.rank === 1
                   ? "text-[#FFE27A]"
                   : entry.rank === 2
-                  ? "text-[#DCE4F2]"
-                  : entry.rank === 3
-                  ? "text-[#E6A972]"
-                  : "text-[#7D879D]";
+                    ? "text-[#DCE4F2]"
+                    : entry.rank === 3
+                      ? "text-[#E6A972]"
+                      : "text-[#7D879D]";
               return (
                 <div
                   key={entry.userId}
@@ -194,3 +262,4 @@ export function LeaderboardView() {
     </div>
   );
 }
+

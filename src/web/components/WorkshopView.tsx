@@ -2,9 +2,12 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Download,
+  Droplets,
   Eye,
+  Heart,
   ImagePlus,
   Link2,
+  PenLine,
   RotateCcw,
   ShoppingBag,
   Sparkles,
@@ -14,14 +17,20 @@ import {
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { getCharacterById } from "../data/characters";
 import { AURAS, FRAMES, MORPHS, type AuraId, type FrameId, type MorphId } from "../data/cosmetics";
-import type { ClientWorkshopAction } from "../engine/apiClient";
+import {
+  type ClientWorkshopAction,
+  equipDyeOnCardApi,
+  removeDyeFromCardApi,
+  rollDyeBottleApi,
+  setCardAliasApi,
+} from "../engine/apiClient";
 import {
   type StatGrade,
   computeCardStats,
   formatGrabSpeedText,
 } from "../engine/cardStats";
 import { isOgCode } from "../engine/codes";
-import { getRequiredMorphVial } from "../engine/economy";
+import { CARD_ALIAS_INK_COST, getRequiredMorphVial } from "../engine/economy";
 import {
   type GachaState,
   type OwnedCard,
@@ -46,6 +55,7 @@ interface WorkshopViewProps {
   state: GachaState;
   selectedCardCode: string | null;
   busyAction: string | null;
+  onSyncState: (next: GachaState) => void;
   onSelectCard: (code: string) => void;
   onApplyCosmeticAction: (code: string, action: ClientWorkshopAction) => Promise<boolean>;
   onUpdatePortrait: (code: string, customPortraitUrl: string | undefined) => Promise<void>;
@@ -57,6 +67,7 @@ export function WorkshopView({
   state,
   selectedCardCode,
   busyAction,
+  onSyncState,
   onSelectCard,
   onApplyCosmeticAction,
   onUpdatePortrait,
@@ -84,6 +95,9 @@ export function WorkshopView({
     activeCard?.cosmetics.morph ?? "default_silver"
   );
   const [previewAura, setPreviewAura] = useState<AuraId>(activeCard?.cosmetics.aura ?? "none");
+  const [aliasDraft, setAliasDraft] = useState<string>(activeCard?.alias ?? "");
+  const [karutaWorkshopBusy, setKarutaWorkshopBusy] = useState<string | null>(null);
+  const [karutaWorkshopError, setKarutaWorkshopError] = useState<string | null>(null);
   const transitionIdRef = useRef(0);
   const [frameTransition, setFrameTransition] = useState<FrameTransitionTrigger | null>(null);
   const [glowPulse, setGlowPulse] = useState<{ color: string; mode: FrameTransitionMode } | null>(
@@ -123,11 +137,13 @@ export function WorkshopView({
     setPreviewFrame(activeCard.cosmetics.frame);
     setPreviewMorph(activeCard.cosmetics.morph);
     setPreviewAura(activeCard.cosmetics.aura);
+    setAliasDraft(activeCard.alias ?? "");
   }, [
     activeCard?.code,
     activeCard?.cosmetics.frame,
     activeCard?.cosmetics.morph,
     activeCard?.cosmetics.aura,
+    activeCard?.alias,
   ]);
 
   // Global Ctrl+V / Cmd+V listener in Workshop to paste 2D PNG/JPG/WEBP artwork or direct URLs
@@ -1225,6 +1241,327 @@ export function WorkshopView({
                 )}
               </div>
             )}
+          </div>
+
+          {/* 5. Random Hex & Mystic Dyes (k!dye / k!rolldye) */}
+          <div className="space-y-3 border-t border-[#1E2330] pt-6" data-testid="workshop-dyes-section">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[#F5F7FB]">
+                <Droplets className="h-4 w-4 text-[#62C8F5]" aria-hidden="true" />
+                <span>5. Random Hex &amp; Mystic Dyes</span>
+              </h2>
+              <span className="font-mono text-xs text-[#8F99AC] tabular-nums">
+                Bottles: {state.inventory.dye_bottle ?? 0} Std ·{" "}
+                {state.inventory.mystic_dye_bottle ?? 0} Mystic
+              </span>
+            </div>
+
+            {karutaWorkshopError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[#6E2632] bg-[#241117] px-3 py-2 text-xs text-[#FFB5BE]"
+              >
+                {karutaWorkshopError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="roll-standard-dye-btn"
+                disabled={(state.inventory.dye_bottle ?? 0) <= 0 || karutaWorkshopBusy !== null}
+                onClick={async () => {
+                  setKarutaWorkshopBusy("roll_std");
+                  setKarutaWorkshopError(null);
+                  try {
+                    const res = await rollDyeBottleApi("standard");
+                    onSyncState(res.state);
+                    setCosmeticNotice(
+                      `Uncorked Standard Dye ${res.dye.name} (${res.dye.hexColor})!`
+                    );
+                  } catch (err) {
+                    setKarutaWorkshopError(
+                      err instanceof Error ? err.message : "Could not uncork Standard Dye Bottle."
+                    );
+                  } finally {
+                    setKarutaWorkshopBusy(null);
+                  }
+                }}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  (state.inventory.dye_bottle ?? 0) > 0
+                    ? "border-[#2B3A54] bg-[#141E30] text-[#90C8FF] hover:border-[#62C8F5] hover:text-white cursor-pointer"
+                    : "border-[#222836] bg-[#0F121A] text-[#697388] cursor-not-allowed"
+                }`}
+              >
+                <Droplets className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Uncork Standard Dye ({state.inventory.dye_bottle ?? 0})</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="roll-mystic-dye-btn"
+                disabled={(state.inventory.mystic_dye_bottle ?? 0) <= 0 || karutaWorkshopBusy !== null}
+                onClick={async () => {
+                  setKarutaWorkshopBusy("roll_mystic");
+                  setKarutaWorkshopError(null);
+                  try {
+                    const res = await rollDyeBottleApi("mystic");
+                    onSyncState(res.state);
+                    setCosmeticNotice(
+                      `Uncorked Mystic Dye ${res.dye.name} (${res.dye.hexColor} / ${res.dye.secondaryHex ?? ""})!`
+                    );
+                  } catch (err) {
+                    setKarutaWorkshopError(
+                      err instanceof Error ? err.message : "Could not uncork Mystic Dye Bottle."
+                    );
+                  } finally {
+                    setKarutaWorkshopBusy(null);
+                  }
+                }}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  (state.inventory.mystic_dye_bottle ?? 0) > 0
+                    ? "border-[#5A345C] bg-[#211326] text-[#F0A1E8] hover:border-[#E879F9] hover:text-white cursor-pointer"
+                    : "border-[#222836] bg-[#0F121A] text-[#697388] cursor-not-allowed"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Uncork Mystic Dye ({state.inventory.mystic_dye_bottle ?? 0})</span>
+              </button>
+
+              {activeCard.dyeInstanceId && (
+                <button
+                  type="button"
+                  data-testid="remove-dye-btn"
+                  disabled={swapOrbs <= 0 || karutaWorkshopBusy !== null}
+                  onClick={async () => {
+                    setKarutaWorkshopBusy("remove_dye");
+                    setKarutaWorkshopError(null);
+                    try {
+                      const res = await removeDyeFromCardApi(activeCard.code);
+                      onSyncState(res.state);
+                      setCosmeticNotice(`Unbound Dye from [${activeCard.code}] (1 Swap Orb).`);
+                    } catch (err) {
+                      setKarutaWorkshopError(
+                        err instanceof Error ? err.message : "Could not unbind Dye."
+                      );
+                    } finally {
+                      setKarutaWorkshopBusy(null);
+                    }
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#3B2630] bg-[#1D1217] px-3 py-1.5 text-xs font-semibold text-[#FFB5BE] hover:border-[#E04F5F] hover:text-white disabled:opacity-50 cursor-pointer"
+                >
+                  <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Unbind Dye (1 Swap Orb)</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onGoToShop}
+                className="ml-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#283044] bg-[#141824] px-3 py-1.5 text-xs font-medium text-[#CBD2DF] hover:border-[#E04F5F] hover:text-white cursor-pointer"
+              >
+                <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Buy Dye Bottles</span>
+              </button>
+            </div>
+
+            {(() => {
+              const allDyes = state.dyes ?? [];
+              const unequippedDyes = allDyes.filter((d) => !d.equippedCardCode);
+              if (allDyes.length === 0) {
+                return (
+                  <p className="rounded-lg border border-[#1E2434] bg-[#0D1018] px-3.5 py-2.5 text-xs text-[#8F99AC]">
+                    No rolled Dyes in your vault yet. Buy a Dye Bottle in Shop and uncork it above
+                    to roll a unique #RRGGBB shade (or dual-hex Mystic Dye).
+                  </p>
+                );
+              }
+              return (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {allDyes.map((dye) => {
+                    const isOnThisCard = dye.equippedCardCode === activeCard.code;
+                    const isOnOtherCard = Boolean(dye.equippedCardCode && !isOnThisCard);
+                    return (
+                      <div
+                        key={dye.id}
+                        className={`flex items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 ${
+                          isOnThisCard
+                            ? "border-[#E04F5F] bg-[#1F151D]"
+                            : "border-[#222836] bg-[#12151E]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="h-6 w-6 shrink-0 rounded-md border border-white/25"
+                            style={{
+                              background: dye.secondaryHex
+                                ? `linear-gradient(135deg, ${dye.hexColor}, ${dye.secondaryHex})`
+                                : dye.hexColor,
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-[#F5F7FB]">
+                              {dye.name}
+                            </p>
+                            <p className="font-mono text-[10px] text-[#8F99AC]">
+                              {dye.hexColor}
+                              {dye.secondaryHex ? ` → ${dye.secondaryHex}` : ""} ·{" "}
+                              {dye.tier === "mystic" ? "Mystic" : "Standard"}
+                            </p>
+                          </div>
+                        </div>
+
+                        {isOnThisCard ? (
+                          <span className="font-mono text-[11px] font-semibold text-[#E8C568]">
+                            Equipped
+                          </span>
+                        ) : isOnOtherCard ? (
+                          <span className="font-mono text-[10px] text-[#7D879D]">
+                            On [{dye.equippedCardCode}]
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={karutaWorkshopBusy !== null}
+                            onClick={async () => {
+                              setKarutaWorkshopBusy(`equip_dye:${dye.id}`);
+                              setKarutaWorkshopError(null);
+                              try {
+                                const res = await equipDyeOnCardApi(activeCard.code, dye.id);
+                                onSyncState(res.state);
+                                setCosmeticNotice(
+                                  `Applied ${res.dye.name} (${res.dye.hexColor}) to [${activeCard.code}]!`
+                                );
+                              } catch (err) {
+                                setKarutaWorkshopError(
+                                  err instanceof Error ? err.message : "Could not equip Dye."
+                                );
+                              } finally {
+                                setKarutaWorkshopBusy(null);
+                              }
+                            }}
+                            className="shrink-0 rounded-md bg-[#E04F5F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#EE5D6D] disabled:opacity-50 cursor-pointer"
+                          >
+                            Equip
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {unequippedDyes.length === 0 && !activeCard.dyeInstanceId && (
+                    <p className="col-span-full text-[11px] text-[#8F99AC]">
+                      All owned Dyes are currently equipped on other cards.
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* 6. Custom Card Alias & Bond Status (k!alias) */}
+          <div className="space-y-3 border-t border-[#1E2330] pt-6" data-testid="workshop-alias-section">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[#F5F7FB]">
+                <PenLine className="h-4 w-4 text-[#E8C568]" aria-hidden="true" />
+                <span>6. Card Alias &amp; Affection</span>
+              </h2>
+              <span className="font-mono text-xs text-[#8F99AC] tabular-nums">
+                Set costs {CARD_ALIAS_INK_COST} Ink (owned: {state.inventory.ink_essence}) · Clear
+                is free
+              </span>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setKarutaWorkshopBusy("alias");
+                setKarutaWorkshopError(null);
+                try {
+                  const res = await setCardAliasApi(activeCard.code, aliasDraft.trim() || null);
+                  onSyncState(res.state);
+                  setCosmeticNotice(
+                    res.card.alias
+                      ? `Renamed [${activeCard.code}] to "${res.card.alias}" (-${res.inkSpent} Ink).`
+                      : `Cleared custom alias on [${activeCard.code}].`
+                  );
+                } catch (err) {
+                  setKarutaWorkshopError(
+                    err instanceof Error ? err.message : "Could not update card alias."
+                  );
+                } finally {
+                  setKarutaWorkshopBusy(null);
+                }
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="text"
+                maxLength={24}
+                value={aliasDraft}
+                onChange={(e) => setAliasDraft(e.target.value)}
+                placeholder={`Custom nameplate alias (default: ${char.name})`}
+                aria-label="Custom card alias"
+                data-testid="card-alias-input"
+                className="min-h-[38px] min-w-[200px] flex-1 rounded-lg border border-[#252B3B] bg-[#0D1018] px-3 text-xs text-white placeholder:text-[#667085]"
+              />
+              <button
+                type="submit"
+                data-testid="save-alias-btn"
+                disabled={
+                  karutaWorkshopBusy !== null ||
+                  (aliasDraft.trim().length > 0 && state.inventory.ink_essence < CARD_ALIAS_INK_COST)
+                }
+                className="min-h-[38px] rounded-lg bg-[#E04F5F] px-4 text-xs font-semibold text-white hover:bg-[#EE5D6D] disabled:opacity-50 cursor-pointer"
+              >
+                {aliasDraft.trim()
+                  ? `Set Alias (${CARD_ALIAS_INK_COST} Ink)`
+                  : "Clear Alias (Free)"}
+              </button>
+              {activeCard.alias && (
+                <button
+                  type="button"
+                  disabled={karutaWorkshopBusy !== null}
+                  onClick={async () => {
+                    setKarutaWorkshopBusy("alias_clear");
+                    setKarutaWorkshopError(null);
+                    try {
+                      const res = await setCardAliasApi(activeCard.code, null);
+                      onSyncState(res.state);
+                      setAliasDraft("");
+                      setCosmeticNotice(`Cleared custom alias on [${activeCard.code}].`);
+                    } catch (err) {
+                      setKarutaWorkshopError(
+                        err instanceof Error ? err.message : "Could not clear card alias."
+                      );
+                    } finally {
+                      setKarutaWorkshopBusy(null);
+                    }
+                  }}
+                  className="min-h-[38px] rounded-lg border border-[#2C3347] bg-[#161A26] px-3 text-xs font-medium text-[#CBD2DF] hover:text-white cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1E2434] bg-[#0D1018] px-3.5 py-2.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[#9AA3B5]">
+                <Heart className="h-3.5 w-3.5 text-[#F05A76]" aria-hidden="true" />
+                <span>
+                  Affection:{" "}
+                  <strong className="font-mono text-white tabular-nums">
+                    {activeCard.affection ?? 0}
+                  </strong>
+                </span>
+              </span>
+              <span
+                className={`font-mono text-xs font-semibold ${
+                  activeCard.isBonded ? "text-[#FFE27A]" : "text-[#8F99AC]"
+                }`}
+              >
+                {activeCard.isBonded ? "Koibito Bonded (+15 Effort)" : "Not Bonded (Visit in Date tab)"}
+              </span>
+            </div>
           </div>
         </section>
       </div>

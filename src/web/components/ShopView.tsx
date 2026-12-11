@@ -25,7 +25,7 @@ import type { GachaState } from "../engine/gacha";
 interface ShopViewProps {
   state: GachaState;
   busyAction: string | null;
-  onBuyItem: (shopItemId: string) => Promise<boolean>;
+  onBuyItem: (shopItemId: string, quantity?: number) => Promise<boolean>;
   onCheckoutGemPack: (
     packId: string
   ) => Promise<{ pack: GemStorePackDef; orderId: string } | null>;
@@ -45,6 +45,10 @@ export function ShopView({
 }: ShopViewProps) {
   const [recentPurchase, setRecentPurchase] = useState<string | null>(null);
   const [checkoutPack, setCheckoutPack] = useState<GemStorePackDef | null>(null);
+  const [ticketQuantities, setTicketQuantities] = useState<Record<string, number>>({
+    buy_extra_drop: 1,
+    buy_extra_grab: 1,
+  });
 
   const gemExchangeItems = SHOP_CATALOG.filter((item) => item.section === "gem_shop");
   const frameItems = SHOP_CATALOG.filter((item) => item.section === "frames");
@@ -65,14 +69,15 @@ export function ShopView({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [checkoutPack, isCheckingOut]);
 
-  const handlePurchase = async (item: ShopItemDef) => {
+  const handlePurchase = async (item: ShopItemDef, quantity: number = 1) => {
     setRecentPurchase(null);
-    const ok = await onBuyItem(item.id);
+    const safeQty = Math.max(1, Math.min(1000, Math.floor(quantity) || 1));
+    const ok = await onBuyItem(item.id, safeQty);
     if (!ok) return;
     setRecentPurchase(
       item.reward.kind === "frame_instance"
-        ? `Purchased 1× ${item.name} — stored as a physical item in your Inventory.`
-        : `Purchased ${item.reward.quantity}× ${item.name}.`
+        ? `Purchased ${safeQty}× ${item.name} — stored as a physical item in your Inventory.`
+        : `Purchased ${(item.reward.quantity * safeQty).toLocaleString()}× ${item.name}.`
     );
   };
 
@@ -98,14 +103,23 @@ export function ShopView({
   };
 
   const renderShopCard = (item: ShopItemDef) => {
-    const affordable = canAffordCosts(state.inventory, item.costs);
+    const isTicketsOnly = item.costs.every((cost) => cost.slug === "tickets");
+    const isGemsOnly = item.costs.every((cost) => cost.slug === "gems");
+    const quantity = isTicketsOnly ? Math.max(1, ticketQuantities[item.id] ?? 1) : 1;
+    const affordable = canAffordCosts(state.inventory, item.costs, quantity);
     const owned = getOwnedCount(item);
     const isBuying = busyAction === `shop:${item.id}`;
-    const isGemsOnly = item.costs.every((cost) => cost.slug === "gems");
 
     const disabledLabel = isGemsOnly
       ? "Insufficient Gems"
-      : "Insufficient Gold / Ink";
+      : isTicketsOnly
+        ? "Insufficient Tickets"
+        : "Insufficient Gold / Ink";
+
+    const setCardQty = (next: number) => {
+      const clamped = Math.max(1, Math.min(1000, Math.floor(next) || 1));
+      setTicketQuantities((prev) => ({ ...prev, [item.id]: clamped }));
+    };
 
     return (
       <article
@@ -124,12 +138,50 @@ export function ShopView({
         </div>
 
         <div className="flex flex-col gap-3 border-t border-[#1D2230] pt-3">
+          {isTicketsOnly && (
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`qty-${item.id}`}
+                className="text-xs text-[#7E889C] whitespace-nowrap"
+              >
+                Amount:
+              </label>
+              <div className="flex items-center gap-1.5">
+                {[1, 3, 5].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCardQty(preset)}
+                    className={`rounded-md border px-2 py-1 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                      quantity === preset
+                        ? "border-[#62C8F5] bg-[#132531] text-[#A8E3FF]"
+                        : "border-[#252B3B] bg-[#0F121A] text-[#9AA3B5] hover:border-[#3E4863] hover:text-white"
+                    }`}
+                  >
+                    ×{preset}
+                  </button>
+                ))}
+                <input
+                  id={`qty-${item.id}`}
+                  aria-label={`${item.name} amount`}
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={quantity}
+                  onChange={(e) => setCardQty(Number(e.target.value))}
+                  className="w-16 rounded-md border border-[#2B3245] bg-[#0D1017] px-2 py-1 text-right font-mono text-xs text-[#F5F7FB] tabular-nums focus:border-[#62C8F5] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span className="text-[#7E889C]">Cost:</span>
             {item.costs.map((cost) => {
               const meta = ITEM_CATALOG_MAP[cost.slug];
+              const totalCost = cost.quantity * quantity;
               const have = state.inventory[cost.slug] ?? 0;
-              const enough = have >= cost.quantity;
+              const enough = have >= totalCost;
               return (
                 <span
                   key={cost.slug}
@@ -137,11 +189,13 @@ export function ShopView({
                     enough
                       ? cost.slug === "gems"
                         ? "text-[#F29CB8]"
-                        : "text-[#EEF1F6]"
+                        : cost.slug === "tickets"
+                          ? "text-[#62C8F5]"
+                          : "text-[#EEF1F6]"
                       : "text-[#FF8A96]"
                   }`}
                 >
-                  {cost.quantity.toLocaleString()} {meta.shortName}
+                  {totalCost.toLocaleString()} {meta.shortName}
                 </span>
               );
             })}
@@ -150,7 +204,7 @@ export function ShopView({
           <button
             type="button"
             disabled={!affordable || isBuying}
-            onClick={() => void handlePurchase(item)}
+            onClick={() => void handlePurchase(item, quantity)}
             className={`inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               affordable
                 ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
@@ -168,7 +222,9 @@ export function ShopView({
                   : affordable
                     ? isGemsOnly
                       ? "Buy with Gems"
-                      : "Buy Item"
+                      : isTicketsOnly
+                        ? `Buy ${quantity}× with ${quantity} Ticket${quantity === 1 ? "" : "s"}`
+                        : "Buy Item"
                     : disabledLabel}
             </span>
           </button>
@@ -389,19 +445,19 @@ export function ShopView({
       </section>
 
       {/* 5. Boosters */}
-      <section aria-labelledby="shop-boosters-heading" className="space-y-4">
+      <section aria-labelledby="shop-boosters-heading" data-testid="shop-boosters" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#E04F5F]" aria-hidden="true" />
             <h2 id="shop-boosters-heading" className="text-base font-semibold text-[#F5F7FB]">
-              5. Drop &amp; Wishlist Boosters
+              5. Extra Drops, Extra Grabs &amp; Boosters
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
-            Bypass drop cooldowns or boost wishlisted character spawn weights with Gold
+            Spend 1 Ticket per Extra Drop or Extra Grab (k!buy drop / k!buy grab), or Gold for Drop Passes &amp; Charms
           </span>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {boosterItems.map(renderShopCard)}
         </div>
       </section>

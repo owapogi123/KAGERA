@@ -2,6 +2,8 @@ import { CHARACTERS, getCharacterById } from "../data/characters";
 import type { AuraId, FrameId, MorphId } from "../data/cosmetics";
 import { type ArtCropConfig, DEFAULT_ART_CROP, normalizeArtCrop } from "./cardLayout";
 import { isOgCode } from "./codes";
+import { type DateBoardState } from "./dateEngine";
+import { type DyeInstance, type DyeTier } from "./dyeUtils";
 import {
   type CosmeticInstance,
   type InventoryQuantities,
@@ -91,11 +93,42 @@ export interface OwnedCard {
   grabbedBy?: string;
   frameInstanceId: string | null;
   auraInstanceId: string | null;
+  dyeInstanceId?: string | null;
+  dyeHex?: string | null;
+  dyeSecondaryHex?: string | null;
+  dyeTier?: DyeTier | null;
+  alias?: string | null;
+  affection?: number;
+  isBonded?: boolean;
+  lastVisitAt?: number | null;
   cosmetics: CardCosmetics;
   customPortraitUrl?: string;
   tag?: string | null;
   isLocked?: boolean;
   isListedOnMarket?: boolean;
+}
+
+export interface AlbumSummary {
+  id: string;
+  ownerId: string;
+  name: string;
+  theme: string;
+  slots: (string | null)[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClanMembershipInfo {
+  clanId: string;
+  name: string;
+  tag: string;
+  role: "leader" | "officer" | "member";
+  level: number;
+  treasuryGold: number;
+  workBoostLevel: number;
+  dropBoostLevel: number;
+  memberCount: number;
+  donatedGold: number;
 }
 
 export interface ActiveDropSlot {
@@ -127,12 +160,17 @@ export interface GachaState {
   lastWorkAt: number | null;
   lastMinigameAt: number | null;
   lastVoteAt: number | null;
+  lastDateAt?: number | null;
   votesCount: number;
   wishlistCharmUntil: number | null;
   reminders: ReminderPreferences;
   activeMinigame: ActiveMinigameState | null;
+  activeDate?: DateBoardState | null;
   inventory: InventoryQuantities;
   cosmeticInstances: CosmeticInstance[];
+  dyes?: DyeInstance[];
+  albums?: AlbumSummary[];
+  clan?: ClanMembershipInfo | null;
   gems: number;
   totalDropsIssued: number;
   printCounters: Record<string, number>;
@@ -173,12 +211,17 @@ export function createEmptyState(now: number = Date.now()): GachaState {
     lastWorkAt: null,
     lastMinigameAt: null,
     lastVoteAt: null,
+    lastDateAt: null,
     votesCount: 0,
     wishlistCharmUntil: null,
     reminders: createEmptyReminderPreferences(),
     activeMinigame: null,
+    activeDate: null,
     inventory: createEmptyInventory(),
     cosmeticInstances: [],
+    dyes: [],
+    albums: [],
+    clan: null,
     gems: 0,
     totalDropsIssued: 0,
     printCounters,
@@ -518,8 +561,8 @@ export function selectLowStarDuplicateBurnTargets(
         return Number(b.isNaturalMint) - Number(a.isNaturalMint);
       }
       if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
-      const aEquipped = Number(Boolean(a.frameInstanceId || a.auraInstanceId));
-      const bEquipped = Number(Boolean(b.frameInstanceId || b.auraInstanceId));
+      const aEquipped = Number(Boolean(a.frameInstanceId || a.auraInstanceId || a.dyeInstanceId));
+      const bEquipped = Number(Boolean(b.frameInstanceId || b.auraInstanceId || b.dyeInstanceId));
       if (bEquipped !== aEquipped) return bEquipped - aEquipped;
       return a.droppedAt - b.droppedAt || a.code.localeCompare(b.code);
     });
@@ -528,7 +571,13 @@ export function selectLowStarDuplicateBurnTargets(
     for (let i = 1; i < ranked.length; i++) {
       const extra = ranked[i];
       if (extra.stars > 2) continue;
-      if (extra.frameInstanceId || extra.auraInstanceId || extra.isLocked || extra.isListedOnMarket) {
+      if (
+        extra.frameInstanceId ||
+        extra.auraInstanceId ||
+        extra.dyeInstanceId ||
+        extra.isLocked ||
+        extra.isListedOnMarket
+      ) {
         skippedEquippedCount += 1;
         continue;
       }

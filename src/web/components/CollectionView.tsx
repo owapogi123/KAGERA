@@ -13,10 +13,12 @@ import {
   Sparkles,
   Star,
   Tag,
+  Terminal,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { getCharacterById } from "../data/characters";
+import { multiTagCardsApi } from "../engine/apiClient";
 import { isOgCode } from "../engine/codes";
 import {
   type AggregatedBurnPayout,
@@ -42,12 +44,18 @@ import {
   getWishlistCount,
   selectLowStarDuplicateBurnTargets,
 } from "../engine/gacha";
+import {
+  applyKarutaCollectionQuery,
+  describeKarutaOrder,
+  parseKarutaCollectionQuery,
+} from "../engine/karutaQuery";
 import { ConfirmBurnModal } from "./ConfirmBurnModal";
 import { PixelCardCanvas } from "./PixelCardCanvas";
 
 interface CollectionViewProps {
   state: GachaState;
   busyAction: string | null;
+  onSyncState: (next: GachaState) => void;
   onOpenWorkshop: (cardCode: string) => void;
   onBurnCards: (cardCodes: string[]) => Promise<AggregatedBurnPayout | null>;
   onUpgradeCardStar: (cardCode: string) => Promise<OwnedCard | null>;
@@ -73,6 +81,7 @@ type TagStatusToggle = "all" | "tagged" | "untagged";
 export function CollectionView({
   state,
   busyAction,
+  onSyncState,
   onOpenWorkshop,
   onBurnCards,
   onUpgradeCardStar,
@@ -89,7 +98,13 @@ export function CollectionView({
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [grabDateRange, setGrabDateRange] = useState<GrabDateRangeFilter>("all");
   const [sort, setSort] = useState<SortMode>("newest");
+  const [karutaQueryInput, setKarutaQueryInput] = useState<string>("");
   const [burnMode, setBurnMode] = useState(false);
+  const [multiTagMode, setMultiTagMode] = useState(false);
+  const [selectedForMultiTag, setSelectedForMultiTag] = useState<string[]>([]);
+  const [multiTagDraft, setMultiTagDraft] = useState("");
+  const [multiTagBusy, setMultiTagBusy] = useState(false);
+  const [multiTagError, setMultiTagError] = useState<string | null>(null);
   const [selectedForBurn, setSelectedForBurn] = useState<string[]>([]);
   const [burnConfirmTarget, setBurnConfirmTarget] = useState<"selected" | "quick_dupes" | null>(
     null
@@ -101,6 +116,10 @@ export function CollectionView({
 
   const seriesOptions = useMemo(() => getAvailableSeries(state.cards), [state.cards]);
   const filterCounts = useMemo(() => getCollectionFilterCounts(state.cards), [state.cards]);
+  const parsedKarutaQuery = useMemo(
+    () => parseKarutaCollectionQuery(karutaQueryInput),
+    [karutaQueryInput]
+  );
 
   // Keep selectedTags pruned to tags that still exist on owned cards
   const activeTagSet = useMemo(
@@ -120,7 +139,7 @@ export function CollectionView({
         ? "__tagged__"
         : null;
 
-    return filterAndSortCards(
+    const base = filterAndSortCards(
       state.cards,
       filter,
       sort,
@@ -136,6 +155,9 @@ export function CollectionView({
         now: state.serverNow || Date.now(),
       }
     );
+
+    if (!karutaQueryInput.trim()) return base;
+    return applyKarutaCollectionQuery(base, parsedKarutaQuery, state.wishlistCounts);
   }, [
     state.cards,
     state.wishlistedCharacterIds,
@@ -149,6 +171,8 @@ export function CollectionView({
     tagStatus,
     effectiveSelectedTags,
     grabDateRange,
+    karutaQueryInput,
+    parsedKarutaQuery,
   ]);
 
   const hasActiveFilters =
@@ -159,7 +183,8 @@ export function CollectionView({
     tagStatus !== "all" ||
     effectiveSelectedTags.length > 0 ||
     grabDateRange !== "all" ||
-    sort !== "newest";
+    sort !== "newest" ||
+    karutaQueryInput.trim().length > 0;
 
   const handleResetAllFilters = () => {
     setFilter("all");
@@ -170,6 +195,7 @@ export function CollectionView({
     setSelectedTags([]);
     setGrabDateRange("all");
     setSort("newest");
+    setKarutaQueryInput("");
   };
 
   const handleToggleStarTier = (stars: StarTier) => {
@@ -191,6 +217,7 @@ export function CollectionView({
   // Clean out any codes no longer in collection
   const ownedCodeSet = new Set(state.cards.map((c) => c.code));
   const validBurnSelection = selectedForBurn.filter((code) => ownedCodeSet.has(code));
+  const validMultiTagSelection = selectedForMultiTag.filter((code) => ownedCodeSet.has(code));
   const selectedBurnCards = state.cards.filter((c) => validBurnSelection.includes(c.code));
   const burnPreview = calculateMultiBurnPayout(selectedBurnCards);
 
@@ -209,11 +236,47 @@ export function CollectionView({
   const polishCost = polishCard ? getStarUpgradeCost(polishCard.stars) : null;
 
   const toggleBurnSelection = (card: OwnedCard) => {
-    if (card.frameInstanceId || card.auraInstanceId || card.isLocked || card.isListedOnMarket) return;
+    if (
+      card.frameInstanceId ||
+      card.auraInstanceId ||
+      card.dyeInstanceId ||
+      card.isLocked ||
+      card.isListedOnMarket
+    ) {
+      return;
+    }
     setBurnConfirmTarget(null);
     setSelectedForBurn((prev) =>
       prev.includes(card.code) ? prev.filter((c) => c !== card.code) : [...prev, card.code]
     );
+  };
+
+  const toggleMultiTagSelection = (cardCode: string) => {
+    setSelectedForMultiTag((prev) =>
+      prev.includes(cardCode) ? prev.filter((c) => c !== cardCode) : [...prev, cardCode]
+    );
+  };
+
+  const handleApplyMultiTag = async (nextTag: string | null) => {
+    if (validMultiTagSelection.length === 0) return;
+    setMultiTagBusy(true);
+    setMultiTagError(null);
+    try {
+      const res = await multiTagCardsApi(validMultiTagSelection, nextTag);
+      onSyncState(res.state);
+      setStatusNotice(
+        res.tag
+          ? `Applied tag #${res.tag} to ${res.updatedCodes.length} card${res.updatedCodes.length === 1 ? "" : "s"}.`
+          : `Cleared tags from ${res.updatedCodes.length} card${res.updatedCodes.length === 1 ? "" : "s"}.`
+      );
+      setSelectedForMultiTag([]);
+      setMultiTagDraft("");
+      setMultiTagMode(false);
+    } catch (err) {
+      setMultiTagError(err instanceof Error ? err.message : "Could not multi-tag selected cards.");
+    } finally {
+      setMultiTagBusy(false);
+    }
   };
 
   const handleSaveTag = async (cardCode: string, nextTag: string | null) => {
@@ -330,23 +393,46 @@ export function CollectionView({
           </button>
 
           {state.cards.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setBurnMode((v) => !v);
-                setSelectedForBurn([]);
-                setBurnConfirmTarget(null);
-              }}
-              aria-pressed={burnMode}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                burnMode
-                  ? "border-[#E04F5F] bg-[#29131B] text-[#FF9EA9]"
-                  : "border-[#2B3245] bg-[#151924] text-[#EEF1F6] hover:border-[#E04F5F]"
-              }`}
-            >
-              <Flame className="h-3.5 w-3.5 text-[#E04F5F]" aria-hidden="true" />
-              <span>{burnMode ? "Exit Burn Mode" : "Burn Cards"}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="multi-tag-mode-btn"
+                onClick={() => {
+                  setMultiTagMode((v) => !v);
+                  setBurnMode(false);
+                  setSelectedForMultiTag([]);
+                  setMultiTagError(null);
+                }}
+                aria-pressed={multiTagMode}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  multiTagMode
+                    ? "border-[#7C4DA1] bg-[#241630] text-[#E6B8FF]"
+                    : "border-[#2B3245] bg-[#151924] text-[#EEF1F6] hover:border-[#7C4DA1]"
+                }`}
+              >
+                <Tag className="h-3.5 w-3.5 text-[#E6B8FF]" aria-hidden="true" />
+                <span>{multiTagMode ? "Exit Multi-Tag" : "Multi-Tag (k!mt)"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBurnMode((v) => !v);
+                  setMultiTagMode(false);
+                  setSelectedForBurn([]);
+                  setBurnConfirmTarget(null);
+                }}
+                aria-pressed={burnMode}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  burnMode
+                    ? "border-[#E04F5F] bg-[#29131B] text-[#FF9EA9]"
+                    : "border-[#2B3245] bg-[#151924] text-[#EEF1F6] hover:border-[#E04F5F]"
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5 text-[#E04F5F]" aria-hidden="true" />
+                <span>{burnMode ? "Exit Burn Mode" : "Burn Cards"}</span>
+              </button>
+            </>
           )}
 
           <div
@@ -380,12 +466,66 @@ export function CollectionView({
         </div>
       </section>
 
-      {/* Advanced Sorting & Interactive Filter Toggles (Star Tier, Lock Status, Tags, Series, Date, Sort) */}
+      {/* Advanced Sorting & Interactive Filter Toggles (Karuta Query, Star Tier, Lock Status, Tags, Series, Date, Sort) */}
       <section
         aria-label="Advanced sorting and filtering"
         data-testid="collection-advanced-controls"
         className="flex flex-col gap-3.5 rounded-xl border border-[#1E2330] bg-[#11141C] p-4"
       >
+        {/* Karuta-style Collection Query Bar (k!c o:p o:e s:... p<10 t:...) */}
+        <div className="flex flex-col gap-2 border-b border-[#1A1F2D] pb-3.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Terminal
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#E8C568]"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="karuta-query-input"
+              value={karutaQueryInput}
+              onChange={(e) => setKarutaQueryInput(e.target.value)}
+              placeholder="Karuta filter: o:p  o:e  o:w  s:jujutsu  c:gojo  p<10  t:fav  dyed  bonded"
+              aria-label="Karuta collection query"
+              className="min-h-[38px] w-full rounded-lg border border-[#252B3B] bg-[#0D1018] pl-9 pr-3 font-mono text-xs text-[#EEF1F6] placeholder:text-[#667085] focus-visible:outline-2 focus-visible:outline-[#E04F5F]"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { label: "o:p", title: "Order by lowest print" },
+              { label: "o:e", title: "Order by highest Effort" },
+              { label: "o:w", title: "Order by wishlists" },
+              { label: "p<10", title: "Single-digit low prints" },
+              { label: "dyed", title: "Dyed cards only" },
+              { label: "bonded", title: "Bonded cards only" },
+            ].map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                title={chip.title}
+                onClick={() =>
+                  setKarutaQueryInput((prev) =>
+                    prev.includes(chip.label)
+                      ? prev.replace(chip.label, "").replace(/\s+/g, " ").trim()
+                      : `${prev} ${chip.label}`.trim()
+                  )
+                }
+                className={`rounded-md border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                  karutaQueryInput.includes(chip.label)
+                    ? "border-[#E04F5F] bg-[#29131B] text-[#FFB5BE]"
+                    : "border-[#22283A] bg-[#0D1018] text-[#9AA3B5] hover:border-[#3A435C] hover:text-white"
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+            {karutaQueryInput.trim() && (
+              <span className="font-mono text-[11px] text-[#E8C568]">
+                Order: {describeKarutaOrder(parsedKarutaQuery)}
+              </span>
+            )}
+          </div>
+        </div>
+
         {/* Row 1: Interactive Toggle Groups for Star Tier & Lock Status */}
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -723,6 +863,55 @@ export function CollectionView({
         </div>
       )}
 
+      {multiTagMode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#5A3D6E] bg-[#1A1224] px-4 py-3 text-xs text-[#E6B8FF]">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-white">
+              Multi-Tag Mode (k!mt) — Click cards below to batch-apply or clear a custom tag
+            </p>
+            <p className="text-[#C7A6DB]">
+              {validMultiTagSelection.length} card{validMultiTagSelection.length === 1 ? "" : "s"}{" "}
+              selected.
+            </p>
+            {multiTagError && <p className="text-[#FFB5BE]">{multiTagError}</p>}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleApplyMultiTag(multiTagDraft.trim() || null);
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="text"
+              maxLength={16}
+              value={multiTagDraft}
+              onChange={(e) => setMultiTagDraft(e.target.value)}
+              placeholder="fav, fs, work..."
+              aria-label="Tag to apply to selected cards"
+              data-testid="multi-tag-input"
+              className="min-h-[34px] w-36 rounded-lg border border-[#4D3460] bg-[#0D1018] px-2.5 font-mono text-xs text-white"
+            />
+            <button
+              type="submit"
+              data-testid="multi-tag-apply-btn"
+              disabled={multiTagBusy || validMultiTagSelection.length === 0 || !multiTagDraft.trim()}
+              className="min-h-[34px] rounded-lg bg-[#E04F5F] px-3.5 font-semibold text-white hover:bg-[#EE5D6D] disabled:opacity-50 cursor-pointer"
+            >
+              {multiTagBusy ? "Tagging..." : `Apply Tag (${validMultiTagSelection.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={multiTagBusy || validMultiTagSelection.length === 0}
+              onClick={() => void handleApplyMultiTag(null)}
+              className="min-h-[34px] rounded-lg border border-[#4D3460] bg-[#140E1C] px-3 font-medium text-[#E6B8FF] hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              Clear Tag
+            </button>
+          </form>
+        </div>
+      )}
+
       {burnMode && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#5B2530] bg-[#1C1116] px-4 py-3 text-xs text-[#F5CCD2]">
           <div className="space-y-0.5">
@@ -731,7 +920,7 @@ export function CollectionView({
             </p>
             <p className="text-[#D4A4AC]">
               Each burned card awards Gold and matching-tier Star Dust (with bonus payouts for low
-              prints #1–#99). Cards with equipped Frames or Auras are protected.
+              prints #1–#99). Cards with equipped Frames, Auras, or Dyes are protected.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -783,7 +972,9 @@ export function CollectionView({
             const isWishlisted = state.wishlistedCharacterIds.includes(char.id);
             const printTier = getPrintTier(card.printNumber);
             const og = isOgCode(card.code);
-            const hasEquippedCosmetic = Boolean(card.frameInstanceId || card.auraInstanceId);
+            const hasEquippedCosmetic = Boolean(
+              card.frameInstanceId || card.auraInstanceId || card.dyeInstanceId
+            );
             const isProtectedFromBurn =
               hasEquippedCosmetic || Boolean(card.isLocked) || Boolean(card.isListedOnMarket);
             const protectionLabel = card.isLocked
@@ -792,6 +983,7 @@ export function CollectionView({
               ? "Listed"
               : "Equipped";
             const isBurnSelected = validBurnSelection.includes(card.code);
+            const isMultiTagSelected = validMultiTagSelection.includes(card.code);
             const cardBurnPayout = calculateBurnPayout(card.stars, card.printNumber);
             const isEditingTag = editingTagCode === card.code;
 
@@ -807,6 +999,8 @@ export function CollectionView({
                     onClick={() => {
                       if (burnMode) {
                         toggleBurnSelection(card);
+                      } else if (multiTagMode) {
+                        toggleMultiTagSelection(card.code);
                       } else {
                         onOpenWorkshop(card.code);
                       }
@@ -816,13 +1010,21 @@ export function CollectionView({
                       burnMode && isProtectedFromBurn
                         ? "opacity-55 cursor-not-allowed"
                         : "hover:-translate-y-1 cursor-pointer"
-                    } ${isBurnSelected ? "ring-2 ring-[#E04F5F] ring-offset-2 ring-offset-[#0C0E13]" : ""}`}
+                    } ${
+                      isBurnSelected
+                        ? "ring-2 ring-[#E04F5F] ring-offset-2 ring-offset-[#0C0E13]"
+                        : isMultiTagSelected
+                          ? "ring-2 ring-[#C084FC] ring-offset-2 ring-offset-[#0C0E13]"
+                          : ""
+                    }`}
                     aria-label={
                       burnMode
                         ? isProtectedFromBurn
                           ? `${char.name} (${card.code}) is protected (${protectionLabel}) and cannot be burned`
                           : `${isBurnSelected ? "Deselect" : "Select"} ${char.name} (${card.code}) for burning`
-                        : `Open ${char.name} (${card.code}) in Cosmetic Workshop`
+                        : multiTagMode
+                          ? `${isMultiTagSelected ? "Deselect" : "Select"} ${char.name} (${card.code}) for multi-tag`
+                          : `Open ${char.name} (${card.code}) in Cosmetic Workshop`
                     }
                   >
                     <PixelCardCanvas
@@ -835,13 +1037,32 @@ export function CollectionView({
                       animate={card.cosmetics.aura !== "none" || card.stars === 5}
                     />
 
-                    {!burnMode && card.isLocked && (
+                    {!burnMode && !multiTagMode && card.isLocked && (
                       <span
                         title="Card is locked"
                         className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-md border border-[#4E4224] bg-[#11141C]/90 px-2 py-0.5 text-[10px] font-semibold text-[#FFE27A]"
                       >
                         <Lock className="h-3 w-3" aria-hidden="true" />
                         <span>Locked</span>
+                      </span>
+                    )}
+
+                    {multiTagMode && (
+                      <span
+                        className={`absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold shadow-sm ${
+                          isMultiTagSelected
+                            ? "bg-[#7C4DA1] text-white"
+                            : "border border-[#2C3347] bg-[#11141C]/85 text-[#D6DCE8]"
+                        }`}
+                      >
+                        {isMultiTagSelected ? (
+                          <>
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Tag</span>
+                          </>
+                        ) : (
+                          <span>Select</span>
+                        )}
                       </span>
                     )}
 
@@ -877,7 +1098,14 @@ export function CollectionView({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F7FB]">
-                        <span className="truncate">{char.name}</span>
+                        <span className="truncate">{card.alias || char.name}</span>
+                        {card.dyeHex && (
+                          <span
+                            title={`Dyed ${card.dyeHex}`}
+                            style={{ backgroundColor: card.dyeHex }}
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                          />
+                        )}
                         {isWishlisted && (
                           <Heart
                             className="h-3.5 w-3.5 shrink-0 fill-[#F05A76] text-[#F05A76]"

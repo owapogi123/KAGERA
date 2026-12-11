@@ -43,6 +43,7 @@ import {
   setCardLockTx,
   setCardTagTx,
 } from "./socialService";
+import { attachKarutaRoutes } from "./karutaRoutes";
 
 function handleRouteError(res: Response, err: unknown): void {
   if (err instanceof EconomyError) {
@@ -188,7 +189,9 @@ export function createEconomyRouter(db: KageraDatabase): Router {
   router.post("/shop/buy", (req, res) => {
     try {
       const shopItemId = typeof req.body?.shopItemId === "string" ? req.body.shopItemId : "";
-      const result = purchaseShopItemTx(db, DEFAULT_PLAYER_ID, shopItemId);
+      const rawQty = req.body?.quantity;
+      const quantity = rawQty === undefined || rawQty === null ? 1 : Number(rawQty);
+      const result = purchaseShopItemTx(db, DEFAULT_PLAYER_ID, shopItemId, Date.now(), quantity);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);
@@ -437,6 +440,8 @@ export function createEconomyRouter(db: KageraDatabase): Router {
       handleRouteError(res, err);
     }
   });
+
+  attachKarutaRoutes(router, db);
 
   return router;
 }

@@ -10,6 +10,7 @@ import {
   computeFullArtFitRect,
 } from "./web/engine/cardLayout";
 import { isOgCode } from "./web/engine/codes";
+import { buildPaletteFromDyeHex } from "./web/engine/dyeUtils";
 import {
   type FrameTransitionMode,
   computeFrameTransitionEnvelope,
@@ -868,9 +869,10 @@ function drawFloatingEditorialUi(
     return;
   }
 
-  // Top-Left OG Badge (3-char codes)
+  // Top-Left OG Badge (3-char codes) & Bonded Badge
+  let topLeftOffset = 28;
   if (og) {
-    const bx = 28;
+    const bx = topLeftOffset;
     const by = 28;
     const bw = 52;
     const bh = 28;
@@ -886,6 +888,26 @@ function drawFloatingEditorialUi(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("OG", bx + bw / 2, by + bh / 2 + 0.5);
+    topLeftOffset += bw + 8;
+  }
+
+  if (card.isBonded) {
+    const bx = topLeftOffset;
+    const by = 28;
+    const bw = 78;
+    const bh = 28;
+    traceRoundedRect(ctx, bx, by, bw, bh, 7);
+    ctx.fillStyle = "rgba(18, 12, 20, 0.78)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(240, 142, 180, 0.85)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.font = `700 11.5px ${FONT_MONO}`;
+    ctx.fillStyle = "#F9B8D0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("BONDED", bx + bw / 2, by + bh / 2 + 0.5);
   }
 
   // Top-Right Wishlist Counter
@@ -924,8 +946,9 @@ function drawFloatingEditorialUi(
   ctx.fillStyle = ruleGrad;
   ctx.fillRect(CARD_W / 2 - 52, 638, 104, 1.5);
 
-  // Character Name
-  const displayName = char.name.toUpperCase();
+  // Character Name (or Custom Alias when inscribed)
+  const hasAlias = Boolean(card.alias && card.alias.trim().length > 0);
+  const displayName = (hasAlias ? card.alias!.trim() : char.name).toUpperCase();
   const nameFontSize = displayName.length > 14 ? 30 : 35;
   ctx.font = `700 ${nameFontSize}px ${FONT_DISPLAY}`;
   ctx.textAlign = "center";
@@ -936,11 +959,14 @@ function drawFloatingEditorialUi(
   ctx.fillStyle = "#F8FAFE";
   ctx.fillText(displayName, CARD_W / 2, 674, CARD_W - 64);
 
-  // Series subtitle
+  // Series subtitle (preserves original character name when aliased)
   ctx.shadowBlur = 6;
   ctx.font = `600 15px ${FONT_SANS}`;
   ctx.fillStyle = "rgba(218, 226, 240, 0.86)";
-  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 706, CARD_W - 80);
+  const subtitle = hasAlias
+    ? `${char.name.toUpperCase()} · ${char.series.toUpperCase()}`
+    : char.series.toUpperCase();
+  ctx.fillText(subtitle, CARD_W / 2, 706, CARD_W - 80);
 
   // Row 2: High-Contrast [CODE] · #PRINT Bar (bold 28px monospace for instant readability even in 3-card spreads)
   const metaY = 749;
@@ -1200,7 +1226,9 @@ export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
   } = options;
 
   const char = getCharacterById(card.characterId);
-  const morph = getMorphById(card.cosmetics.morph);
+  const morph = card.dyeHex
+    ? buildPaletteFromDyeHex(card.dyeHex, card.dyeSecondaryHex, card.dyeTier ?? "standard")
+    : getMorphById(card.cosmetics.morph);
   const artFinish = card.cosmetics.artFinish ?? DEFAULT_ART_FINISH;
 
   const canvas = createCanvas(CARD_W, CARD_H);
@@ -1520,4 +1548,106 @@ export async function renderTripleDropSpreadPng(
   }
 
   return await spread.encode("png");
+}
+
+/**
+ * Renders an 8-card (4x2) Collector Album showcase sheet PNG Buffer for Discord `k!album view`.
+ */
+export async function renderAlbumPagePng(options: {
+  albumName: string;
+  theme?: string;
+  slots: readonly (RenderNodeCardOptions | null)[];
+}): Promise<Buffer> {
+  const cols = 4;
+  const rows = 2;
+  const scale = 0.45; // 270x378 per card -> 1220x910 crisp showcase PNG
+  const cardW = Math.round(CARD_W * scale);
+  const cardH = Math.round(CARD_H * scale);
+  const gapX = 24;
+  const gapY = 24;
+  const padX = 34;
+  const headerH = 74;
+  const padBottom = 34;
+
+  const totalW = padX * 2 + cols * cardW + (cols - 1) * gapX;
+  const totalH = headerH + rows * cardH + (rows - 1) * gapY + padBottom;
+
+  const canvas = createCanvas(totalW, totalH);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const themeAccents: Record<string, { bgTop: string; bgBot: string; accent: string }> = {
+    obsidian: { bgTop: "#131621", bgBot: "#0A0C12", accent: "#E04F5F" },
+    crimson: { bgTop: "#1E1016", bgBot: "#0C090D", accent: "#E04F5F" },
+    gold: { bgTop: "#1D1810", bgBot: "#0C0A08", accent: "#E8C568" },
+    jade: { bgTop: "#0E1C18", bgBot: "#080E0D", accent: "#5CC9A7" },
+    cobalt: { bgTop: "#0E1626", bgBot: "#080B14", accent: "#4ED8F5" },
+  };
+  const palette = themeAccents[options.theme ?? "obsidian"] ?? themeAccents.obsidian;
+
+  const bg = ctx.createLinearGradient(0, 0, 0, totalH);
+  bg.addColorStop(0, palette.bgTop);
+  bg.addColorStop(1, palette.bgBot);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, totalW, totalH);
+
+  // Outer border hairline
+  ctx.strokeStyle = `${palette.accent}55`;
+  ctx.lineWidth = 2;
+  traceRoundedRect(ctx, 8, 8, totalW - 16, totalH - 16, 16);
+  ctx.stroke();
+
+  // Header
+  const filledCount = options.slots.filter(Boolean).length;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.font = `700 26px ${FONT_DISPLAY}`;
+  ctx.fillStyle = "#F5F7FC";
+  ctx.fillText(options.albumName.toUpperCase(), padX, 42, totalW - 260);
+
+  ctx.textAlign = "right";
+  ctx.font = `600 15px ${FONT_MONO}`;
+  ctx.fillStyle = palette.accent;
+  ctx.fillText(`KAGERA ALBUM · ${filledCount}/8 SLOTS`, totalW - padX, 42);
+
+  for (let i = 0; i < 8; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const dx = padX + col * (cardW + gapX);
+    const dy = headerH + row * (cardH + gapY);
+    const slotOpt = options.slots[i] ?? null;
+
+    if (slotOpt) {
+      const cardCanvas = renderCardToCanvas(slotOpt);
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 6;
+      traceRoundedRect(ctx, dx, dy, cardW, cardH, Math.round(CARD_RADIUS * scale));
+      ctx.fillStyle = "#0B0C11";
+      ctx.fill();
+      ctx.restore();
+      ctx.drawImage(cardCanvas, dx, dy, cardW, cardH);
+    } else {
+      ctx.save();
+      traceRoundedRect(ctx, dx, dy, cardW, cardH, Math.round(CARD_RADIUS * scale));
+      ctx.fillStyle = "rgba(18, 21, 32, 0.68)";
+      ctx.fill();
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 18px ${FONT_MONO}`;
+      ctx.fillStyle = "rgba(148, 163, 184, 0.45)";
+      ctx.fillText(`SLOT ${i + 1}`, dx + cardW / 2, dy + cardH / 2);
+      ctx.restore();
+    }
+  }
+
+  return await canvas.encode("png");
 }

@@ -1,3 +1,4 @@
+import { computeAffectionEffortBonus } from "./dateEngine";
 import { type OwnedCard, type StarTier, getPrintTier, getStarLabel } from "./gacha";
 
 export type StatGrade = "S+" | "S" | "A" | "B" | "C" | "D";
@@ -24,6 +25,7 @@ export interface CardStats {
   qualityLabel: string;
   printBonusPercent: number;
   cosmeticEffortBonus: number;
+  affectionEffortBonus: number;
 }
 
 interface StarStatProfile {
@@ -148,16 +150,25 @@ export function computeCardStats(card: OwnedCard): CardStats {
   const hasFrame = card.cosmetics.frame !== "common_silver";
   const hasMorph = card.cosmetics.morph !== "default_silver";
   const hasAura = card.cosmetics.aura !== "none";
+  const hasDye = Boolean(card.dyeInstanceId || card.dyeHex);
 
-  const cosmeticStyleBonus = (hasFrame ? 3 : 0) + (hasMorph ? 2 : 0) + (hasAura ? 3 : 0);
-  const cosmeticEffortBonus = (hasFrame ? 4 : 0) + (hasMorph ? 3 : 0) + (hasAura ? 5 : 0);
+  const cosmeticStyleBonus =
+    (hasFrame ? 3 : 0) + (hasMorph ? 2 : 0) + (hasAura ? 3 : 0) + (hasDye ? 3 : 0);
+  const cosmeticEffortBonus =
+    (hasFrame ? 4 : 0) + (hasMorph ? 3 : 0) + (hasAura ? 5 : 0) + (hasDye ? 4 : 0);
+  const affectionEffortBonus = computeAffectionEffortBonus(
+    card.affection ?? 0,
+    Boolean(card.isBonded)
+  );
 
   const toughness = Math.min(100, profile.toughnessBase + printToughnessBonus);
   const quickness = Math.min(100, grabSpeed.quicknessBase + profile.quicknessBonus);
   const style = Math.min(100, profile.styleBase + printStyleBonus + cosmeticStyleBonus);
 
   const effort = Math.round(
-    profile.baseEffort * grabSpeed.multiplier * printMultiplier + cosmeticEffortBonus
+    profile.baseEffort * grabSpeed.multiplier * printMultiplier +
+      cosmeticEffortBonus +
+      affectionEffortBonus
   );
 
   return {
@@ -174,5 +185,6 @@ export function computeCardStats(card: OwnedCard): CardStats {
     qualityLabel: `${card.stars}★ ${getStarLabel(card.stars, card.isNaturalMint)}`,
     printBonusPercent,
     cosmeticEffortBonus,
+    affectionEffortBonus,
   };
 }

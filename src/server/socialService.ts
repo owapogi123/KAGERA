@@ -33,16 +33,23 @@ function isCardListedOnMarket(db: KageraDatabase, cardCode: string): boolean {
   return Boolean(row);
 }
 
-function transferCardOwnershipInternal(
+function isCardOnBlackMarket(db: KageraDatabase, cardCode: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 FROM black_market_auctions WHERE card_code = ? AND status = 'active'`)
+    .get(cardCode);
+  return Boolean(row);
+}
+
+export function transferCardOwnershipInternal(
   db: KageraDatabase,
   cardCode: string,
   fromUserId: string,
   toUserId: string,
-  options: { allowListedMarketTransfer?: boolean } = {}
+  options: { allowListedMarketTransfer?: boolean; allowAuctionTransfer?: boolean } = {}
 ): void {
   const row = db
     .prepare(
-      `SELECT code, owner_id, frame_instance_id, aura_instance_id, is_locked
+      `SELECT code, owner_id, frame_instance_id, aura_instance_id, dye_instance_id, is_locked
        FROM cards WHERE LOWER(code) = LOWER(?)`
     )
     .get(cardCode) as
@@ -51,6 +58,7 @@ function transferCardOwnershipInternal(
         owner_id: string;
         frame_instance_id: string | null;
         aura_instance_id: string | null;
+        dye_instance_id: string | null;
         is_locked: number;
       }
     | undefined;
@@ -67,11 +75,19 @@ function transferCardOwnershipInternal(
       `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing first.`
     );
   }
+  if (!options.allowAuctionTransfer && isCardOnBlackMarket(db, row.code)) {
+    throw new EconomyError(
+      400,
+      `Card [${row.code}] is currently in a live Black Market auction.`
+    );
+  }
 
-  // Remove from previous owner's job board and clear personal tag/lock
+  // Remove from previous owner's job board, albums, and active date
   db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(row.code);
+  db.prepare(`DELETE FROM album_slots WHERE card_code = ?`).run(row.code);
+  db.prepare(`DELETE FROM active_dates WHERE card_code = ?`).run(row.code);
 
-  // Transfer any equipped physical cosmetic instances along with the card
+  // Transfer any equipped physical cosmetic instances & dye along with the card
   if (row.frame_instance_id) {
     db.prepare(`UPDATE cosmetic_instances SET owner_id = ? WHERE id = ?`).run(
       toUserId,
@@ -84,10 +100,16 @@ function transferCardOwnershipInternal(
       row.aura_instance_id
     );
   }
+  if (row.dye_instance_id) {
+    db.prepare(`UPDATE dye_instances SET owner_id = ? WHERE id = ?`).run(
+      toUserId,
+      row.dye_instance_id
+    );
+  }
 
   db.prepare(
     `UPDATE cards
-     SET owner_id = ?, tag = NULL, is_locked = 0
+     SET owner_id = ?, tag = NULL, is_locked = 0, is_bonded = 0
      WHERE code = ? AND owner_id = ?`
   ).run(toUserId, row.code, fromUserId);
 }
@@ -191,6 +213,51 @@ export function setCardTagTx(
   const state = getFullState(db, userId, now);
   const card = state.cards.find((c) => c.code === code)!;
   return { state, card, tag: normalizedTag };
+}
+
+export function multiTagCardsTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  rawTag: string | null | undefined,
+  rawCardCodes: readonly string[],
+  now: number = Date.now()
+): { state: GachaState; updatedCodes: string[]; tag: string | null } {
+  const uniqueCodes = Array.from(
+    new Set(rawCardCodes.map((c) => c.trim()).filter((c) => c.length > 0))
+  );
+  if (uniqueCodes.length === 0) {
+    throw new EconomyError(400, "Provide at least one card code to tag.");
+  }
+  if (uniqueCodes.length > 50) {
+    throw new EconomyError(400, "You can multi-tag up to 50 cards at once.");
+  }
+  const normalizedTag = validateCardTag(rawTag);
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const findStmt = db.prepare(
+      `SELECT code FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`
+    );
+    const updateStmt = db.prepare(`UPDATE cards SET tag = ? WHERE code = ? AND owner_id = ?`);
+
+    const resolvedCodes: string[] = [];
+    for (const rawCode of uniqueCodes) {
+      const row = findStmt.get(rawCode, userId) as { code: string } | undefined;
+      if (!row) {
+        throw new EconomyError(404, `Card [${rawCode}] was not found in your collection.`);
+      }
+      resolvedCodes.push(row.code);
+    }
+
+    for (const code of resolvedCodes) {
+      updateStmt.run(normalizedTag, code, userId);
+    }
+    return resolvedCodes;
+  });
+
+  const updatedCodes = tx();
+  const state = getFullState(db, userId, now);
+  return { state, updatedCodes, tag: normalizedTag };
 }
 
 // ---------------------------------------------------------------------------

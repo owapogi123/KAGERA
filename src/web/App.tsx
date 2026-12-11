@@ -1,8 +1,11 @@
 import { Coins, Gem, Loader2, Ticket } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { AlbumsView } from "./components/AlbumsView";
 import { ArtRosterView } from "./components/ArtRosterView";
+import { ClanView } from "./components/ClanView";
 import { CollectionView } from "./components/CollectionView";
 import { CommandsView } from "./components/CommandsView";
+import { DatingView } from "./components/DatingView";
 import { DropView } from "./components/DropView";
 import { InventoryView } from "./components/InventoryView";
 import { JobBoardView } from "./components/JobBoardView";
@@ -14,6 +17,7 @@ import { WishlistView } from "./components/WishlistView";
 import { WorkshopView } from "./components/WorkshopView";
 import {
   type ClientWorkshopAction,
+  type DropWishlistMatchApi,
   type MinigameAnswerApiResponse,
   activateWishlistCharmApi,
   answerMinigameApi,
@@ -54,8 +58,11 @@ import { playRetroSfx } from "./engine/sound";
 type TabId =
   | "drop"
   | "collection"
+  | "albums"
   | "jobboard"
   | "market"
+  | "date"
+  | "clans"
   | "leaderboards"
   | "inventory"
   | "workshop"
@@ -68,8 +75,11 @@ type TabId =
 const NAV_TABS: { id: TabId; label: string }[] = [
   { id: "drop", label: "Drop" },
   { id: "collection", label: "Collection" },
+  { id: "albums", label: "Albums" },
   { id: "jobboard", label: "Jobs" },
   { id: "market", label: "Market" },
+  { id: "date", label: "Date" },
+  { id: "clans", label: "Clans" },
   { id: "leaderboards", label: "Ranks" },
   { id: "inventory", label: "Inventory" },
   { id: "workshop", label: "Workshop" },
@@ -89,6 +99,13 @@ export function App() {
   const [selectedCardCode, setSelectedCardCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [lastDropWishlistMatches, setLastDropWishlistMatches] = useState<DropWishlistMatchApi[]>(
+    []
+  );
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
 
   const syncState = useCallback((next: GachaState) => {
     setState(next);
@@ -180,12 +197,22 @@ export function App() {
     }
   };
 
+  const handleRefreshState = useCallback(async () => {
+    try {
+      const { state: loaded } = await fetchStateApi();
+      syncState(loaded);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to refresh KAGERA state.");
+    }
+  }, [syncState]);
+
   const handleThreeCardDrop = async (useDropPass: boolean) => {
     setBusyAction("triple_drop");
     setErrorMessage(null);
     try {
       const res = await tripleDropApi(useDropPass);
       syncState(res.state);
+      setLastDropWishlistMatches(res.wishlistMatches ?? []);
       const hasMint = res.drop.some((s) => s.card.stars === 5);
       playRetroSfx(hasMint ? "mint" : "drop", soundEnabled);
     } catch (err) {
@@ -320,11 +347,11 @@ export function App() {
     }
   };
 
-  const handleBuyShopItem = async (shopItemId: string): Promise<boolean> => {
+  const handleBuyShopItem = async (shopItemId: string, quantity: number = 1): Promise<boolean> => {
     setBusyAction(`shop:${shopItemId}`);
     setErrorMessage(null);
     try {
-      const res = await buyShopItemApi(shopItemId);
+      const res = await buyShopItemApi(shopItemId, quantity);
       syncState(res.state);
       playRetroSfx("gems", soundEnabled);
       return true;
@@ -499,7 +526,7 @@ export function App() {
     <div className="flex min-h-screen flex-col bg-[#0C0E13] text-[#EEF1F6]">
       {/* Strict 1-Row Top Bar on Desktop; Clean Scrollable Nav Strip on Mobile */}
       <header className="sticky top-0 z-20 border-b border-[#1E2330] bg-[#0C0E13]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 lg:flex-nowrap lg:gap-6 lg:px-6 lg:py-3.5">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 lg:flex-nowrap lg:gap-4 lg:px-5 lg:py-3.5">
           <a
             href="#drop"
             onClick={(e) => {
@@ -513,7 +540,7 @@ export function App() {
 
           <nav
             aria-label="Primary navigation"
-            className="order-3 flex w-full items-center gap-4 overflow-x-auto border-t border-[#1A1F2B] pt-2 pb-0.5 lg:order-2 lg:w-auto lg:gap-4 lg:overflow-visible lg:border-t-0 lg:pt-0 lg:pb-0"
+            className="order-3 flex w-full items-center gap-3 overflow-x-auto border-t border-[#1A1F2B] pt-2 pb-0.5 lg:order-2 lg:w-auto lg:min-w-0 lg:gap-2.5 xl:gap-3.5 lg:border-t-0 lg:pt-0 lg:pb-0"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -526,7 +553,7 @@ export function App() {
                     setErrorMessage(null);
                   }}
                   aria-current={active ? "page" : undefined}
-                  className={`relative py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] lg:py-1 lg:text-[13px] ${
+                  className={`relative py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E04F5F] lg:py-1 ${
                     active ? "text-white" : "text-[#9AA3B5] hover:text-white"
                   }`}
                 >
@@ -598,11 +625,13 @@ export function App() {
                 errorMessage={errorMessage}
                 busyAction={busyAction}
                 soundEnabled={soundEnabled}
+                lastDropWishlistMatches={lastDropWishlistMatches}
                 onToggleSound={() => setSoundEnabled((v) => !v)}
                 onSinglePull={handleSinglePull}
                 onThreeCardDrop={handleThreeCardDrop}
                 onClaimSlot={handleClaimSlot}
                 onClaimLimitedCard={handleClaimLimitedCard}
+                onRefreshState={handleRefreshState}
                 onOpenWorkshop={handleOpenWorkshop}
                 onGoToInventory={() => setActiveTab("inventory")}
                 onGoToShop={() => setActiveTab("shop")}
@@ -613,6 +642,7 @@ export function App() {
               <CollectionView
                 state={state}
                 busyAction={busyAction}
+                onSyncState={syncState}
                 onOpenWorkshop={handleOpenWorkshop}
                 onBurnCards={handleBurnCards}
                 onUpgradeCardStar={handleUpgradeCardStar}
@@ -620,6 +650,15 @@ export function App() {
                 onSetCardTag={handleSetCardTag}
                 onGoToDrop={() => setActiveTab("drop")}
                 onGoToInventory={() => setActiveTab("inventory")}
+              />
+            )}
+
+            {activeTab === "albums" && (
+              <AlbumsView
+                state={state}
+                onSyncState={syncState}
+                onOpenWorkshop={handleOpenWorkshop}
+                onGoToDrop={() => setActiveTab("drop")}
               />
             )}
 
@@ -641,6 +680,17 @@ export function App() {
                 onGoToDrop={() => setActiveTab("drop")}
               />
             )}
+
+            {activeTab === "date" && (
+              <DatingView
+                state={state}
+                serverTimeOffsetMs={serverTimeOffsetMs}
+                onSyncState={syncState}
+                onGoToDrop={() => setActiveTab("drop")}
+              />
+            )}
+
+            {activeTab === "clans" && <ClanView state={state} onSyncState={syncState} />}
 
             {activeTab === "leaderboards" && <LeaderboardView />}
 
@@ -664,6 +714,7 @@ export function App() {
                 state={state}
                 selectedCardCode={selectedCardCode}
                 busyAction={busyAction}
+                onSyncState={syncState}
                 onSelectCard={setSelectedCardCode}
                 onApplyCosmeticAction={handleApplyCosmeticAction}
                 onUpdatePortrait={handleUpdatePortrait}

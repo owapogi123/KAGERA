@@ -23,6 +23,7 @@ import {
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   type CollectionSortMode,
+  DATE_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
@@ -33,6 +34,7 @@ import {
   MULTIBURN_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
   type ReminderTarget,
+  SERVER_DROP_CLAIM_PREFIX,
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
   type ShopSectionTab,
@@ -43,17 +45,25 @@ import {
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildReplyComponents,
+  buildServerDropReply,
   getEffectiveUserPrefix,
+  handleAlbumCommand,
+  handleAliasCommand,
   handleAuraCommand,
+  handleBlackMarketCommand,
+  handleBondCommand,
   handleBurnButton,
   handleBurnCommand,
   handleBuyCommand,
   handleCharInfoCommand,
   handleClaimButton,
+  handleClanCommand,
   handleCollectionCommand,
   handleCooldownCommand,
   handleDailyCommand,
+  handleDateButton,
   handleDropCommand,
+  handleDyeCommand,
   handleFrameCommand,
   handleGiveCommand,
   handleHelpCommand,
@@ -76,12 +86,16 @@ import {
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
+  handleMultiTagCommand,
   handlePrefixCommand,
   handlePrefixMessage,
   handleReminderButton,
   handleRemindersCommand,
   handleResolveDropContest,
+  handleResolveServerDropContest,
   handleSellCommand,
+  handleServerDropClaimButton,
+  handleServerDropCommand,
   handleShopCommand,
   handleShopTabButton,
   handleTagCommand,
@@ -92,6 +106,7 @@ import {
   handleUseFrameCommand,
   handleUserInfoCommand,
   handleViewCommand,
+  handleVisitCommand,
   handleVoteButton,
   handleVoteCommand,
   handleWishlistAddCommand,
@@ -104,6 +119,10 @@ import {
   parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
+import {
+  getDueServerDropChannels,
+  settleExpiredBlackMarketAuctionsTx,
+} from "./server/karutaService";
 import { type LeaderboardCategory, setTradeMessageRef } from "./server/socialService";
 import { CHARACTERS } from "./web/data/characters";
 import {
@@ -398,6 +417,126 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         embeds: [invReply.embed],
         components: buildReplyComponents(invReply),
       });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${DATE_BUTTON_PREFIX}:`)) {
+      const result = handleDateButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to process visit move.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${SERVER_DROP_CLAIM_PREFIX}:`)) {
+      const result = handleServerDropClaimButton(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        Date.now(),
+        { contestWindowMs: DROP_CONTEST_WINDOW_MS }
+      );
+
+      if (result.status === "contested") {
+        recordReminderChannel(db, interaction.user.id, interaction.channelId);
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Grab attempt registered.",
+          flags: MessageFlags.Ephemeral,
+        });
+
+        const contestKey = result.contestKey;
+        const nowMs = Date.now();
+        const messageKey = interaction.message.id;
+        const prevEdit = lastDropMessageEditAt.get(messageKey) ?? 0;
+
+        if (
+          result.updatedButtons &&
+          (result.isNewContest || nowMs - prevEdit >= DROP_BUTTON_EDIT_THROTTLE_MS)
+        ) {
+          lastDropMessageEditAt.set(messageKey, nowMs);
+          await interaction.message
+            .edit({ components: [buildDiscordActionRow(result.updatedButtons)] })
+            .catch(() => {});
+        }
+
+        if (
+          result.isNewContest &&
+          contestKey &&
+          result.channelId &&
+          result.slotIndex !== undefined &&
+          result.cardCode &&
+          !activeDropContests.has(contestKey)
+        ) {
+          const delayMs = Math.max(
+            150,
+            (result.resolvesAt ?? nowMs + DROP_CONTEST_WINDOW_MS) - nowMs
+          );
+          const sChannelId = result.channelId;
+          const sSlotIndex = result.slotIndex;
+          const sCardCode = result.cardCode;
+          const dropMessage = interaction.message;
+          const targetChannel = interaction.channel;
+
+          const timer = setTimeout(() => {
+            activeDropContests.delete(contestKey);
+            try {
+              const resolved = handleResolveServerDropContest(
+                db,
+                sChannelId,
+                sSlotIndex,
+                sCardCode,
+                Date.now()
+              );
+              if (resolved.updatedButtons) {
+                lastDropMessageEditAt.set(messageKey, Date.now());
+                void dropMessage
+                  .edit({ components: [buildDiscordActionRow(resolved.updatedButtons)] })
+                  .catch(() => {});
+              }
+              if (resolved.resolved && resolved.publicAnnouncement) {
+                if (targetChannel && targetChannel.isTextBased() && "send" in targetChannel) {
+                  void targetChannel.send({ content: resolved.publicAnnouncement }).catch(() => {});
+                }
+              }
+            } catch (err) {
+              console.error("Error resolving KAGERA server drop contest:", err);
+            }
+          }, delayMs);
+
+          activeDropContests.set(contestKey, { timer, lastEditAt: nowMs });
+        }
+        return;
+      }
+
+      if (!result.ok) {
+        if (result.status === "already_claimed" && result.updatedButtons) {
+          void interaction.message
+            .edit({ components: [buildDiscordActionRow(result.updatedButtons)] })
+            .catch(() => {});
+        }
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to claim this server drop card.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      recordReminderChannel(db, interaction.user.id, interaction.channelId);
+      const components = result.updatedButtons
+        ? [buildDiscordActionRow(result.updatedButtons)]
+        : undefined;
+      await interaction.update({ components });
+      if (result.publicAnnouncement) {
+        await interaction.followUp({ content: result.publicAnnouncement });
+      }
       return;
     }
 
@@ -894,7 +1033,8 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "buy") {
     const item = interaction.options.getString("item", true);
-    const reply = handleBuyCommand(db, userId, item);
+    const amount = interaction.options.getInteger("amount");
+    const reply = handleBuyCommand(db, userId, item, Date.now(), amount);
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
@@ -1005,6 +1145,109 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     });
     return;
   }
+
+  if (cmd === "multitag") {
+    const tag = interaction.options.getString("tag", true);
+    const codes = interaction.options.getString("codes", true);
+    const reply = handleMultiTagCommand(db, userId, `${tag} ${codes}`);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "alias") {
+    const code = interaction.options.getString("code", true);
+    const name = interaction.options.getString("name", true);
+    const reply = handleAliasCommand(db, userId, code, name);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "dye") {
+    const args = interaction.options.getString("args") ?? "";
+    const reply = handleDyeCommand(db, userId, args);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "album") {
+    await interaction.deferReply();
+    const args = interaction.options.getString("args") ?? "";
+    const reply = await handleAlbumCommand(db, userId, args);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
+
+  if (cmd === "blackmarket") {
+    const args = interaction.options.getString("args") ?? "";
+    const reply = handleBlackMarketCommand(db, userId, args);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "visit") {
+    const code = interaction.options.getString("code") ?? "";
+    const reply = handleVisitCommand(db, userId, code);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "bond") {
+    const code = interaction.options.getString("code", true);
+    const reply = handleBondCommand(db, userId, code);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "clan") {
+    const args = interaction.options.getString("args") ?? "";
+    const reply = handleClanCommand(db, userId, args);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "serverdrop") {
+    await interaction.deferReply();
+    const args = interaction.options.getString("args") ?? "";
+    const reply = await handleServerDropCommand(
+      db,
+      userId,
+      interaction.channelId,
+      interaction.guildId,
+      args
+    );
+    await interaction.editReply({
+      content: reply.content,
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
 }
 
 async function handleMessageCreate(message: Message): Promise<void> {
@@ -1067,7 +1310,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
 
   if (
-    (parsed.command === "drop" || parsed.command === "view") &&
+    (parsed.command === "drop" ||
+      parsed.command === "view" ||
+      parsed.command === "album" ||
+      parsed.command === "serverdrop") &&
     "sendTyping" in message.channel &&
     typeof message.channel.sendTyping === "function"
   ) {
@@ -1095,6 +1341,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
 
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
+    guildId: message.guildId,
     targetDisplayName,
     targetAvatarUrl,
   });
@@ -1105,7 +1352,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     embeds: [reply.embed],
     files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
     components: buildReplyComponents(reply),
-    allowedMentions: { repliedUser: false },
+    allowedMentions: { parse: ["users"], repliedUser: false },
   });
   if (reply.tradeId && !reply.ephemeral) {
     setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
@@ -1157,7 +1404,45 @@ async function main(): Promise<void> {
     if (pollingReminders) return;
     pollingReminders = true;
     try {
-      const dueList = collectDueRemindersTx(db, Date.now());
+      const now = Date.now();
+
+      // 1. Settle any expired Black Market auctions atomically
+      try {
+        settleExpiredBlackMarketAuctionsTx(db, now);
+      } catch (err) {
+        console.error("Error settling expired KAGERA Black Market auctions:", err);
+      }
+
+      // 2. Dispatch periodic Server Drops in enabled Discord channels
+      try {
+        const dueChannels = getDueServerDropChannels(db, now);
+        for (const cfg of dueChannels) {
+          if (!/^\d{15,22}$/.test(cfg.channelId)) continue;
+          try {
+            const channel = await client.channels.fetch(cfg.channelId);
+            if (channel && channel.isTextBased() && "send" in channel) {
+              const sdropReply = await buildServerDropReply(db, cfg.channelId, {
+                now,
+                enforceCooldown: true,
+              });
+              await channel.send({
+                content: sdropReply.content,
+                embeds: [sdropReply.embed],
+                files: sdropReply.attachment ? [toDiscordAttachment(sdropReply.attachment)] : [],
+                components: buildReplyComponents(sdropReply),
+                allowedMentions: { parse: ["users"] },
+              });
+            }
+          } catch (err) {
+            console.error(`Error posting Server Drop in channel ${cfg.channelId}:`, err);
+          }
+        }
+      } catch (err) {
+        console.error("Error polling KAGERA Server Drop channels:", err);
+      }
+
+      // 3. Dispatch due cooldown reminders
+      const dueList = collectDueRemindersTx(db, now);
       for (const due of dueList) {
         const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));
         let delivered = false;

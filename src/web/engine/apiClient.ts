@@ -9,7 +9,16 @@ import type {
   ReminderKind,
   WorkPayout,
 } from "./economy";
-import type { ActiveDropSlot, ActiveMinigameState, GachaState, OwnedCard } from "./gacha";
+import type { DateBoardState, DateDirection } from "./dateEngine";
+import type { DyeInstance, DyeTier } from "./dyeUtils";
+import type {
+  ActiveDropSlot,
+  ActiveMinigameState,
+  AlbumSummary,
+  GachaState,
+  OwnedCard,
+  StarTier,
+} from "./gacha";
 import type { ArtFinishId } from "./painterlyPost";
 
 async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
@@ -59,10 +68,17 @@ export function claimLimitedCardApi(eventId?: string): Promise<{
   });
 }
 
+export interface DropWishlistMatchApi {
+  characterId: string;
+  userIds: string[];
+}
+
 export function tripleDropApi(useDropPass: boolean): Promise<{
   state: GachaState;
   drop: ActiveDropSlot[];
   usedDropPass: boolean;
+  usedExtraDrop: boolean;
+  wishlistMatches?: DropWishlistMatchApi[];
 }> {
   return apiRequest("/api/drop/triple", {
     method: "POST",
@@ -80,6 +96,7 @@ export function singlePullApi(): Promise<{
 export function claimDropSlotApi(slotIndex: number): Promise<{
   state: GachaState;
   claimedCard: OwnedCard;
+  usedExtraGrab: boolean;
 }> {
   return apiRequest("/api/drop/claim", {
     method: "POST",
@@ -118,13 +135,17 @@ export function upgradeCardStarApi(cardCode: string): Promise<{
   });
 }
 
-export function buyShopItemApi(shopItemId: string): Promise<{
+export function buyShopItemApi(
+  shopItemId: string,
+  quantity: number = 1
+): Promise<{
   state: GachaState;
   createdInstanceId: string | null;
+  quantity: number;
 }> {
   return apiRequest("/api/shop/buy", {
     method: "POST",
-    body: JSON.stringify({ shopItemId }),
+    body: JSON.stringify({ shopItemId, quantity }),
   });
 }
 
@@ -402,5 +423,364 @@ export function fetchLeaderboardApi(category: LeaderboardCategoryApi): Promise<{
     method: "GET",
   });
 }
+
+// ---------------------------------------------------------------------------
+// Karuta Features API (Multi-Tag, Aliases, Dyes, Albums, Black Market, Dating, Clans, Server Drop)
+// ---------------------------------------------------------------------------
+
+export function multiTagCardsApi(
+  cardCodes: string[],
+  tag: string | null
+): Promise<{ state: GachaState; updatedCodes: string[]; tag: string | null }> {
+  return apiRequest("/api/cards/multi-tag", {
+    method: "POST",
+    body: JSON.stringify({ cardCodes, tag }),
+  });
+}
+
+export function setCardAliasApi(
+  cardCode: string,
+  alias: string | null
+): Promise<{ state: GachaState; card: OwnedCard; inkSpent: number }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/alias`, {
+    method: "POST",
+    body: JSON.stringify({ alias }),
+  });
+}
+
+export function bondCardApi(cardCode: string): Promise<{ state: GachaState; card: OwnedCard }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/bond`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function rollDyeBottleApi(
+  tier: DyeTier
+): Promise<{ state: GachaState; dye: DyeInstance }> {
+  return apiRequest("/api/dyes/roll", {
+    method: "POST",
+    body: JSON.stringify({ tier }),
+  });
+}
+
+export function equipDyeOnCardApi(
+  cardCode: string,
+  dyeId: string
+): Promise<{ state: GachaState; card: OwnedCard; dye: DyeInstance }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/dye/equip`, {
+    method: "POST",
+    body: JSON.stringify({ dyeId }),
+  });
+}
+
+export function removeDyeFromCardApi(
+  cardCode: string
+): Promise<{ state: GachaState; card: OwnedCard }> {
+  return apiRequest(`/api/cards/${encodeURIComponent(cardCode)}/dye/remove`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function createAlbumApi(
+  name: string,
+  theme: string = "obsidian"
+): Promise<{ state: GachaState; album: AlbumSummary }> {
+  return apiRequest("/api/albums", {
+    method: "POST",
+    body: JSON.stringify({ name, theme }),
+  });
+}
+
+export function setAlbumSlotApi(
+  albumId: string,
+  slotIndex: number,
+  cardCode: string
+): Promise<{ state: GachaState; album: AlbumSummary }> {
+  return apiRequest(`/api/albums/${encodeURIComponent(albumId)}/slot`, {
+    method: "POST",
+    body: JSON.stringify({ slotIndex, cardCode }),
+  });
+}
+
+export function clearAlbumSlotApi(
+  albumId: string,
+  slotIndex: number
+): Promise<{ state: GachaState; album: AlbumSummary }> {
+  return apiRequest(`/api/albums/${encodeURIComponent(albumId)}/slot/clear`, {
+    method: "POST",
+    body: JSON.stringify({ slotIndex }),
+  });
+}
+
+export function deleteAlbumApi(
+  albumId: string
+): Promise<{ state: GachaState; deletedName: string }> {
+  return apiRequest(`/api/albums/${encodeURIComponent(albumId)}`, {
+    method: "DELETE",
+  });
+}
+
+export type BlackMarketCurrencyApi = "gold" | "tickets";
+
+export interface BlackMarketAuctionApi {
+  id: string;
+  cardCode: string;
+  characterId: string;
+  printNumber: number;
+  stars: StarTier;
+  isNaturalMint: boolean;
+  source: "burned" | "player";
+  sellerId: string | null;
+  currency: BlackMarketCurrencyApi;
+  startingBid: number;
+  currentBid: number;
+  highestBidderId: string | null;
+  bidCount: number;
+  endsAt: number;
+  status: "active" | "settled" | "expired";
+  createdAt: number;
+}
+
+export interface BlackMarketOverviewApi {
+  activeAuctions: BlackMarketAuctionApi[];
+  recentSettled: BlackMarketAuctionApi[];
+  burnedArchiveCount: number;
+  serverNow: number;
+  currentUserId?: string;
+}
+
+export function fetchBlackMarketApi(): Promise<BlackMarketOverviewApi> {
+  return apiRequest("/api/blackmarket", { method: "GET" });
+}
+
+export function listBlackMarketAuctionApi(
+  cardCode: string,
+  startingBid: number,
+  currency: BlackMarketCurrencyApi = "gold",
+  durationMinutes: number = 60
+): Promise<{
+  state: GachaState;
+  auction: BlackMarketAuctionApi;
+  overview: BlackMarketOverviewApi;
+}> {
+  return apiRequest("/api/blackmarket/list", {
+    method: "POST",
+    body: JSON.stringify({ cardCode, startingBid, currency, durationMinutes }),
+  });
+}
+
+export function spawnBurnedAuctionApi(
+  durationMinutes: number = 60
+): Promise<{ auction: BlackMarketAuctionApi; overview: BlackMarketOverviewApi }> {
+  return apiRequest("/api/blackmarket/spawn-burned", {
+    method: "POST",
+    body: JSON.stringify({ durationMinutes }),
+  });
+}
+
+export function bidBlackMarketApi(
+  auctionId: string,
+  amount: number
+): Promise<{
+  state: GachaState;
+  auction: BlackMarketAuctionApi;
+  outbidUserId: string | null;
+  overview: BlackMarketOverviewApi;
+}> {
+  return apiRequest("/api/blackmarket/bid", {
+    method: "POST",
+    body: JSON.stringify({ auctionId, amount }),
+  });
+}
+
+export function startDateVisitApi(
+  cardCode: string
+): Promise<{ state: GachaState; board: DateBoardState; resumed: boolean }> {
+  return apiRequest("/api/date/start", {
+    method: "POST",
+    body: JSON.stringify({ cardCode }),
+  });
+}
+
+export function moveDateVisitApi(direction: DateDirection): Promise<{
+  state: GachaState;
+  board: DateBoardState;
+  finished: boolean;
+  message: string;
+  totalCardAffection: number;
+}> {
+  return apiRequest("/api/date/move", {
+    method: "POST",
+    body: JSON.stringify({ direction }),
+  });
+}
+
+export function finishDateVisitApi(): Promise<{
+  state: GachaState;
+  cardCode: string;
+  affectionEarned: number;
+  totalCardAffection: number;
+}> {
+  return apiRequest("/api/date/finish", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export interface ClanMemberEntryApi {
+  userId: string;
+  role: "leader" | "officer" | "member";
+  donatedGold: number;
+  joinedAt: number;
+}
+
+export interface ClanDetailApi {
+  id: string;
+  name: string;
+  tag: string;
+  leaderId: string;
+  treasuryGold: number;
+  level: number;
+  workBoostLevel: number;
+  dropBoostLevel: number;
+  memberCount: number;
+  totalEffort: number;
+  createdAt: number;
+  members: ClanMemberEntryApi[];
+}
+
+export interface ClanLeaderboardEntryApi {
+  rank: number;
+  clanId: string;
+  name: string;
+  tag: string;
+  level: number;
+  treasuryGold: number;
+  memberCount: number;
+  totalEffort: number;
+  workBoostLevel: number;
+  dropBoostLevel: number;
+}
+
+export function fetchClanLeaderboardApi(): Promise<{
+  entries: ClanLeaderboardEntryApi[];
+  currentUserId: string;
+}> {
+  return apiRequest("/api/clans/leaderboard", { method: "GET" });
+}
+
+export function fetchClanDetailApi(clanId: string): Promise<{ clan: ClanDetailApi }> {
+  return apiRequest(`/api/clans/${encodeURIComponent(clanId)}`, { method: "GET" });
+}
+
+export function createClanApi(
+  name: string,
+  tag: string
+): Promise<{
+  state: GachaState;
+  clan: ClanDetailApi;
+  leaderboard: ClanLeaderboardEntryApi[];
+}> {
+  return apiRequest("/api/clans/create", {
+    method: "POST",
+    body: JSON.stringify({ name, tag }),
+  });
+}
+
+export function joinClanApi(query: string): Promise<{
+  state: GachaState;
+  clan: ClanDetailApi;
+  leaderboard: ClanLeaderboardEntryApi[];
+}> {
+  return apiRequest("/api/clans/join", {
+    method: "POST",
+    body: JSON.stringify({ query }),
+  });
+}
+
+export function leaveClanApi(): Promise<{
+  state: GachaState;
+  clanName: string;
+  disbanded: boolean;
+  leaderboard: ClanLeaderboardEntryApi[];
+}> {
+  return apiRequest("/api/clans/leave", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function donateToClanApi(amount: number): Promise<{
+  state: GachaState;
+  clan: ClanDetailApi;
+  donated: number;
+  leaderboard: ClanLeaderboardEntryApi[];
+}> {
+  return apiRequest("/api/clans/donate", {
+    method: "POST",
+    body: JSON.stringify({ amount }),
+  });
+}
+
+export function upgradeClanPerkApi(perk: "work" | "drop"): Promise<{
+  state: GachaState;
+  clan: ClanDetailApi;
+  perk: "work" | "drop";
+  newLevel: number;
+  costGold: number;
+  leaderboard: ClanLeaderboardEntryApi[];
+}> {
+  return apiRequest("/api/clans/upgrade", {
+    method: "POST",
+    body: JSON.stringify({ perk }),
+  });
+}
+
+export interface ServerDropAttemptApiResult {
+  status: "contested" | "claimed" | "already_claimed";
+  channelId: string;
+  slotIndex: number;
+  cardCode: string;
+  characterId: string;
+  printNumber: number;
+  stars: StarTier;
+  attemptCount: number;
+  isNewContest: boolean;
+  resolvesAt: number | null;
+  claimedBy: string | null;
+  claimedCard?: OwnedCard;
+  slots: ActiveDropSlot[];
+}
+
+export function fetchServerDropApi(): Promise<{
+  channelId: string;
+  slots: ActiveDropSlot[];
+}> {
+  return apiRequest("/api/server-drop", { method: "GET" });
+}
+
+export function triggerServerDropApi(): Promise<{
+  channelId: string;
+  drop: ActiveDropSlot[];
+  wishlistMatches: DropWishlistMatchApi[];
+}> {
+  return apiRequest("/api/server-drop/trigger", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function claimServerDropApi(
+  slotIndex: number,
+  cardCode: string
+): Promise<ServerDropAttemptApiResult> {
+  return apiRequest("/api/server-drop/claim", {
+    method: "POST",
+    body: JSON.stringify({ slotIndex, cardCode }),
+  });
+}
+
 
 

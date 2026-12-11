@@ -24,6 +24,7 @@ import {
   type ShopItemDef,
   calculateMultiBurnPayout,
   getStarUpgradeCost,
+  parseBuyQueryAndQuantity,
 } from "../web/engine/economy";
 import {
   type OwnedCard,
@@ -848,9 +849,15 @@ export function handleShopCommand(
           ? "Vials & Orbs"
           : "Boosters";
 
-  const lines = items.map(
-    (item) => `• **${item.name}** — \`${formatShopCosts(item)}\` (\`k!buy ${item.id}\`)`
-  );
+  const lines = items.map((item) => {
+    const buyHint =
+      item.id === "buy_extra_drop"
+        ? "k!buy drop [amount]"
+        : item.id === "buy_extra_grab"
+          ? "k!buy grab [amount]"
+          : `k!buy ${item.id}`;
+    return `• **${item.name}** — \`${formatShopCosts(item)}\` (\`${buyHint}\`)`;
+  });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
@@ -905,13 +912,21 @@ function matchShopItem(rawQuery: string): ShopItemDef | null {
   );
 }
 
+function formatShopCostsForQty(item: ShopItemDef, quantity: number): string {
+  return item.costs
+    .map((c) => `${(c.quantity * quantity).toLocaleString()} ${ITEM_CATALOG_MAP[c.slug].shortName}`)
+    .join(" + ");
+}
+
 export function handleBuyCommand(
   db: KageraDatabase,
   userId: string,
   rawQuery: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  explicitAmount?: number | null
 ): DiscordCommandReply {
-  const gemPack = matchGemPack(rawQuery);
+  const trimmed = rawQuery.trim();
+  const gemPack = matchGemPack(trimmed);
   if (gemPack) {
     const storeUrl = process.env.KAGERA_STORE_URL?.trim();
     const checkoutNote = storeUrl
@@ -927,24 +942,42 @@ export function handleBuyCommand(
     };
   }
 
-  const matched = matchShopItem(rawQuery);
+  const parsed = parseBuyQueryAndQuantity(trimmed, explicitAmount);
+  if (parsed.error) {
+    return errReply("Invalid Amount", parsed.error);
+  }
+
+  const matched = matchShopItem(parsed.itemQuery);
   if (!matched) {
     return errReply(
       "Item Not Found",
-      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`.`
+      `No shop item matched \`${trimmed || "(blank)"}\`.`
     );
   }
   try {
-    const { state, createdInstanceId } = purchaseShopItemTx(db, userId, matched.id, now);
+    const { state, createdInstanceId, quantity } = purchaseShopItemTx(
+      db,
+      userId,
+      matched.id,
+      now,
+      parsed.quantity
+    );
+    const qtyPrefix = quantity > 1 ? `${quantity.toLocaleString()}× ` : "";
     const extra = createdInstanceId
-      ? `\nInstance \`${createdInstanceId}\` added.`
-      : "";
+      ? quantity > 1
+        ? `\nAdded ${quantity.toLocaleString()} frame instances.`
+        : `\nInstance \`${createdInstanceId}\` added.`
+      : matched.id === "buy_extra_drop"
+        ? `\nExtra Drops: **${state.inventory.extra_drop.toLocaleString()}**`
+        : matched.id === "buy_extra_grab"
+          ? `\nExtra Grabs: **${state.inventory.extra_grab.toLocaleString()}**`
+          : "";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
         .setTitle("Purchase Complete")
         .setDescription(
-          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`.${extra}\nBalance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`
+          `Bought **${qtyPrefix}${matched.name}** for \`${formatShopCostsForQty(matched, quantity)}\`.${extra}\nBalance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`
         ),
     };
   } catch (err) {

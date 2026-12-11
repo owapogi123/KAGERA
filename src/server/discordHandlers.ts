@@ -125,19 +125,53 @@ import {
   handleUseFrameCommand,
   matchFrameOption,
 } from "./discordSocialHandlers";
+import {
+  applyKarutaCollectionQuery,
+  describeKarutaOrder,
+  parseKarutaCollectionQuery,
+} from "../web/engine/karutaQuery";
+import {
+  DATE_BUTTON_PREFIX,
+  SERVER_DROP_CLAIM_PREFIX,
+  buildServerDropReply,
+  formatWishlistPingContent,
+  handleAlbumCommand,
+  handleAliasCommand,
+  handleBlackMarketCommand,
+  handleBondCommand,
+  handleClanCommand,
+  handleDateButton,
+  handleDyeCommand,
+  handleMultiTagCommand,
+  handleResolveServerDropContest,
+  handleServerDropClaimButton,
+  handleServerDropCommand,
+  handleVisitCommand,
+} from "./discordKarutaHandlers";
 import type { LeaderboardCategory } from "./socialService";
 
 export {
+  DATE_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
+  SERVER_DROP_CLAIM_PREFIX,
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  buildServerDropReply,
+  formatWishlistPingContent,
+  handleAlbumCommand,
+  handleAliasCommand,
   handleAuraCommand,
+  handleBlackMarketCommand,
+  handleBondCommand,
   handleBuyCommand,
+  handleClanCommand,
+  handleDateButton,
+  handleDyeCommand,
   handleFrameCommand,
   handleGiveCommand,
   handleJobBoardCommand,
@@ -151,7 +185,11 @@ export {
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
+  handleMultiTagCommand,
+  handleResolveServerDropContest,
   handleSellCommand,
+  handleServerDropClaimButton,
+  handleServerDropCommand,
   handleShopCommand,
   handleShopTabButton,
   handleTagCommand,
@@ -160,6 +198,7 @@ export {
   handleUpgradeCommand,
   handleUseFrameButton,
   handleUseFrameCommand,
+  handleVisitCommand,
   matchFrameOption,
 };
 
@@ -632,13 +671,21 @@ export const SLASH_COMMANDS = [
     .setDescription("Claim the limited-time December 2026 KAGERA commemorative card"),
   new SlashCommandBuilder()
     .setName("buy")
-    .setDescription("Buy Frames, Ink & Tickets with Gems or Vials & Boosters from the Shop")
+    .setDescription("Buy Extra Drops/Grabs with Tickets, Frames/Ink with Gems, or Boosters")
     .addStringOption((opt) =>
       opt
         .setName("item")
-        .setDescription("Shop item name or ID (e.g. ink, ticket, drop_pass)")
+        .setDescription("Item name or ID (e.g. drop, grab, ink, ticket, drop_pass)")
         .setRequired(true)
         .setMaxLength(64)
+    )
+    .addIntegerOption((opt) =>
+      opt
+        .setName("amount")
+        .setDescription("Quantity to buy (e.g. 5 for 5 Extra Drops = 5 Tickets)")
+        .setRequired(false)
+        .setMinValue(1)
+        .setMaxValue(1000)
     ),
   new SlashCommandBuilder()
     .setName("upgrade")
@@ -763,6 +810,102 @@ export const SLASH_COMMANDS = [
         .setRequired(true)
         .setMinValue(10)
         .setMaxValue(1_000_000)
+    ),
+  new SlashCommandBuilder()
+    .setName("multitag")
+    .setDescription("Apply or clear a tag across multiple cards at once (k!mt)")
+    .addStringOption((opt) =>
+      opt
+        .setName("tag")
+        .setDescription("Tag name, or 'clear' to remove tags")
+        .setRequired(true)
+        .setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("codes")
+        .setDescription("Space-separated card codes")
+        .setRequired(true)
+        .setMaxLength(200)
+    ),
+  new SlashCommandBuilder()
+    .setName("alias")
+    .setDescription("Set a custom nickname on a card (10 Ink Essence) or clear it for free")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("name")
+        .setDescription("Custom alias (up to 24 chars) or 'clear'")
+        .setRequired(true)
+        .setMaxLength(24)
+    ),
+  new SlashCommandBuilder()
+    .setName("dye")
+    .setDescription("Roll, list, apply, or remove Random & Mystic Hex Dyes")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("list | roll [mystic] | <code> <dye_id> | remove <code>")
+        .setRequired(false)
+        .setMaxLength(64)
+    ),
+  new SlashCommandBuilder()
+    .setName("album")
+    .setDescription("Create, manage, and view 8-card showcase albums")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("list | create <name> [theme] | add <name> <1-8> <code> | view <name>")
+        .setRequired(false)
+        .setMaxLength(96)
+    ),
+  new SlashCommandBuilder()
+    .setName("blackmarket")
+    .setDescription("Browse, bid on, or list cards in the Black Market Auction House")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("leave blank to view | list <code> <bid> [gold|tickets] | bid <id> <amt> | spawn")
+        .setRequired(false)
+        .setMaxLength(96)
+    ),
+  new SlashCommandBuilder()
+    .setName("visit")
+    .setDescription("Start or resume a 5x5 Visit minigame to raise a card's Affection")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code to visit (leave blank to resume active visit)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("bond")
+    .setDescription("Seal a Koibito Bond on a card with 100+ Affection")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("clan")
+    .setDescription("Create, join, donate to, upgrade perks, or view Clan rankings")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("leave blank for info | create <TAG> <Name> | join <TAG> | donate <gold> | upgrade <work|drop> | top")
+        .setRequired(false)
+        .setMaxLength(96)
+    ),
+  new SlashCommandBuilder()
+    .setName("serverdrop")
+    .setDescription("Trigger or configure automatic Server Drops (no dropper priority)")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("now | on [minutes] | off")
+        .setRequired(false)
+        .setMaxLength(32)
     ),
 ].map((cmd) => cmd.toJSON());
 
@@ -1029,6 +1172,8 @@ export async function handleDropCommand(
 
   let slots: ActiveDropSlot[];
   let dropState: ReturnType<typeof performThreeCardDropTx>["state"];
+  let usedExtraDrop = false;
+  let wishlistMatches: ReturnType<typeof performThreeCardDropTx>["wishlistMatches"] = [];
   try {
     const result = performThreeCardDropTx(db, userId, {
       useDropPass,
@@ -1037,6 +1182,8 @@ export async function handleDropCommand(
     });
     slots = result.drop;
     dropState = result.state;
+    usedExtraDrop = result.usedExtraDrop;
+    wishlistMatches = result.wishlistMatches;
   } catch (err) {
     if (err instanceof EconomyError) {
       const state = getFullState(db, userId, now);
@@ -1091,6 +1238,7 @@ export async function handleDropCommand(
 
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
+    usedExtraDrop ? "Extra Drop" : null,
     charmActive ? "Wishlist Charm" : null,
   ].filter((m): m is string => m !== null);
 
@@ -1102,6 +1250,7 @@ export async function handleDropCommand(
     .setImage(`attachment://${filename}`);
 
   return {
+    content: formatWishlistPingContent(wishlistMatches, false),
     embed,
     attachment: { buffer: pngBuffer, filename },
     buttons: buildClaimButtonSpecs(userId, slots),
@@ -1476,11 +1625,12 @@ export async function handleLimitedEventCommand(
 export function handleCollectionCommand(
   db: KageraDatabase,
   userId: string,
-  options: { sort?: CollectionSortMode; filter?: string; now?: number } = {}
+  options: { sort?: CollectionSortMode; filter?: string; query?: string; now?: number } = {}
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
   const sort: CollectionSortMode = options.sort ?? "print";
   const rawFilter = (options.filter ?? "").trim().toLowerCase();
+  const rawQuery = (options.query ?? "").trim();
   const state = getFullState(db, userId, now);
 
   if (state.cards.length === 0) {
@@ -1489,60 +1639,81 @@ export function handleCollectionCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("KAGERA Collection · 0 Cards")
         .setDescription(
-          `${formatOwnerDisplay(userId)}, your vault is currently empty.\nRun \`/drop\` to pull 3 full-art cards or \`/daily\` to claim your daily Gold & Drop Tickets.`
+          `${formatOwnerDisplay(userId)}, your vault is currently empty.\nRun \`/drop\` to pull 3 full-art cards or \`/daily\` to claim your daily Gold.`
         ),
     };
   }
 
-  let filteredCards = state.cards;
+  let sorted: OwnedCard[];
   let filterBadge = "";
-  const starTokenMatch = rawFilter.match(/^([1-5])(?:\*|★)?$/);
-  if (rawFilter === "locked" || rawFilter === "lock") {
-    filteredCards = state.cards.filter((c) => Boolean(c.isLocked));
-    filterBadge = " · Locked";
-  } else if (rawFilter === "unlocked" || rawFilter === "unlock") {
-    filteredCards = state.cards.filter((c) => !c.isLocked);
-    filterBadge = " · Unlocked";
-  } else if (rawFilter === "tagged") {
-    filteredCards = state.cards.filter((c) => Boolean(c.tag && c.tag.trim().length > 0));
-    filterBadge = " · Tagged";
-  } else if (rawFilter === "untagged") {
-    filteredCards = state.cards.filter((c) => !c.tag || c.tag.trim().length === 0);
-    filterBadge = " · Untagged";
-  } else if (starTokenMatch) {
-    const starTier = Number(starTokenMatch[1]) as StarTier;
-    filteredCards = state.cards.filter((c) => c.stars === starTier);
-    filterBadge = ` · ${starTier}★`;
-  } else if (rawFilter.startsWith("tag:") || rawFilter.startsWith("#")) {
-    const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
-    filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
-    filterBadge = ` · #${tagQuery}`;
+  let sortLabel =
+    sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
+
+  const hasKarutaSyntax =
+    rawQuery.length > 0 &&
+    /(?:^|\s)(?:-?o:|c:|s:|t:|tag:|f:|frame:|framed:|dye:|dyed:|alias:|aliased:|bond:|bonded:|lock:|locked:|p[<>]=?|q[<>]=?|e[<>]=?|w[<>]=?|a[<>]=?|framed|unframed|dyed|aliased|bonded|koibito|mint|nm)\b/i.test(
+      rawQuery
+    );
+
+  if (hasKarutaSyntax) {
+    const parsedQuery = parseKarutaCollectionQuery(rawQuery);
+    sorted = applyKarutaCollectionQuery(state.cards, parsedQuery, state.wishlistCounts);
+    filterBadge = ` · ${rawQuery.slice(0, 36)}`;
+    sortLabel = describeKarutaOrder(parsedQuery);
+  } else {
+    let filteredCards = state.cards;
+    const starTokenMatch = rawFilter.match(/^([1-5])(?:\*|★)?$/);
+    if (rawFilter === "locked" || rawFilter === "lock") {
+      filteredCards = state.cards.filter((c) => Boolean(c.isLocked));
+      filterBadge = " · Locked";
+    } else if (rawFilter === "unlocked" || rawFilter === "unlock") {
+      filteredCards = state.cards.filter((c) => !c.isLocked);
+      filterBadge = " · Unlocked";
+    } else if (rawFilter === "tagged") {
+      filteredCards = state.cards.filter((c) => Boolean(c.tag && c.tag.trim().length > 0));
+      filterBadge = " · Tagged";
+    } else if (rawFilter === "untagged") {
+      filteredCards = state.cards.filter((c) => !c.tag || c.tag.trim().length === 0);
+      filterBadge = " · Untagged";
+    } else if (starTokenMatch) {
+      const starTier = Number(starTokenMatch[1]) as StarTier;
+      filteredCards = state.cards.filter((c) => c.stars === starTier);
+      filterBadge = ` · ${starTier}★`;
+    } else if (rawFilter.startsWith("tag:") || rawFilter.startsWith("#")) {
+      const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
+      filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
+      filterBadge = ` · #${tagQuery}`;
+    } else if (rawQuery && !["print", "stars", "recent"].includes(rawQuery.toLowerCase())) {
+      const parsedQuery = parseKarutaCollectionQuery(rawQuery);
+      filteredCards = applyKarutaCollectionQuery(state.cards, parsedQuery, state.wishlistCounts);
+      filterBadge = ` · ${rawQuery.slice(0, 36)}`;
+    }
+
+    sorted = [...filteredCards].sort((a, b) => {
+      if (sort === "print") {
+        if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+        if (b.stars !== a.stars) return b.stars - a.stars;
+        return b.droppedAt - a.droppedAt;
+      }
+      if (sort === "stars") {
+        if (b.stars !== a.stars) return b.stars - a.stars;
+        if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+        return b.droppedAt - a.droppedAt;
+      }
+      return b.droppedAt - a.droppedAt;
+    });
   }
 
-  if (filteredCards.length === 0) {
+  if (sorted.length === 0) {
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
         .setDescription(
-          `No cards in your collection matched \`${rawFilter}\`. Use \`k!lock <code>\` or \`k!tag <code> <name>\` to organize cards.`
+          `No cards in your collection matched \`${rawQuery || rawFilter}\`.`
         ),
     };
   }
-
-  const sorted = [...filteredCards].sort((a, b) => {
-    if (sort === "print") {
-      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
-      if (b.stars !== a.stars) return b.stars - a.stars;
-      return b.droppedAt - a.droppedAt;
-    }
-    if (sort === "stars") {
-      if (b.stars !== a.stars) return b.stars - a.stars;
-      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
-      return b.droppedAt - a.droppedAt;
-    }
-    return b.droppedAt - a.droppedAt;
-  });
 
   const displaySlice = sorted.slice(0, 15);
   const lines = displaySlice.map((card, idx) => {
@@ -1551,25 +1722,26 @@ export function handleCollectionCommand(
     const mintTag = card.isNaturalMint ? " (Mint)" : "";
     const lockTag = card.isLocked ? " [Locked]" : "";
     const marketTag = card.isListedOnMarket ? " [Market]" : "";
+    const bondTag = card.isBonded ? " [Bonded]" : "";
+    const dyeTag = card.dyeHex ? ` \`${card.dyeHex}\`` : "";
     const tagBadge = card.tag ? ` \`#${card.tag}\`` : "";
+    const displayName = card.alias ? `${card.alias} (${ch.name})` : ch.name;
     const printBadge = card.printNumber <= 9 ? `**#${card.printNumber}**` : `#${card.printNumber}`;
     if (ch.limitedEdition?.hideStarsAndPrint) {
-      return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
+      return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${lockTag}${marketTag}${bondTag} · **${ch.limitedEdition.editionLabel}** — **${displayName}**${tagBadge}`;
     }
-    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
+    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag}${bondTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag}${dyeTag} — **${displayName}** *(${ch.series})*${tagBadge}`;
   });
 
-  const sortLabel =
-    sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
   const footerNote =
-    filteredCards.length > displaySlice.length
-      ? `Showing ${displaySlice.length} of ${filteredCards.length} (${sortLabel})`
-      : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel})`;
+    sorted.length > displaySlice.length
+      ? `Showing ${displaySlice.length} of ${sorted.length} (${sortLabel})`
+      : `${sorted.length} card${sorted.length === 1 ? "" : "s"} (${sortLabel})`;
 
   return {
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle(`Collection${filterBadge} · ${filteredCards.length}`)
+      .setTitle(`Collection${filterBadge} · ${sorted.length}`)
       .setDescription(lines.join("\n"))
       .setFooter({ text: footerNote }),
   };
@@ -1623,10 +1795,10 @@ export function handleBurnCommand(
       `Card [${card.code}] is currently listed on the Marketplace. Cancel it with \`k!mcancel ${card.code}\` first.`
     );
   }
-  if (card.frameInstanceId || card.auraInstanceId) {
+  if (card.frameInstanceId || card.auraInstanceId || card.dyeInstanceId) {
     return errorReply(
       "Cannot Burn Card",
-      `Card [${card.code}] has an equipped Frame or Aura. Unbind it with a Swap Orb before burning.`
+      `Card [${card.code}] has an equipped Frame, Aura, or Dye. Unbind it with a Swap Orb before burning.`
     );
   }
 
@@ -1771,7 +1943,9 @@ export function handleInventoryCommand(
     inv.aura_scroll +
     inv.swap_orb +
     inv.drop_pass +
-    inv.wishlist_charm;
+    inv.wishlist_charm +
+    inv.extra_drop +
+    inv.extra_grab;
   const totalCosmetics = state.cosmeticInstances.length;
 
   const footerText = dailyReady
@@ -1814,6 +1988,8 @@ export function handleInventoryCommand(
       { label: "Mystic Morph Vial", qty: inv.morph_vial_mystic },
       { label: "Aura Scroll", qty: inv.aura_scroll },
       { label: "Swap Orb", qty: inv.swap_orb },
+      { label: "Extra Drop", qty: inv.extra_drop },
+      { label: "Extra Grab", qty: inv.extra_grab },
       { label: "Drop Pass", qty: inv.drop_pass },
       {
         label: "Wishlist Charm",
@@ -2487,9 +2663,17 @@ export function handleCooldownCommand(
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
   const prefix = getEffectiveUserPrefix(db, userId);
+  const extraGrabNote =
+    state.inventory.extra_grab > 0
+      ? ` · **${state.inventory.extra_grab}** Extra Grab${state.inventory.extra_grab === 1 ? "" : "s"}`
+      : "";
+  const extraDropNote =
+    state.inventory.extra_drop > 0
+      ? ` · **${state.inventory.extra_drop}** Extra Drop${state.inventory.extra_drop === 1 ? "" : "s"}`
+      : "";
   const lines = [
-    formatCooldownStatusLine(state, "grab", now),
-    formatCooldownStatusLine(state, "drop", now),
+    `${formatCooldownStatusLine(state, "grab", now)}${extraGrabNote}`,
+    `${formatCooldownStatusLine(state, "drop", now)}${extraDropNote}`,
   ];
 
   const embed = new EmbedBuilder()
@@ -3289,12 +3473,21 @@ function parseDiscordUserIdArg(rawArg: string): string | null {
 
 export type ParsedPrefixCommand =
   | { command: "drop"; useDropPass: boolean }
-  | { command: "collection"; sort: CollectionSortMode; filter: string }
+  | { command: "collection"; sort: CollectionSortMode; filter: string; query?: string }
   | { command: "view"; code: string }
   | { command: "burn"; code: string }
   | { command: "multiburn"; args: string }
   | { command: "lock"; code: string; locked: boolean }
   | { command: "tag"; code: string; tag: string }
+  | { command: "multitag"; args: string }
+  | { command: "alias"; code: string; alias: string }
+  | { command: "dye"; args: string; mode: "auto" | "list" | "roll" }
+  | { command: "album"; args: string }
+  | { command: "blackmarket"; args: string }
+  | { command: "visit"; code: string }
+  | { command: "bond"; code: string }
+  | { command: "clan"; args: string }
+  | { command: "serverdrop"; args: string }
   | { command: "inventory"; tab: InventoryTab }
   | { command: "daily" }
   | { command: "vote" }
@@ -3534,7 +3727,7 @@ export function parsePrefixCommand(
           filter = lower;
         }
       }
-      return { command: "collection", sort, filter };
+      return { command: "collection", sort, filter, query: rest.slice(0, 128) };
     }
     case "v":
     case "view":
@@ -3559,6 +3752,38 @@ export function parsePrefixCommand(
     case "tag":
     case "t":
       return { command: "tag", code: firstArg.slice(0, 16), tag: afterFirstArg.slice(0, 24) };
+    case "mt":
+    case "multitag":
+      return { command: "multitag", args: rest.slice(0, 200) };
+    case "alias":
+    case "al":
+      return { command: "alias", code: firstArg.slice(0, 16), alias: afterFirstArg.slice(0, 32) };
+    case "dye":
+      return { command: "dye", args: rest.slice(0, 64), mode: "auto" };
+    case "dyes":
+      return { command: "dye", args: rest.slice(0, 64), mode: "list" };
+    case "rolldye":
+    case "rdye":
+      return { command: "dye", args: rest.slice(0, 64), mode: "roll" };
+    case "album":
+    case "alb":
+    case "ka":
+      return { command: "album", args: rest.slice(0, 96) };
+    case "bm":
+    case "blackmarket":
+      return { command: "blackmarket", args: rest.slice(0, 96) };
+    case "visit":
+    case "date":
+      return { command: "visit", code: firstArg.slice(0, 16) };
+    case "bond":
+    case "koibito":
+      return { command: "bond", code: firstArg.slice(0, 16) };
+    case "clan":
+    case "guild":
+      return { command: "clan", args: rest.slice(0, 96) };
+    case "sdrop":
+    case "serverdrop":
+      return { command: "serverdrop", args: rest.slice(0, 48) };
     case "i":
     case "inv":
     case "bag":
@@ -3748,6 +3973,7 @@ export async function handlePrefixMessage(
     randomFn?: () => number;
     allowRemoteAutoFetch?: boolean;
     channelId?: string | null;
+    guildId?: string | null;
     targetDisplayName?: string;
     targetAvatarUrl?: string | null;
   } = {}
@@ -3767,6 +3993,7 @@ export async function handlePrefixMessage(
       return handleCollectionCommand(db, userId, {
         sort: parsed.sort,
         filter: parsed.filter,
+        query: parsed.query,
         now: options.now,
       });
     case "view":
@@ -3781,6 +4008,46 @@ export async function handlePrefixMessage(
       return handleLockCommand(db, userId, parsed.code, parsed.locked, options.now);
     case "tag":
       return handleTagCommand(db, userId, parsed.code, parsed.tag, options.now);
+    case "multitag":
+      return handleMultiTagCommand(db, userId, parsed.args, options.now);
+    case "alias":
+      return handleAliasCommand(db, userId, parsed.code, parsed.alias, options.now);
+    case "dye":
+      return handleDyeCommand(db, userId, parsed.args, {
+        now: options.now,
+        randomFn: options.randomFn,
+        forceList: parsed.mode === "list",
+        forceRoll: parsed.mode === "roll",
+      });
+    case "album":
+      return handleAlbumCommand(db, userId, parsed.args, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
+    case "blackmarket":
+      return handleBlackMarketCommand(db, userId, parsed.args, options.now);
+    case "visit":
+      return handleVisitCommand(db, userId, parsed.code, {
+        now: options.now,
+        randomFn: options.randomFn,
+      });
+    case "bond":
+      return handleBondCommand(db, userId, parsed.code, options.now);
+    case "clan":
+      return handleClanCommand(db, userId, parsed.args, options.now);
+    case "serverdrop":
+      return handleServerDropCommand(
+        db,
+        userId,
+        options.channelId ?? "default_channel",
+        options.guildId ?? null,
+        parsed.args,
+        {
+          now: options.now,
+          randomFn: options.randomFn,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        }
+      );
     case "inventory":
       return handleInventoryCommand(db, userId, options.now, parsed.tab);
     case "daily":

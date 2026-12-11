@@ -28,6 +28,7 @@ import {
   getNextMonthlyMilestone,
   getStarUpgradeCost,
   getUtcMonthKey,
+  parseBuyQueryAndQuantity,
 } from "../web/engine/economy";
 import { KAGERA_DEC_2026_ID } from "../web/data/characters";
 import { selectLowStarDuplicateBurnTargets } from "../web/engine/gacha";
@@ -800,5 +801,106 @@ test("December 2026 limited card enforces Dec 2026 window, 1 claim per collector
     db.close();
   }
 });
+
+test("parseBuyQueryAndQuantity parses drop/grab aliases, quantities, and rejects invalid amounts", () => {
+  assert.deepEqual(parseBuyQueryAndQuantity("drop"), { itemQuery: "buy_extra_drop", quantity: 1 });
+  assert.deepEqual(parseBuyQueryAndQuantity("drop 5"), { itemQuery: "buy_extra_drop", quantity: 5 });
+  assert.deepEqual(parseBuyQueryAndQuantity("drops 3"), { itemQuery: "buy_extra_drop", quantity: 3 });
+  assert.deepEqual(parseBuyQueryAndQuantity("extra drop 4"), { itemQuery: "buy_extra_drop", quantity: 4 });
+  assert.deepEqual(parseBuyQueryAndQuantity("ed 2"), { itemQuery: "buy_extra_drop", quantity: 2 });
+  assert.deepEqual(parseBuyQueryAndQuantity("5 drop"), { itemQuery: "buy_extra_drop", quantity: 5 });
+
+  assert.deepEqual(parseBuyQueryAndQuantity("grab"), { itemQuery: "buy_extra_grab", quantity: 1 });
+  assert.deepEqual(parseBuyQueryAndQuantity("grab 4"), { itemQuery: "buy_extra_grab", quantity: 4 });
+  assert.deepEqual(parseBuyQueryAndQuantity("extra grabs 2"), { itemQuery: "buy_extra_grab", quantity: 2 });
+  assert.deepEqual(parseBuyQueryAndQuantity("eg 3"), { itemQuery: "buy_extra_grab", quantity: 3 });
+  assert.deepEqual(parseBuyQueryAndQuantity("3 grab"), { itemQuery: "buy_extra_grab", quantity: 3 });
+
+  // Preserves Drop Pass and Gem Pack lookups cleanly
+  assert.deepEqual(parseBuyQueryAndQuantity("drop_pass"), { itemQuery: "drop_pass", quantity: 1 });
+  assert.deepEqual(parseBuyQueryAndQuantity("drop pass"), { itemQuery: "drop pass", quantity: 1 });
+  assert.deepEqual(parseBuyQueryAndQuantity("drop_pass 2"), { itemQuery: "drop_pass", quantity: 2 });
+
+  // Explicit slash command amount works and overrides default
+  assert.deepEqual(parseBuyQueryAndQuantity("drop", 6), { itemQuery: "buy_extra_drop", quantity: 6 });
+
+  // Rejects zero, negative, decimal, huge, and non-numeric amounts
+  assert.ok(parseBuyQueryAndQuantity("drop 0").error);
+  assert.ok(parseBuyQueryAndQuantity("grab -2").error);
+  assert.ok(parseBuyQueryAndQuantity("drop 1.5").error);
+  assert.ok(parseBuyQueryAndQuantity("grab 5000").error);
+  assert.ok(parseBuyQueryAndQuantity("drop abc").error);
+});
+
+test("buying Extra Drops and Extra Grabs with Tickets bypasses Drop & Grab cooldowns without resetting normal timers", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_200_000_000;
+    const userId = "ticket_buyer_1";
+
+    // Earn 5 Tickets via 5 votes (spaced by 12h)
+    for (let i = 0; i < 5; i += 1) {
+      claimVoteRewardTx(db, userId, t0 + i * VOTE_COOLDOWN_MS);
+    }
+    const afterVotes = t0 + 5 * VOTE_COOLDOWN_MS;
+    assert.equal(getFullState(db, userId, afterVotes).inventory.tickets, 5);
+
+    // Spend 3 Tickets -> 3 Extra Drops, and 2 Tickets -> 2 Extra Grabs
+    const buyDrops = purchaseShopItemTx(db, userId, "buy_extra_drop", afterVotes, 3);
+    assert.equal(buyDrops.quantity, 3);
+    assert.equal(buyDrops.state.inventory.tickets, 2);
+    assert.equal(buyDrops.state.inventory.extra_drop, 3);
+
+    const buyGrabs = purchaseShopItemTx(db, userId, "buy_extra_grab", afterVotes + 100, 2);
+    assert.equal(buyGrabs.quantity, 2);
+    assert.equal(buyGrabs.state.inventory.tickets, 0);
+    assert.equal(buyGrabs.state.inventory.extra_grab, 2);
+
+    // Buying with 0 Tickets fails cleanly
+    assert.throws(
+      () => purchaseShopItemTx(db, userId, "buy_extra_drop", afterVotes + 200, 1),
+      (err: unknown) => err instanceof EconomyError && /Drop Tickets/i.test(err.message)
+    );
+
+    // Normal drop uses regular cooldown and preserves all 3 Extra Drops
+    const d1 = performThreeCardDropTx(db, userId, { now: afterVotes + 1_000, randomFn: () => 0.2 });
+    assert.equal(d1.usedExtraDrop, false);
+    assert.equal(d1.state.inventory.extra_drop, 3);
+    assert.equal(d1.state.lastDropAt, afterVotes + 1_000);
+
+    // Second drop 10s later (while on 5m cooldown) automatically consumes 1 Extra Drop and keeps lastDropAt unchanged
+    const d2 = performThreeCardDropTx(db, userId, { now: afterVotes + 11_000, randomFn: () => 0.4 });
+    assert.equal(d2.usedExtraDrop, true);
+    assert.equal(d2.state.inventory.extra_drop, 2);
+    assert.equal(d2.state.lastDropAt, afterVotes + 1_000);
+
+    // Normal claim uses regular grab cooldown and preserves both Extra Grabs
+    const g1 = claimDropSlotTx(db, userId, 0, afterVotes + 12_000);
+    assert.equal(g1.usedExtraGrab, false);
+    assert.equal(g1.state.inventory.extra_grab, 2);
+    assert.equal(g1.state.lastGrabAt, afterVotes + 12_000);
+
+    // Second claim 1s later (while on 3m grab cooldown) automatically consumes 1 Extra Grab and keeps lastGrabAt unchanged
+    const g2 = claimDropSlotTx(db, userId, 1, afterVotes + 13_000);
+    assert.equal(g2.usedExtraGrab, true);
+    assert.equal(g2.state.inventory.extra_grab, 1);
+    assert.equal(g2.state.lastGrabAt, afterVotes + 12_000);
+
+    // Third claim 1s later consumes final Extra Grab
+    const g3 = claimDropSlotTx(db, userId, 2, afterVotes + 14_000);
+    assert.equal(g3.usedExtraGrab, true);
+    assert.equal(g3.state.inventory.extra_grab, 0);
+
+    // Drop again via Extra Drop, then try claiming while on cooldown with 0 Extra Grabs -> blocked cleanly
+    performThreeCardDropTx(db, userId, { now: afterVotes + 15_000, randomFn: () => 0.6 });
+    assert.throws(
+      () => claimDropSlotTx(db, userId, 0, afterVotes + 16_000),
+      (err: unknown) => err instanceof EconomyError && /cooldown/i.test(err.message)
+    );
+  } finally {
+    db.close();
+  }
+});
+
 
 

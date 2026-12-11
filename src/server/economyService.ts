@@ -38,6 +38,7 @@ import {
   type InventoryQuantities,
   type ItemSlug,
   JOB_BOARD_SLOT_COUNT,
+  MAX_SHOP_BUY_QUANTITY,
   MINIGAME_CONSOLATION_REWARD,
   MINIGAME_COOLDOWN_MS,
   MINIGAME_WIN_REWARD,
@@ -66,9 +67,13 @@ import {
   getStarUpgradeCost,
   parseStoredMonthlyTiers,
 } from "../web/engine/economy";
+import { type DateBoardState } from "../web/engine/dateEngine";
+import { type DyeInstance, type DyeTier } from "../web/engine/dyeUtils";
 import {
   type ActiveDropSlot,
   type ActiveMinigameState,
+  type AlbumSummary,
+  type ClanMembershipInfo,
   DEFAULT_COSMETICS,
   type GachaState,
   type OwnedCard,
@@ -141,6 +146,7 @@ interface UserRow {
   last_work_at: number | null;
   last_minigame_at: number | null;
   last_vote_at: number | null;
+  last_date_at: number | null;
   votes_count: number;
   wishlist_charm_until: number | null;
 }
@@ -180,6 +186,14 @@ interface CardRow {
   morph_preset_id: string;
   aura_instance_id: string | null;
   aura_preset_id: string | null;
+  dye_instance_id?: string | null;
+  dye_hex?: string | null;
+  dye_secondary_hex?: string | null;
+  dye_tier?: string | null;
+  alias?: string | null;
+  affection?: number;
+  is_bonded?: number;
+  last_visit_at?: number | null;
   art_finish: string;
   custom_portrait_url: string | null;
   dropped_at: number;
@@ -265,7 +279,7 @@ function loadActiveDropSlotsWithAttempts(
   });
 }
 
-export function ensureUserExists(db: KageraDatabase, userId: string, now: number): UserRow {
+export function ensureUserExists(db: KageraDatabase, userId: string, now: number = Date.now()): UserRow {
   db.prepare(
     `INSERT OR IGNORE INTO users
        (user_id, last_daily_at, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until, created_at)
@@ -274,7 +288,7 @@ export function ensureUserExists(db: KageraDatabase, userId: string, now: number
 
   const row = db
     .prepare(
-      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, last_vote_at, votes_count, wishlist_charm_until
+      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, last_vote_at, last_date_at, votes_count, wishlist_charm_until
        FROM users WHERE user_id = ?`
     )
     .get(userId) as UserRow | undefined;
@@ -330,21 +344,21 @@ export function consumeItemQty(
   }
 }
 
-function getGlobalDropsIssued(db: KageraDatabase): number {
+export function getGlobalDropsIssued(db: KageraDatabase): number {
   const row = db
     .prepare(`SELECT value FROM global_meta WHERE key = 'total_drops_issued'`)
     .get() as { value: number } | undefined;
   return row ? row.value : 0;
 }
 
-function setGlobalDropsIssued(db: KageraDatabase, value: number): void {
+export function setGlobalDropsIssued(db: KageraDatabase, value: number): void {
   db.prepare(
     `INSERT INTO global_meta (key, value) VALUES ('total_drops_issued', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(value);
 }
 
-function allocateNextPrintNumber(db: KageraDatabase, characterId: string): number {
+export function allocateNextPrintNumber(db: KageraDatabase, characterId: string): number {
   db.prepare(
     `INSERT INTO character_print_counters (character_id, next_print) VALUES (?, 1)
      ON CONFLICT(character_id) DO UPDATE SET next_print = next_print + 1`
@@ -356,7 +370,7 @@ function allocateNextPrintNumber(db: KageraDatabase, characterId: string): numbe
   return row.next_print;
 }
 
-function getUsedCardCodes(db: KageraDatabase): Set<string> {
+export function getUsedCardCodes(db: KageraDatabase): Set<string> {
   const used = new Set<string>();
   const cardCodes = db.prepare(`SELECT code FROM cards`).all() as { code: string }[];
   for (const row of cardCodes) used.add(row.code);
@@ -364,10 +378,20 @@ function getUsedCardCodes(db: KageraDatabase): Set<string> {
   const slotCodes = db.prepare(`SELECT code FROM active_drop_slots`).all() as { code: string }[];
   for (const row of slotCodes) used.add(row.code);
 
+  const serverSlotCodes = db
+    .prepare(`SELECT code FROM server_drop_slots`)
+    .all() as { code: string }[];
+  for (const row of serverSlotCodes) used.add(row.code);
+
+  const bmCodes = db
+    .prepare(`SELECT card_code AS code FROM black_market_auctions WHERE status = 'active'`)
+    .all() as { code: string }[];
+  for (const row of bmCodes) used.add(row.code);
+
   return used;
 }
 
-function pickWeightedDistinctCharacters(
+export function pickWeightedDistinctCharacters(
   count: number,
   wishlistedIds: readonly string[],
   charmActive: boolean,
@@ -392,6 +416,30 @@ function pickWeightedDistinctCharacters(
     picked.push(pool.splice(chosenIdx, 1)[0]);
   }
   return picked;
+}
+
+export function getClanBoostLevelsForUser(
+  db: KageraDatabase,
+  userId: string
+): { workBoostLevel: number; dropBoostLevel: number } {
+  const row = db
+    .prepare(
+      `SELECT c.work_boost_level, c.drop_boost_level
+       FROM clan_members cm
+       JOIN clans c ON c.id = cm.clan_id
+       WHERE cm.user_id = ?`
+    )
+    .get(userId) as { work_boost_level: number; drop_boost_level: number } | undefined;
+  return {
+    workBoostLevel: row?.work_boost_level ?? 0,
+    dropBoostLevel: row?.drop_boost_level ?? 0,
+  };
+}
+
+export function getEffectiveDropCooldownMs(db: KageraDatabase, userId: string): number {
+  const { dropBoostLevel } = getClanBoostLevelsForUser(db, userId);
+  const reductionMs = Math.min(75_000, Math.max(0, dropBoostLevel) * 15_000);
+  return Math.max(60_000, DROP_COOLDOWN_MS - reductionMs);
 }
 
 function mapCardRow(row: CardRow): OwnedCard {
@@ -422,6 +470,17 @@ function mapCardRow(row: CardRow): OwnedCard {
     grabbedBy: row.grabbed_by ?? row.owner_id,
     frameInstanceId: row.frame_instance_id,
     auraInstanceId: row.aura_instance_id,
+    dyeInstanceId: row.dye_instance_id ?? null,
+    dyeHex: row.dye_hex ?? null,
+    dyeSecondaryHex: row.dye_secondary_hex ?? null,
+    dyeTier:
+      row.dye_tier === "mystic" || row.dye_tier === "standard"
+        ? (row.dye_tier as DyeTier)
+        : null,
+    alias: row.alias ?? null,
+    affection: typeof row.affection === "number" ? row.affection : 0,
+    isBonded: row.is_bonded === 1,
+    lastVisitAt: row.last_visit_at ?? null,
     cosmetics: {
       frame,
       morph,
@@ -492,6 +551,14 @@ export function getFullState(
          c.morph_preset_id,
          c.aura_instance_id,
          ca.preset_id AS aura_preset_id,
+         c.dye_instance_id,
+         di.hex_color AS dye_hex,
+         di.secondary_hex AS dye_secondary_hex,
+         di.tier AS dye_tier,
+         c.alias,
+         c.affection,
+         c.is_bonded,
+         c.last_visit_at,
          c.art_finish,
          c.custom_portrait_url,
          c.dropped_at,
@@ -507,6 +574,7 @@ export function getFullState(
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       LEFT JOIN dye_instances di ON di.id = c.dye_instance_id
        WHERE c.owner_id = ?
        ORDER BY COALESCE(c.grabbed_at, c.dropped_at) DESC`
     )
@@ -624,6 +692,146 @@ export function getFullState(
     .all(userId) as { event_id: string }[];
   const claimedLimitedIds = limitedClaimRows.map((r) => r.event_id);
 
+  // Owned dyes
+  const dyeRows = db
+    .prepare(
+      `SELECT
+         di.id,
+         di.owner_id,
+         di.hex_color,
+         di.secondary_hex,
+         di.tier,
+         di.name,
+         di.rarity_label,
+         di.created_at,
+         c.code AS equipped_card_code
+       FROM dye_instances di
+       LEFT JOIN cards c ON c.dye_instance_id = di.id
+       WHERE di.owner_id = ?
+       ORDER BY di.created_at DESC`
+    )
+    .all(userId) as {
+    id: string;
+    owner_id: string;
+    hex_color: string;
+    secondary_hex: string | null;
+    tier: DyeTier;
+    name: string;
+    rarity_label: string;
+    created_at: number;
+    equipped_card_code: string | null;
+  }[];
+
+  const dyes: DyeInstance[] = dyeRows.map((d) => ({
+    id: d.id,
+    ownerId: d.owner_id,
+    hexColor: d.hex_color,
+    secondaryHex: d.secondary_hex,
+    tier: d.tier,
+    name: d.name,
+    rarityLabel: d.rarity_label,
+    equippedCardCode: d.equipped_card_code,
+    createdAt: d.created_at,
+  }));
+
+  // Owned albums
+  const albumRows = db
+    .prepare(
+      `SELECT id, owner_id, name, theme, created_at, updated_at
+       FROM albums WHERE owner_id = ? ORDER BY updated_at DESC`
+    )
+    .all(userId) as {
+    id: string;
+    owner_id: string;
+    name: string;
+    theme: string;
+    created_at: number;
+    updated_at: number;
+  }[];
+
+  const albumSlotStmt = db.prepare(
+    `SELECT slot_index, card_code FROM album_slots WHERE album_id = ? ORDER BY slot_index ASC`
+  );
+  const albums: AlbumSummary[] = albumRows.map((a) => {
+    const slots: (string | null)[] = Array.from({ length: 8 }, () => null);
+    const sRows = albumSlotStmt.all(a.id) as { slot_index: number; card_code: string }[];
+    for (const s of sRows) {
+      if (s.slot_index >= 0 && s.slot_index < 8) {
+        slots[s.slot_index] = s.card_code;
+      }
+    }
+    return {
+      id: a.id,
+      ownerId: a.owner_id,
+      name: a.name,
+      theme: a.theme,
+      slots,
+      createdAt: a.created_at,
+      updatedAt: a.updated_at,
+    };
+  });
+
+  // Active Date board
+  const activeDateRow = db
+    .prepare(`SELECT board_json FROM active_dates WHERE user_id = ?`)
+    .get(userId) as { board_json: string } | undefined;
+  let activeDate: DateBoardState | null = null;
+  if (activeDateRow) {
+    try {
+      activeDate = JSON.parse(activeDateRow.board_json) as DateBoardState;
+    } catch {
+      activeDate = null;
+    }
+  }
+
+  // Clan membership summary
+  const clanRow = db
+    .prepare(
+      `SELECT
+         c.id,
+         c.name,
+         c.tag,
+         c.level,
+         c.treasury_gold,
+         c.work_boost_level,
+         c.drop_boost_level,
+         cm.role,
+         cm.donated_gold,
+         (SELECT COUNT(*) FROM clan_members cm2 WHERE cm2.clan_id = c.id) AS member_count
+       FROM clan_members cm
+       JOIN clans c ON c.id = cm.clan_id
+       WHERE cm.user_id = ?`
+    )
+    .get(userId) as
+    | {
+        id: string;
+        name: string;
+        tag: string;
+        level: number;
+        treasury_gold: number;
+        work_boost_level: number;
+        drop_boost_level: number;
+        role: "leader" | "officer" | "member";
+        donated_gold: number;
+        member_count: number;
+      }
+    | undefined;
+
+  const clan: ClanMembershipInfo | null = clanRow
+    ? {
+        clanId: clanRow.id,
+        name: clanRow.name,
+        tag: clanRow.tag,
+        role: clanRow.role,
+        level: clanRow.level,
+        treasuryGold: clanRow.treasury_gold,
+        workBoostLevel: clanRow.work_boost_level,
+        dropBoostLevel: clanRow.drop_boost_level,
+        memberCount: clanRow.member_count,
+        donatedGold: clanRow.donated_gold,
+      }
+    : null;
+
   return {
     serverNow: now,
     lastDailyAt: user.last_daily_at,
@@ -637,12 +845,17 @@ export function getFullState(
     lastWorkAt: user.last_work_at,
     lastMinigameAt: user.last_minigame_at,
     lastVoteAt: user.last_vote_at,
+    lastDateAt: user.last_date_at,
     votesCount: user.votes_count,
     wishlistCharmUntil: user.wishlist_charm_until,
     reminders,
     activeMinigame,
+    activeDate,
     inventory,
     cosmeticInstances,
+    dyes,
+    albums,
+    clan,
     gems: inventory.gems,
     totalDropsIssued: getGlobalDropsIssued(db),
     printCounters,
@@ -856,31 +1069,70 @@ export function claimVoteRewardTx(
   return { state: getFullState(db, userId, now), granted, votesCount };
 }
 
+export interface DropWishlistMatch {
+  slotIndex: number;
+  cardCode: string;
+  characterId: string;
+  userIds: string[];
+}
+
+export function getWishlistMatchesForDropSlots(
+  db: KageraDatabase,
+  slots: readonly ActiveDropSlot[]
+): DropWishlistMatch[] {
+  const matches: DropWishlistMatch[] = [];
+  const stmt = db.prepare(`SELECT user_id FROM user_wishlists WHERE character_id = ?`);
+  for (const slot of slots) {
+    const rows = stmt.all(slot.card.characterId) as { user_id: string }[];
+    if (rows.length > 0) {
+      matches.push({
+        slotIndex: slot.slotIndex,
+        cardCode: slot.card.code,
+        characterId: slot.card.characterId,
+        userIds: rows.map((r) => r.user_id),
+      });
+    }
+  }
+  return matches;
+}
+
 export function performThreeCardDropTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   options: { useDropPass?: boolean; randomFn?: () => number; now?: number } = {}
-): { state: GachaState; drop: ActiveDropSlot[]; usedDropPass: boolean } {
+): {
+  state: GachaState;
+  drop: ActiveDropSlot[];
+  usedDropPass: boolean;
+  usedExtraDrop: boolean;
+  wishlistMatches: DropWishlistMatch[];
+} {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
   const useDropPass = Boolean(options.useDropPass);
 
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
+    const effectiveCooldownMs = getEffectiveDropCooldownMs(db, userId);
     const onCooldown =
-      user.last_drop_at !== null && now - user.last_drop_at < DROP_COOLDOWN_MS;
+      user.last_drop_at !== null && now - user.last_drop_at < effectiveCooldownMs;
 
     let consumedPass = false;
+    let consumedExtraDrop = false;
     if (onCooldown) {
-      if (!useDropPass) {
-        const remainingSec = Math.ceil((DROP_COOLDOWN_MS - (now - user.last_drop_at!)) / 1000);
+      if (useDropPass) {
+        consumeItemQty(db, userId, "drop_pass", 1, "Drop Pass");
+        consumedPass = true;
+      } else if (getItemQty(db, userId, "extra_drop") >= 1) {
+        consumeItemQty(db, userId, "extra_drop", 1, "Extra Drop");
+        consumedExtraDrop = true;
+      } else {
+        const remainingSec = Math.ceil((effectiveCooldownMs - (now - user.last_drop_at!)) / 1000);
         throw new EconomyError(
           400,
-          `3-Card Drop is on cooldown (${remainingSec}s left). Wait or use a Drop Pass.`
+          `Drop is on cooldown (${remainingSec}s left). Wait, buy an Extra Drop with 1 Ticket (\`k!buy drop\`), or use a Drop Pass.`
         );
       }
-      consumeItemQty(db, userId, "drop_pass", 1, "Drop Pass");
-      consumedPass = true;
     }
 
     const charmActive =
@@ -925,16 +1177,29 @@ export function performThreeCardDropTx(
     });
 
     setGlobalDropsIssued(db, dropCount);
-    db.prepare(
-      `UPDATE users SET last_drop_at = ?, drops_count = drops_count + 1 WHERE user_id = ?`
-    ).run(now, userId);
+    if (consumedExtraDrop) {
+      // Extra Drops do not reset your regular Drop cooldown timer
+      db.prepare(`UPDATE users SET drops_count = drops_count + 1 WHERE user_id = ?`).run(userId);
+    } else {
+      db.prepare(
+        `UPDATE users SET last_drop_at = ?, drops_count = drops_count + 1 WHERE user_id = ?`
+      ).run(now, userId);
+    }
 
-    return consumedPass;
+    return { consumedPass, consumedExtraDrop };
   });
 
-  const consumedPass = tx();
+  const { consumedPass, consumedExtraDrop } = tx();
   const state = getFullState(db, userId, now);
-  return { state, drop: state.activeDrop ?? [], usedDropPass: consumedPass };
+  const drop = state.activeDrop ?? [];
+  const wishlistMatches = getWishlistMatchesForDropSlots(db, drop);
+  return {
+    state,
+    drop,
+    usedDropPass: consumedPass,
+    usedExtraDrop: consumedExtraDrop,
+    wishlistMatches,
+  };
 }
 
 export function claimDropSlotTx(
@@ -942,7 +1207,7 @@ export function claimDropSlotTx(
   userId: string = DEFAULT_PLAYER_ID,
   slotIndex: number,
   now: number = Date.now()
-): { state: GachaState; claimedCard: OwnedCard } {
+): { state: GachaState; claimedCard: OwnedCard; usedExtraGrab: boolean } {
   if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 2) {
     throw new EconomyError(400, "Invalid drop slot index.");
   }
@@ -965,14 +1230,20 @@ export function claimDropSlotTx(
       throw new EconomyError(409, "This card has already been claimed.");
     }
 
+    let consumedExtraGrab = false;
     if (user.last_grab_at !== null) {
       const elapsed = now - user.last_grab_at;
       if (elapsed < GRAB_COOLDOWN_MS) {
-        const remainingMs = GRAB_COOLDOWN_MS - elapsed;
-        throw new EconomyError(
-          400,
-          `Grab is on cooldown (${formatCountdown(remainingMs)} left). Wait before claiming another card.`
-        );
+        if (getItemQty(db, userId, "extra_grab") >= 1) {
+          consumeItemQty(db, userId, "extra_grab", 1, "Extra Grab");
+          consumedExtraGrab = true;
+        } else {
+          const remainingMs = GRAB_COOLDOWN_MS - elapsed;
+          throw new EconomyError(
+            400,
+            `Grab is on cooldown (${formatCountdown(remainingMs)} left). Wait or buy an Extra Grab with 1 Ticket (\`k!buy grab\`).`
+          );
+        }
       }
     }
 
@@ -998,17 +1269,22 @@ export function claimDropSlotTx(
       `UPDATE active_drop_slots SET claimed = 1, claimed_by = ? WHERE user_id = ? AND slot_index = ?`
     ).run(userId, userId, slotIndex);
 
-    db.prepare(
-      `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
-    ).run(now, userId);
+    if (consumedExtraGrab) {
+      // Extra Grabs do not reset your regular Grab cooldown timer
+      db.prepare(`UPDATE users SET grabs_count = grabs_count + 1 WHERE user_id = ?`).run(userId);
+    } else {
+      db.prepare(
+        `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+      ).run(now, userId);
+    }
 
-    return slot.code;
+    return { code: slot.code, consumedExtraGrab };
   });
 
-  const claimedCode = tx();
+  const { code: claimedCode, consumedExtraGrab } = tx();
   const state = getFullState(db, userId, now);
   const claimedCard = state.cards.find((c) => c.code === claimedCode)!;
-  return { state, claimedCard };
+  return { state, claimedCard, usedExtraGrab: consumedExtraGrab };
 }
 
 export function performSinglePullTx(
@@ -1123,19 +1399,32 @@ export function burnCardsTx(
   const tx = db.transaction(() => {
     ensureUserExists(db, userId, now);
 
-    const targets: { code: string; stars: StarTier; printNumber: number }[] = [];
+    const targets: {
+      code: string;
+      characterId: string;
+      stars: StarTier;
+      printNumber: number;
+      isNaturalMint: number;
+    }[] = [];
     const getCard = db.prepare(
       `SELECT
          c.code,
+         c.character_id,
          c.stars,
          c.print_number,
+         c.is_natural_mint,
          c.frame_instance_id,
          c.aura_instance_id,
+         c.dye_instance_id,
          c.is_locked,
          EXISTS(
            SELECT 1 FROM market_listings ml
            WHERE ml.card_code = c.code AND ml.status = 'active'
-         ) AS is_listed
+         ) AS is_listed,
+         EXISTS(
+           SELECT 1 FROM black_market_auctions bm
+           WHERE bm.card_code = c.code AND bm.status = 'active'
+         ) AS is_auctioned
        FROM cards c WHERE LOWER(c.code) = LOWER(?) AND c.owner_id = ?`
     );
 
@@ -1143,12 +1432,16 @@ export function burnCardsTx(
       const row = getCard.get(code, userId) as
         | {
             code: string;
+            character_id: string;
             stars: number;
             print_number: number;
+            is_natural_mint: number;
             frame_instance_id: string | null;
             aura_instance_id: string | null;
+            dye_instance_id: string | null;
             is_locked: number;
             is_listed: number;
+            is_auctioned: number;
           }
         | undefined;
 
@@ -1167,16 +1460,24 @@ export function burnCardsTx(
           `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing before burning.`
         );
       }
-      if (row.frame_instance_id || row.aura_instance_id) {
+      if (row.is_auctioned === 1) {
         throw new EconomyError(
           400,
-          `Card [${row.code}] has an equipped Frame or Aura. Use a Swap Orb in the Workshop to unbind cosmetics before burning.`
+          `Card [${row.code}] is currently in a live Black Market auction.`
+        );
+      }
+      if (row.frame_instance_id || row.aura_instance_id || row.dye_instance_id) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] has an equipped Frame, Aura, or Dye. Use a Swap Orb in the Workshop to unbind cosmetics before burning.`
         );
       }
       targets.push({
         code: row.code,
+        characterId: row.character_id,
         stars: row.stars as StarTier,
         printNumber: row.print_number,
+        isNaturalMint: row.is_natural_mint,
       });
     }
 
@@ -1184,7 +1485,28 @@ export function burnCardsTx(
 
     const deleteCard = db.prepare(`DELETE FROM cards WHERE code = ? AND owner_id = ?`);
     const deleteSlot = db.prepare(`DELETE FROM active_drop_slots WHERE code = ?`);
+    const archiveBurned = db.prepare(
+      `INSERT INTO burned_card_archive
+         (id, original_code, character_id, print_number, stars, is_natural_mint, burned_by, burned_at, auctioned_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+    );
+
     for (const target of targets) {
+      // Archive real burned cards (3★+ or low/mid print <= 99, non-limited) so Black Market can auction real burned cards
+      const charDef = getCharacterById(target.characterId);
+      if (!charDef.limitedEdition && (target.stars >= 3 || target.printNumber <= 99)) {
+        const archiveId = `arc_${crypto.randomBytes(6).toString("hex")}`;
+        archiveBurned.run(
+          archiveId,
+          target.code,
+          target.characterId,
+          target.printNumber,
+          target.stars,
+          target.isNaturalMint,
+          userId,
+          now
+        );
+      }
       deleteCard.run(target.code, userId);
       deleteSlot.run(target.code);
     }
@@ -1264,11 +1586,18 @@ export function purchaseShopItemTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   shopItemId: string,
-  now: number = Date.now()
-): { state: GachaState; createdInstanceId: string | null } {
+  now: number = Date.now(),
+  quantity: number = 1
+): { state: GachaState; createdInstanceId: string | null; quantity: number } {
   const item = SHOP_CATALOG_MAP[shopItemId];
   if (!item) {
     throw new EconomyError(404, "Shop item not found.");
+  }
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_SHOP_BUY_QUANTITY) {
+    throw new EconomyError(
+      400,
+      `Purchase amount must be a whole number between 1 and ${MAX_SHOP_BUY_QUANTITY.toLocaleString()}.`
+    );
   }
 
   const tx = db.transaction(() => {
@@ -1276,24 +1605,29 @@ export function purchaseShopItemTx(
 
     for (const cost of item.costs) {
       const label = ITEM_CATALOG_MAP[cost.slug]?.name ?? cost.slug;
-      consumeItemQty(db, userId, cost.slug, cost.quantity, label);
+      consumeItemQty(db, userId, cost.slug, cost.quantity * quantity, label);
     }
 
     if (item.reward.kind === "frame_instance") {
-      const instanceId = `frm_${crypto.randomBytes(6).toString("hex")}`;
-      db.prepare(
+      let lastInstanceId: string | null = null;
+      const insertStmt = db.prepare(
         `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
          VALUES (?, ?, 'frame', ?, ?)`
-      ).run(instanceId, userId, item.reward.presetId, now);
-      return instanceId;
+      );
+      for (let i = 0; i < quantity; i += 1) {
+        const instanceId = `frm_${crypto.randomBytes(6).toString("hex")}`;
+        insertStmt.run(instanceId, userId, item.reward.presetId, now + i);
+        lastInstanceId = instanceId;
+      }
+      return lastInstanceId;
     }
 
-    addItemQty(db, userId, item.reward.slug, item.reward.quantity);
+    addItemQty(db, userId, item.reward.slug, item.reward.quantity * quantity);
     return null;
   });
 
   const createdInstanceId = tx();
-  return { state: getFullState(db, userId, now), createdInstanceId };
+  return { state: getFullState(db, userId, now), createdInstanceId, quantity };
 }
 
 export function purchaseGemPackTx(
@@ -1755,6 +2089,14 @@ export function getCardByCode(
          c.morph_preset_id,
          c.aura_instance_id,
          ca.preset_id AS aura_preset_id,
+         c.dye_instance_id,
+         di.hex_color AS dye_hex,
+         di.secondary_hex AS dye_secondary_hex,
+         di.tier AS dye_tier,
+         c.alias,
+         c.affection,
+         c.is_bonded,
+         c.last_visit_at,
          c.art_finish,
          c.custom_portrait_url,
          c.dropped_at,
@@ -1770,6 +2112,7 @@ export function getCardByCode(
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       LEFT JOIN dye_instances di ON di.id = c.dye_instance_id
        WHERE LOWER(c.code) = LOWER(?)`
     )
     .get(trimmed) as CardRow | undefined;
@@ -1934,14 +2277,18 @@ export function attemptDiscordDropSlotTx(
       };
     }
 
+    let grabOnCooldown = false;
     if (claimer.last_grab_at !== null) {
       const elapsed = now - claimer.last_grab_at;
       if (elapsed < GRAB_COOLDOWN_MS) {
-        const remainingMs = GRAB_COOLDOWN_MS - elapsed;
-        throw new EconomyError(
-          400,
-          `Your Grab is on cooldown (${formatCountdown(remainingMs)} left). Wait until your grab resets!`
-        );
+        grabOnCooldown = true;
+        if (getItemQty(db, claimerUserId, "extra_grab") < 1) {
+          const remainingMs = GRAB_COOLDOWN_MS - elapsed;
+          throw new EconomyError(
+            400,
+            `Grab is on cooldown (${formatCountdown(remainingMs)} left). Buy an Extra Grab with 1 Ticket (\`k!buy grab\`) or wait.`
+          );
+        }
       }
     }
 
@@ -1954,6 +2301,10 @@ export function attemptDiscordDropSlotTx(
     const attemptCount = getSlotAttemptCount();
 
     if (contestWindowMs <= 0) {
+      if (grabOnCooldown) {
+        consumeItemQty(db, claimerUserId, "extra_grab", 1, "Extra Grab");
+      }
+
       const grabTimestamp = Math.max(slot.dropped_at, now);
       db.prepare(
         `INSERT INTO cards
@@ -1985,9 +2336,15 @@ export function attemptDiscordDropSlotTx(
         throw new EconomyError(409, `Card [${slot.code}] has already been claimed.`);
       }
 
-      db.prepare(
-        `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
-      ).run(now, claimerUserId);
+      if (grabOnCooldown) {
+        db.prepare(`UPDATE users SET grabs_count = grabs_count + 1 WHERE user_id = ?`).run(
+          claimerUserId
+        );
+      } else {
+        db.prepare(
+          `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+        ).run(now, claimerUserId);
+      }
 
       const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
       return {
@@ -2133,15 +2490,22 @@ export function resolveDiscordDropContestTx(
       };
     }
 
-    // Dropper always wins if they clicked (is_dropper DESC) and are not on grab cooldown;
+    // Dropper always wins if they clicked (is_dropper DESC) and are off cooldown or own an Extra Grab;
     // otherwise the fastest eligible stealer (attempted_at ASC) wins the card.
     let winner: DropAttemptRow | null = null;
+    let winnerUsesExtraGrab = false;
     for (const candidate of attempts) {
       const user = ensureUserExists(db, candidate.claimer_user_id, now);
       const onCooldown =
         user.last_grab_at !== null && now - user.last_grab_at < GRAB_COOLDOWN_MS;
       if (!onCooldown) {
         winner = candidate;
+        winnerUsesExtraGrab = false;
+        break;
+      }
+      if (getItemQty(db, candidate.claimer_user_id, "extra_grab") >= 1) {
+        winner = candidate;
+        winnerUsesExtraGrab = true;
         break;
       }
     }
@@ -2167,6 +2531,9 @@ export function resolveDiscordDropContestTx(
     }
 
     const winnerId = winner.claimer_user_id;
+    if (winnerUsesExtraGrab) {
+      consumeItemQty(db, winnerId, "extra_grab", 1, "Extra Grab");
+    }
     const grabTimestamp = Math.max(slot.dropped_at, winner.attempted_at);
 
     db.prepare(
@@ -2193,9 +2560,13 @@ export function resolveDiscordDropContestTx(
        WHERE user_id = ? AND slot_index = ? AND claimed = 0`
     ).run(winnerId, dropOwnerId, slotIndex);
 
-    db.prepare(
-      `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
-    ).run(now, winnerId);
+    if (winnerUsesExtraGrab) {
+      db.prepare(`UPDATE users SET grabs_count = grabs_count + 1 WHERE user_id = ?`).run(winnerId);
+    } else {
+      db.prepare(
+        `UPDATE users SET last_grab_at = ?, grabs_count = grabs_count + 1 WHERE user_id = ?`
+      ).run(now, winnerId);
+    }
 
     const slots = loadActiveDropSlotsWithAttempts(db, dropOwnerId);
     return {
@@ -2357,6 +2728,14 @@ export function performWorkTx(
            c.morph_preset_id,
            c.aura_instance_id,
            ca.preset_id AS aura_preset_id,
+           c.dye_instance_id,
+           di.hex_color AS dye_hex,
+           di.secondary_hex AS dye_secondary_hex,
+           di.tier AS dye_tier,
+           c.alias,
+           c.affection,
+           c.is_bonded,
+           c.last_visit_at,
            c.art_finish,
            c.custom_portrait_url,
            c.dropped_at,
@@ -2369,6 +2748,7 @@ export function performWorkTx(
          JOIN cards c ON c.code = jb.card_code AND c.owner_id = jb.user_id
          LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
          LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+         LEFT JOIN dye_instances di ON di.id = c.dye_instance_id
          WHERE jb.user_id = ?`
       )
       .all(userId) as CardRow[];
@@ -2379,7 +2759,15 @@ export function performWorkTx(
       workerEffortTotal += computeCardStats(card).effort;
     }
 
-    const payout = calculateWorkPayout(counts.total, counts.five_stars, workerEffortTotal);
+    const basePayout = calculateWorkPayout(counts.total, counts.five_stars, workerEffortTotal);
+    const { workBoostLevel } = getClanBoostLevelsForUser(db, userId);
+    const clanBonusGold =
+      workBoostLevel > 0 ? Math.round(basePayout.gold * (workBoostLevel * 0.05)) : 0;
+    const payout: WorkPayout = {
+      ...basePayout,
+      gold: basePayout.gold + clanBonusGold,
+    };
+
     addItemQty(db, userId, "gold", payout.gold);
     addItemQty(db, userId, "ink_essence", payout.inkEssence);
     db.prepare(
@@ -2766,6 +3154,7 @@ export function collectDueRemindersTx(
           last_work_at: row.last_work_at,
           last_minigame_at: row.last_minigame_at,
           last_vote_at: null,
+          last_date_at: null,
           votes_count: 0,
           wishlist_charm_until: null,
         },

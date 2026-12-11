@@ -72,17 +72,23 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 35 required KAGERA slash commands", () => {
+test("registers all 44 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
+    "album",
+    "alias",
     "aura",
+    "blackmarket",
+    "bond",
     "burn",
     "buy",
     "charinfo",
+    "clan",
     "collection",
     "cooldown",
     "daily",
     "drop",
+    "dye",
     "event",
     "frame",
     "give",
@@ -96,9 +102,11 @@ test("registers all 35 required KAGERA slash commands", () => {
     "minigame",
     "morph",
     "multiburn",
+    "multitag",
     "prefix",
     "reminders",
     "sell",
+    "serverdrop",
     "shop",
     "tag",
     "trade",
@@ -106,6 +114,7 @@ test("registers all 35 required KAGERA slash commands", () => {
     "useframe",
     "userinfo",
     "view",
+    "visit",
     "vote",
     "wishlist",
     "work",
@@ -604,11 +613,17 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.deepEqual(parsePrefixCommand("k!d"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("K!DROP"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("k!d pass"), { command: "drop", useDropPass: true });
-  assert.deepEqual(parsePrefixCommand("k!c"), { command: "collection", sort: "print", filter: "" });
+  assert.deepEqual(parsePrefixCommand("k!c"), {
+    command: "collection",
+    sort: "print",
+    filter: "",
+    query: "",
+  });
   assert.deepEqual(parsePrefixCommand("K!Collection stars"), {
     command: "collection",
     sort: "stars",
     filter: "",
+    query: "stars",
   });
   assert.deepEqual(parsePrefixCommand("k!v K7M"), { command: "view", code: "K7M" });
   assert.deepEqual(parsePrefixCommand("K!view q9x"), { command: "view", code: "q9x" });
@@ -620,7 +635,12 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
     command: "inventory",
     tab: "materials",
   });
-  assert.deepEqual(parsePrefixCommand("k!col"), { command: "collection", sort: "print", filter: "" });
+  assert.deepEqual(parsePrefixCommand("k!col"), {
+    command: "collection",
+    sort: "print",
+    filter: "",
+    query: "",
+  });
   assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory", tab: "wallet" });
   assert.deepEqual(parsePrefixCommand("k!i materials"), { command: "inventory", tab: "materials" });
   assert.deepEqual(parsePrefixCommand("k!i cosmetics"), { command: "inventory", tab: "cosmetics" });
@@ -1872,6 +1892,128 @@ test("k!event / k!dec2026 claims the December 2026 limited card (600x840 PNG) wi
   assert.ok(expired);
   assert.equal(expired.ephemeral, true);
   assert.match(expired.embed.toJSON().description ?? "", /December 2026/i);
+
+  db.close();
+});
+
+test("kbuy drop [amount] and kbuy grab [amount] spend 1 Ticket each and auto-bypass Discord drop/grab cooldowns and fights", async () => {
+  const db = openKageraDatabase(":memory:");
+  const player = "998877665544332211";
+  const rival = "112233445566778899";
+  const t0 = 1_700_900_000_000;
+
+  // Set custom prefix 'k' so kbuy drop / kbuy grab work directly
+  await handlePrefixMessage(db, player, "k!prefix k", { now: t0 });
+
+  // Give player 7 Tickets (e.g. from voting / gem store)
+  db.prepare(`INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'tickets', 7)`).run(
+    player
+  );
+
+  // 1. kbuy drop (default 1 = 1 Ticket)
+  const buyDrop1 = await handlePrefixMessage(db, player, "kbuy drop", { now: t0 + 100 });
+  assert.ok(buyDrop1);
+  assert.equal(buyDrop1.embed.toJSON().title, "Purchase Complete");
+  assert.match(buyDrop1.embed.toJSON().description ?? "", /Bought \*\*Extra Drop\*\* for `1 Tickets`/);
+  assert.doesNotMatch(buyDrop1.embed.toJSON().description ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+  assert.equal(getFullState(db, player, t0 + 100).inventory.extra_drop, 1);
+  assert.equal(getFullState(db, player, t0 + 100).inventory.tickets, 6);
+
+  // 2. kbuy drop 2 (2 Tickets -> +2 Extra Drops, total 3)
+  const buyDrop2 = await handlePrefixMessage(db, player, "kbuy drop 2", { now: t0 + 200 });
+  assert.ok(buyDrop2);
+  assert.equal(buyDrop2.embed.toJSON().title, "Purchase Complete");
+  assert.match(buyDrop2.embed.toJSON().description ?? "", /Bought \*\*2× Extra Drop\*\* for `2 Tickets`/);
+  assert.equal(getFullState(db, player, t0 + 200).inventory.extra_drop, 3);
+  assert.equal(getFullState(db, player, t0 + 200).inventory.tickets, 4);
+
+  // 3. kbuy grab (1 Ticket -> +1 Extra Grab) & kbuy grab 2 (2 Tickets -> +2 Extra Grabs, total 3)
+  const buyGrab1 = await handlePrefixMessage(db, player, "kbuy grab", { now: t0 + 300 });
+  assert.ok(buyGrab1);
+  assert.equal(buyGrab1.embed.toJSON().title, "Purchase Complete");
+  const buyGrab2 = await handlePrefixMessage(db, player, "kbuy grab 2", { now: t0 + 400 });
+  assert.ok(buyGrab2);
+  assert.match(buyGrab2.embed.toJSON().description ?? "", /Bought \*\*2× Extra Grab\*\* for `2 Tickets`/);
+  assert.equal(getFullState(db, player, t0 + 400).inventory.extra_grab, 3);
+  assert.equal(getFullState(db, player, t0 + 400).inventory.tickets, 1);
+
+  // Invalid amount and insufficient tickets both fail cleanly
+  const badAmt = await handlePrefixMessage(db, player, "kbuy drop 0", { now: t0 + 450 });
+  assert.equal(badAmt?.ephemeral, true);
+  assert.equal(badAmt?.embed.toJSON().title, "Invalid Amount");
+
+  const tooMany = await handlePrefixMessage(db, player, "kbuy grab 5", { now: t0 + 460 });
+  assert.equal(tooMany?.ephemeral, true);
+  assert.equal(tooMany?.embed.toJSON().title, "Cannot Purchase Item");
+
+  // kcd shows Extra Grabs & Extra Drops cleanly without icons
+  const cd = await handlePrefixMessage(db, player, "kcd", { now: t0 + 500 });
+  assert.ok(cd);
+  const cdDesc = cd.embed.toJSON().description ?? "";
+  assert.match(cdDesc, /\*\*3\*\* Extra Grabs/);
+  assert.match(cdDesc, /\*\*3\*\* Extra Drops/);
+  assert.doesNotMatch(cdDesc, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+
+  // kinv items lists Extra Drop and Extra Grab
+  const itemsTab = await handlePrefixMessage(db, player, "kinv items", { now: t0 + 550 });
+  assert.ok(itemsTab);
+  assert.match(itemsTab.embed.toJSON().description ?? "", /\*\*Extra Drop\*\* — `3`/);
+  assert.match(itemsTab.embed.toJSON().description ?? "", /\*\*Extra Grab\*\* — `3`/);
+
+  // Run normal drop -> then immediate second drop uses 1 Extra Drop automatically
+  const drop1 = await handlePrefixMessage(db, player, "kd", {
+    now: t0 + 1_000,
+    randomFn: () => 0.15,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(drop1?.buttons?.length === 3);
+  assert.equal(getFullState(db, player, t0 + 1_000).inventory.extra_drop, 3);
+
+  const drop2 = await handlePrefixMessage(db, player, "kd", {
+    now: t0 + 5_000,
+    randomFn: () => 0.45,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(drop2?.buttons?.length === 3);
+  assert.match(drop2.embed.toJSON().description ?? "", /\(Extra Drop\)/);
+  assert.equal(getFullState(db, player, t0 + 5_000).inventory.extra_drop, 2);
+
+  // Claim slot #1 normally (puts Grab on 3m cooldown) -> claim slot #2 1s later via Extra Grab!
+  const claim1 = handleClaimButton(db, player, drop2.buttons[0].customId, t0 + 6_000);
+  assert.equal(claim1.ok, true);
+  assert.equal(getFullState(db, player, t0 + 6_000).inventory.extra_grab, 3);
+
+  const claim2 = handleClaimButton(db, player, drop2.buttons[1].customId, t0 + 7_000);
+  assert.equal(claim2.ok, true);
+  assert.equal(getFullState(db, player, t0 + 7_000).inventory.extra_grab, 2);
+
+  // Multi-player contest on slot #3 while player is STILL on grab cooldown:
+  // player can enter the fight and win via Dropper Priority using 1 Extra Grab!
+  const slot3Parsed = parseClaimCustomId(drop2.buttons[2].customId)!;
+  const rivalClick = handleClaimButton(db, rival, drop2.buttons[2].customId, t0 + 8_000, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+  assert.equal(rivalClick.ok, true);
+  assert.equal(rivalClick.status, "contested");
+
+  const playerFightClick = handleClaimButton(db, player, drop2.buttons[2].customId, t0 + 8_200, {
+    contestWindowMs: DROP_CONTEST_WINDOW_MS,
+  });
+  assert.equal(playerFightClick.ok, true);
+  assert.equal(playerFightClick.status, "contested");
+  // Extra grab NOT consumed until contest resolves
+  assert.equal(getFullState(db, player, t0 + 8_200).inventory.extra_grab, 2);
+
+  const resolved = handleResolveDropContest(
+    db,
+    slot3Parsed.dropOwnerId,
+    slot3Parsed.slotIndex,
+    slot3Parsed.cardCode,
+    t0 + 8_000 + DROP_CONTEST_WINDOW_MS + 50
+  );
+  assert.equal(resolved.resolved, true);
+  assert.equal(resolved.winnerUserId, player);
+  assert.equal(getFullState(db, player, t0 + 11_000).inventory.extra_grab, 1);
 
   db.close();
 });

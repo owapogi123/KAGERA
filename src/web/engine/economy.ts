@@ -8,8 +8,10 @@ export type ConsumableSlug =
   | "morph_vial_standard"
   | "morph_vial_mystic"
   | "aura_scroll"
-  | "swap_orb";
-export type BoosterSlug = "drop_pass" | "wishlist_charm";
+  | "swap_orb"
+  | "dye_bottle"
+  | "mystic_dye_bottle";
+export type BoosterSlug = "drop_pass" | "wishlist_charm" | "extra_drop" | "extra_grab";
 
 export type ItemSlug = CurrencySlug | MaterialSlug | ConsumableSlug | BoosterSlug;
 
@@ -51,8 +53,12 @@ export const ALL_ITEM_SLUGS: readonly ItemSlug[] = [
   "morph_vial_mystic",
   "aura_scroll",
   "swap_orb",
+  "dye_bottle",
+  "mystic_dye_bottle",
   "drop_pass",
   "wishlist_charm",
+  "extra_drop",
+  "extra_grab",
 ];
 
 export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
@@ -162,8 +168,24 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Swap Orb",
     shortName: "Swap Orb",
     category: "consumable",
-    description: "Safely unbinds or swaps an equipped Frame or Aura back into your Inventory without destroying it.",
+    description: "Safely unbinds or swaps an equipped Frame, Aura, or Dye back into your Inventory without destroying it.",
     accentHex: "#7CE0A6",
+  },
+  {
+    slug: "dye_bottle",
+    name: "Random Dye Bottle",
+    shortName: "Dye Bottle",
+    category: "consumable",
+    description: "Uncork to roll a unique random RGB hex Dye (#RRGGBB) that tints any card's border and frame trim.",
+    accentHex: "#62C8F5",
+  },
+  {
+    slug: "mystic_dye_bottle",
+    name: "Mystic Dye Bottle",
+    shortName: "Mystic Dye",
+    category: "consumable",
+    description: "Uncork to roll a luminous dual-hex Mystic Dye with glowing prismatic rim tinting.",
+    accentHex: "#E06D94",
   },
 
   // Drop & Wishlist Boosters
@@ -182,6 +204,22 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     category: "booster",
     description: "Activates a 30-minute blessing that triples spawn weight for your wishlisted characters in drops.",
     accentHex: "#F05A76",
+  },
+  {
+    slug: "extra_drop",
+    name: "Extra Drop",
+    shortName: "Extra Drop",
+    category: "booster",
+    description: "Bought with 1 Drop Ticket (k!buy drop [amount]). Automatically lets you drop 3 cards while your Drop cooldown is active without resetting your timer.",
+    accentHex: "#62C8F5",
+  },
+  {
+    slug: "extra_grab",
+    name: "Extra Grab",
+    shortName: "Extra Grab",
+    category: "booster",
+    description: "Bought with 1 Drop Ticket (k!buy grab [amount]). Automatically lets you grab a card while your Grab cooldown is active without resetting your timer.",
+    accentHex: "#7CE0A6",
   },
 ];
 
@@ -204,10 +242,19 @@ export function createEmptyInventory(): InventoryQuantities {
     morph_vial_mystic: 0,
     aura_scroll: 0,
     swap_orb: 0,
+    dye_bottle: 0,
+    mystic_dye_bottle: 0,
     drop_pass: 0,
     wishlist_charm: 0,
+    extra_drop: 0,
+    extra_grab: 0,
   };
 }
+
+export const CARD_ALIAS_INK_COST = 10;
+export const CLAN_CREATE_GOLD_COST = 500;
+export const CLAN_MAX_PERK_LEVEL = 5;
+export const CLAN_PERK_BASE_COST = 400;
 
 export const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const DAILY_STREAK_GRACE_MS = 48 * 60 * 60 * 1000;
@@ -966,12 +1013,49 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     id: "buy_swap_orb",
     name: "Swap Orb",
     section: "consumables",
-    description: "Unbinds or swaps an equipped Frame or Aura back into your Inventory.",
+    description: "Unbinds or swaps an equipped Frame, Aura, or Dye back into your Inventory.",
     costs: [
       { slug: "gold", quantity: 90 },
       { slug: "ink_essence", quantity: 5 },
     ],
     reward: { kind: "stackable", slug: "swap_orb", quantity: 1 },
+  },
+  {
+    id: "buy_dye_bottle",
+    name: "Random Dye Bottle",
+    section: "consumables",
+    description: "Uncork to mint a random #RRGGBB hex Dye for custom card tinting in Workshop.",
+    costs: [{ slug: "gold", quantity: 160 }],
+    reward: { kind: "stackable", slug: "dye_bottle", quantity: 1 },
+  },
+  {
+    id: "buy_mystic_dye_bottle",
+    name: "Mystic Dye Bottle",
+    section: "consumables",
+    description: "Uncork to mint a rare dual-hex glowing Mystic Dye for Workshop card tinting.",
+    costs: [
+      { slug: "gold", quantity: 220 },
+      { slug: "ink_essence", quantity: 15 },
+    ],
+    reward: { kind: "stackable", slug: "mystic_dye_bottle", quantity: 1 },
+  },
+
+  // Ticket Cooldown Boosters (1 Ticket = 1 Extra Drop or 1 Extra Grab)
+  {
+    id: "buy_extra_drop",
+    name: "Extra Drop",
+    section: "boosters",
+    description: "Costs 1 Drop Ticket. Automatically lets you run a 3-Card Drop while on Drop cooldown without resetting your timer.",
+    costs: [{ slug: "tickets", quantity: 1 }],
+    reward: { kind: "stackable", slug: "extra_drop", quantity: 1 },
+  },
+  {
+    id: "buy_extra_grab",
+    name: "Extra Grab",
+    section: "boosters",
+    description: "Costs 1 Drop Ticket. Automatically lets you claim a card while on Grab cooldown without resetting your timer.",
+    costs: [{ slug: "tickets", quantity: 1 }],
+    reward: { kind: "stackable", slug: "extra_grab", quantity: 1 },
   },
 
   // Drop & Wishlist Boosters
@@ -1011,9 +1095,159 @@ export function formatCountdown(remainingMs: number): string {
   return `${seconds}s`;
 }
 
+export const MAX_SHOP_BUY_QUANTITY = 1000;
+
 export function canAffordCosts(
   inventory: Readonly<InventoryQuantities>,
-  costs: readonly ShopCostItem[]
+  costs: readonly ShopCostItem[],
+  quantity: number = 1
 ): boolean {
-  return costs.every((c) => (inventory[c.slug] ?? 0) >= c.quantity);
+  const safeQty = Number.isInteger(quantity) && quantity > 0 ? quantity : 1;
+  return costs.every((c) => (inventory[c.slug] ?? 0) >= c.quantity * safeQty);
+}
+
+export interface ParsedBuyQuery {
+  itemQuery: string;
+  quantity: number;
+  error?: string;
+}
+
+const EXTRA_DROP_ALIASES = new Set([
+  "drop",
+  "drops",
+  "extra drop",
+  "extra drops",
+  "extradrop",
+  "extradrops",
+  "extra_drop",
+  "buy_extra_drop",
+  "ed",
+]);
+
+const EXTRA_GRAB_ALIASES = new Set([
+  "grab",
+  "grabs",
+  "extra grab",
+  "extra grabs",
+  "extragrab",
+  "extragrabs",
+  "extra_grab",
+  "buy_extra_grab",
+  "eg",
+]);
+
+function normalizeBuyAlias(raw: string): string {
+  const lowered = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (EXTRA_DROP_ALIASES.has(lowered)) return "buy_extra_drop";
+  if (EXTRA_GRAB_ALIASES.has(lowered)) return "buy_extra_grab";
+  return lowered;
+}
+
+function validateBuyQuantity(rawToken: string): { quantity?: number; error?: string } {
+  const cleaned = rawToken.trim().replace(/^x/i, "");
+  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) {
+    return {};
+  }
+  const num = Number(cleaned);
+  if (!Number.isInteger(num) || num < 1) {
+    return { error: "Amount must be a whole number of at least 1." };
+  }
+  if (num > MAX_SHOP_BUY_QUANTITY) {
+    return { error: `Amount cannot exceed ${MAX_SHOP_BUY_QUANTITY.toLocaleString()} at once.` };
+  }
+  return { quantity: num };
+}
+
+/**
+ * Parses `k!buy <item> [amount]` (and `<amount> drop|grab`) into a canonical shop query + quantity.
+ * Examples:
+ *  - "drop" -> { itemQuery: "buy_extra_drop", quantity: 1 }
+ *  - "drop 5" -> { itemQuery: "buy_extra_drop", quantity: 5 }
+ *  - "grab 3" -> { itemQuery: "buy_extra_grab", quantity: 3 }
+ *  - "5 drop" -> { itemQuery: "buy_extra_drop", quantity: 5 }
+ *  - "drop_pass" -> { itemQuery: "drop_pass", quantity: 1 }
+ */
+export function parseBuyQueryAndQuantity(
+  rawQuery: string,
+  explicitAmount?: number | null
+): ParsedBuyQuery {
+  const trimmed = rawQuery.trim().replace(/\s+/g, " ");
+  if (!trimmed) {
+    return { itemQuery: "", quantity: 1 };
+  }
+
+  if (explicitAmount !== undefined && explicitAmount !== null) {
+    if (!Number.isInteger(explicitAmount) || explicitAmount < 1) {
+      return {
+        itemQuery: normalizeBuyAlias(trimmed),
+        quantity: 1,
+        error: "Amount must be a whole number of at least 1.",
+      };
+    }
+    if (explicitAmount > MAX_SHOP_BUY_QUANTITY) {
+      return {
+        itemQuery: normalizeBuyAlias(trimmed),
+        quantity: 1,
+        error: `Amount cannot exceed ${MAX_SHOP_BUY_QUANTITY.toLocaleString()} at once.`,
+      };
+    }
+    return {
+      itemQuery: normalizeBuyAlias(trimmed),
+      quantity: explicitAmount,
+    };
+  }
+
+  const parts = trimmed.split(" ");
+
+  if (parts.length >= 2) {
+    // Support trailing amount: e.g. "drop 5", "extra grab 3", "drop_pass 2"
+    const lastToken = parts[parts.length - 1];
+    const headStr = parts.slice(0, -1).join(" ");
+    const trailingCheck = validateBuyQuantity(lastToken);
+    if (trailingCheck.error) {
+      return { itemQuery: normalizeBuyAlias(headStr), quantity: 1, error: trailingCheck.error };
+    }
+    if (trailingCheck.quantity !== undefined) {
+      return {
+        itemQuery: normalizeBuyAlias(headStr),
+        quantity: trailingCheck.quantity,
+      };
+    }
+
+    // Support leading amount specifically for drop/grab aliases (e.g. "5 drop", "3 extra grab")
+    // without interfering with Gem Pack queries like "100 gems".
+    const firstToken = parts[0];
+    const tailStr = parts.slice(1).join(" ");
+    const normalizedTail = normalizeBuyAlias(tailStr);
+    if (normalizedTail === "buy_extra_drop" || normalizedTail === "buy_extra_grab") {
+      const leadingCheck = validateBuyQuantity(firstToken);
+      if (leadingCheck.error) {
+        return { itemQuery: normalizedTail, quantity: 1, error: leadingCheck.error };
+      }
+      if (leadingCheck.quantity !== undefined) {
+        return { itemQuery: normalizedTail, quantity: leadingCheck.quantity };
+      }
+    }
+
+    // Catch non-numeric garbage after "drop"/"grab" (e.g. "drop abc")
+    const normalizedHead = normalizeBuyAlias(headStr);
+    if (
+      (normalizedHead === "buy_extra_drop" || normalizedHead === "buy_extra_grab") &&
+      !EXTRA_DROP_ALIASES.has(trimmed.toLowerCase()) &&
+      !EXTRA_GRAB_ALIASES.has(trimmed.toLowerCase()) &&
+      trimmed.toLowerCase() !== "drop pass" &&
+      trimmed.toLowerCase() !== "drop ticket"
+    ) {
+      return {
+        itemQuery: normalizedHead,
+        quantity: 1,
+        error: `Invalid amount \`${lastToken}\`. Use a whole number like \`k!buy ${normalizedHead === "buy_extra_drop" ? "drop" : "grab"} 3\`.`,
+      };
+    }
+  }
+
+  return {
+    itemQuery: normalizeBuyAlias(trimmed),
+    quantity: 1,
+  };
 }
