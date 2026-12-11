@@ -430,7 +430,7 @@ export function DropView({
       >
         <p>
           Low prints #1–#9 carry Gold stamps and yield bonus Gold &amp; Star Dust when burned. Need
-          more drops? Claim Daily Tickets or buy a Drop Pass in the Shop.
+          more pulls? Vote every 12h in Inventory for Drop Tickets or buy a Drop Pass in the Shop.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <button

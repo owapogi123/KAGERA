@@ -108,9 +108,7 @@ export function RemindersView({
     setWorkNotice(null);
     const payout = await onRunWork();
     if (payout) {
-      setWorkNotice(
-        `Collector shift complete: +${payout.gold} Gold and +${payout.inkEssence} Ink Essence.`
-      );
+      setWorkNotice(`Collector shift complete: +${payout.gold} Gold.`);
     }
   };
 
@@ -252,25 +250,25 @@ export function RemindersView({
                 </h2>
                 <p className="text-xs text-[#9AA3B5]">
                   Run once per hour (<span className="font-mono text-[#D6DCE8]">k!work</span>) for
-                  guaranteed Gold &amp; Ink Essence scaled by your card collection.
+                  guaranteed Gold scaled by your card collection and Job Board workers.
                 </p>
               </div>
               <span className="shrink-0 font-mono text-xs text-[#E8C568] tabular-nums">
-                +{expectedWork.gold}g · +{expectedWork.inkEssence} Ink
+                +{expectedWork.gold} Gold
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2 rounded-lg border border-[#1D2230] bg-[#0D1017] p-3 font-mono text-xs tabular-nums">
               <div>
-                <span className="text-[#7F899E]">Base + Cards + Workers</span>
+                <span className="text-[#7F899E]">Base + Cards</span>
                 <p className="mt-0.5 font-semibold text-[#FFE27A]">
-                  60 + {expectedWork.cardBonusGold} + {expectedWork.workerBonusGold} Gold
+                  60 + {expectedWork.cardBonusGold} Gold
                 </p>
               </div>
               <div>
-                <span className="text-[#7F899E]">Base + 5★ + Workers</span>
-                <p className="mt-0.5 font-semibold text-[#C2B8FF]">
-                  4 + {expectedWork.mintBonusInk} + {expectedWork.workerBonusInk} Ink Essence
+                <span className="text-[#7F899E]">Job Board Workers</span>
+                <p className="mt-0.5 font-semibold text-[#8ED4B8]">
+                  +{expectedWork.workerBonusGold} Gold
                 </p>
               </div>
             </div>
@@ -332,7 +330,7 @@ export function RemindersView({
                 </h2>
                 <p className="text-xs text-[#9AA3B5]">
                   Answer a character/series question (<span className="font-mono text-[#D6DCE8]">k!mg</span>
-                  ) every 10 minutes to win +90 Gold, +6 Ink Essence &amp; +1 Drop Ticket.
+                  ) every 10 minutes to win +120 Gold (+25 Gold participation).
                 </p>
               </div>
             </div>
@@ -377,7 +375,7 @@ export function RemindersView({
                   )}
                   <span>
                     {mgResult.correct
-                      ? `Correct! "${mgResult.correctOption}" — earned +${mgResult.granted.gold ?? 0} Gold, +${mgResult.granted.ink_essence ?? 0} Ink & +${mgResult.granted.tickets ?? 0} Ticket.`
+                      ? `Correct! "${mgResult.correctOption}" — earned +${mgResult.granted.gold ?? 0} Gold.`
                       : `Not quite — picked "${mgResult.selectedOption}", answer was "${mgResult.correctOption}". Participation reward: +${mgResult.granted.gold ?? 0} Gold.`}
                   </span>
                 </div>
@@ -385,7 +383,7 @@ export function RemindersView({
             ) : (
               <div className="rounded-lg border border-[#1D2230] bg-[#0D1017] p-3.5 text-xs text-[#8F99AC]">
                 Questions pull directly from the live KAGERA character roster. Correct answers grant
-                a full Drop Ticket alongside Gold and Ink Essence.
+                +120 Gold (+25 Gold for participating).
               </div>
             )}
           </div>

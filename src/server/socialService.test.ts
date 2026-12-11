@@ -324,14 +324,33 @@ test("Discord Shop, Buy, Multi-Burn Dupes confirmation, and Leaderboards work en
   const alice = "888888888888888888";
   const codes = seedPlayerWithCards(db, alice, 3, now);
 
-  // Shop + tab button + Buy
+  // Shop defaults to real-money Gem Store (USD), with 5 tabs: Gems ($), Ink & Tickets, Frames, Vials & Orbs, Boosters
   const shopReply = await handlePrefixMessage(db, alice, "k!shop", { now });
   assert.ok(shopReply);
-  assert.match(shopReply.embed.toJSON().title ?? "", /KAGERA Shop/);
-  const framesTab = handleShopTabButton(db, shopReply.buttons![0].customId, now);
+  assert.match(shopReply.embed.toJSON().title ?? "", /Gem Store \(Real Money · USD\)/);
+  assert.equal(shopReply.buttons?.length, 5);
+
+  const gemShopTab = handleShopTabButton(db, shopReply.buttons![1].customId, now);
+  assert.ok(gemShopTab);
+  assert.match(gemShopTab.embed.toJSON().title ?? "", /Ink Essence & Drop Tickets/);
+
+  const framesTab = handleShopTabButton(db, shopReply.buttons![2].customId, now);
   assert.ok(framesTab);
   assert.match(framesTab.embed.toJSON().title ?? "", /Collector Frames/);
 
+  // Buying a Gem Pack in Discord returns a real-money USD checkout embed (never credits free Gems)
+  const gemBuyReply = await handlePrefixMessage(db, alice, "k!buy gem_pack_starter", { now });
+  assert.ok(gemBuyReply);
+  assert.match(gemBuyReply.embed.toJSON().title ?? "", /Real-Money Checkout/);
+  assert.equal(getFullState(db, alice, now).inventory.gems, 0);
+
+  // Buying Ink Essence without Gems fails cleanly
+  const inkNoGems = await handlePrefixMessage(db, alice, "k!buy ink", { now });
+  assert.ok(inkNoGems);
+  assert.equal(inkNoGems.ephemeral, true);
+  assert.match(inkNoGems.embed.toJSON().description ?? "", /Gems/i);
+
+  // Buying Drop Pass with earned Gold succeeds
   const buyReply = await handlePrefixMessage(db, alice, "k!buy drop_pass", { now });
   assert.ok(buyReply);
   assert.equal(buyReply.embed.toJSON().title, "🛒 Purchase Complete");

@@ -29,6 +29,7 @@ import {
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  VOTE_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
   buildDiscordActionRow,
   buildDueReminderMessage,
@@ -81,6 +82,8 @@ import {
   handleUseFrameCommand,
   handleUserInfoCommand,
   handleViewCommand,
+  handleVoteButton,
+  handleVoteCommand,
   handleWishlistAddCommand,
   handleWishlistListCommand,
   handleWishlistRemoveCommand,
@@ -313,6 +316,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       await interaction.update({
         embeds: [shopReply.embed],
         components: buildReplyComponents(shopReply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${VOTE_BUTTON_PREFIX}:`)) {
+      const result = handleVoteButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to claim vote reward.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
       });
       return;
     }
@@ -822,8 +841,23 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "shop") {
     const rawSection = interaction.options.getString("section");
     const section: ShopSectionTab =
-      rawSection === "frames" || rawSection === "consumables" ? rawSection : "boosters";
+      rawSection === "gem_shop" ||
+      rawSection === "frames" ||
+      rawSection === "consumables" ||
+      rawSection === "boosters"
+        ? rawSection
+        : "gems";
     const reply = handleShopCommand(db, userId, section);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "vote") {
+    const reply = handleVoteCommand(db, userId);
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),

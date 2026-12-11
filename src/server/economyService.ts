@@ -21,9 +21,12 @@ import {
   type AggregatedBurnPayout,
   type CosmeticInstance,
   DAILY_COOLDOWN_MS,
-  DAILY_REWARD,
+  type DailyStipendPayout,
   DROP_COOLDOWN_MS,
+  GEM_STORE_PACKS_MAP,
+  type GemStorePackDef,
   GRAB_COOLDOWN_MS,
+  ITEM_CATALOG_MAP,
   type InventoryQuantities,
   type ItemSlug,
   JOB_BOARD_SLOT_COUNT,
@@ -36,9 +39,12 @@ import {
   type ReminderPreferences,
   SHOP_CATALOG_MAP,
   SINGLE_PULL_TICKET_COST,
+  VOTE_COOLDOWN_MS,
+  VOTE_REWARD,
   WISHLIST_CHARM_DURATION_MS,
   WORK_COOLDOWN_MS,
   type WorkPayout,
+  calculateDailyStipendPayout,
   calculateMultiBurnPayout,
   calculateWorkPayout,
   computeEffectiveDailyStreak,
@@ -126,6 +132,8 @@ interface UserRow {
   last_grab_at: number | null;
   last_work_at: number | null;
   last_minigame_at: number | null;
+  last_vote_at: number | null;
+  votes_count: number;
   wishlist_charm_until: number | null;
 }
 
@@ -258,7 +266,7 @@ export function ensureUserExists(db: KageraDatabase, userId: string, now: number
 
   const row = db
     .prepare(
-      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, wishlist_charm_until
+      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, last_vote_at, votes_count, wishlist_charm_until
        FROM users WHERE user_id = ?`
     )
     .get(userId) as UserRow | undefined;
@@ -615,6 +623,8 @@ export function getFullState(
     lastGrabAt: user.last_grab_at,
     lastWorkAt: user.last_work_at,
     lastMinigameAt: user.last_minigame_at,
+    lastVoteAt: user.last_vote_at,
+    votesCount: user.votes_count,
     wishlistCharmUntil: user.wishlist_charm_until,
     reminders,
     activeMinigame,
@@ -640,6 +650,7 @@ export function claimDailyReward(
 ): {
   state: GachaState;
   granted: Partial<Record<ItemSlug, number>>;
+  streakPayout: DailyStipendPayout;
   unlockedMonthlyTiers: MonthlyPrizeTierDef[];
 } {
   const tx = db.transaction(() => {
@@ -657,6 +668,7 @@ export function claimDailyReward(
 
     const nextStreak = computeNextDailyStreak(user.daily_streak, user.last_daily_at, now);
     const nextBest = Math.max(user.best_daily_streak, nextStreak);
+    const streakPayout = calculateDailyStipendPayout(nextStreak);
 
     const effectiveMonthly = computeEffectiveMonthlyProgress(
       user.monthly_daily_month,
@@ -694,10 +706,15 @@ export function claimDailyReward(
     );
 
     const granted: Partial<Record<ItemSlug, number>> = {};
-    for (const [slug, qty] of Object.entries(DAILY_REWARD)) {
-      if (qty && qty > 0) {
-        addItemQty(db, userId, slug as ItemSlug, qty);
-        granted[slug as ItemSlug] = (granted[slug as ItemSlug] ?? 0) + qty;
+    const stipendEntries: [ItemSlug, number][] = [
+      ["gold", streakPayout.total.gold],
+      ["tickets", streakPayout.total.tickets],
+      ["ink_essence", streakPayout.total.ink_essence],
+    ];
+    for (const [slug, qty] of stipendEntries) {
+      if (qty > 0) {
+        addItemQty(db, userId, slug, qty);
+        granted[slug] = (granted[slug] ?? 0) + qty;
       }
     }
 
@@ -710,11 +727,53 @@ export function claimDailyReward(
       }
     }
 
-    return { granted, unlockedMonthlyTiers };
+    return { granted, streakPayout, unlockedMonthlyTiers };
   });
 
-  const { granted, unlockedMonthlyTiers } = tx();
-  return { state: getFullState(db, userId, now), granted, unlockedMonthlyTiers };
+  const { granted, streakPayout, unlockedMonthlyTiers } = tx();
+  return { state: getFullState(db, userId, now), granted, streakPayout, unlockedMonthlyTiers };
+}
+
+export function claimVoteRewardTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  now: number = Date.now()
+): {
+  state: GachaState;
+  granted: Partial<Record<ItemSlug, number>>;
+  votesCount: number;
+} {
+  const tx = db.transaction(() => {
+    const user = ensureUserExists(db, userId, now);
+    if (user.last_vote_at !== null) {
+      const elapsed = now - user.last_vote_at;
+      if (elapsed < VOTE_COOLDOWN_MS) {
+        const remainingMs = VOTE_COOLDOWN_MS - elapsed;
+        throw new EconomyError(
+          400,
+          `Vote reward already claimed. You can vote again in ${formatCountdown(remainingMs)}.`
+        );
+      }
+    }
+
+    const granted: Partial<Record<ItemSlug, number>> = {};
+    for (const [slug, qty] of Object.entries(VOTE_REWARD)) {
+      if (qty && qty > 0) {
+        addItemQty(db, userId, slug as ItemSlug, qty);
+        granted[slug as ItemSlug] = qty;
+      }
+    }
+
+    const nextVotesCount = user.votes_count + 1;
+    db.prepare(
+      `UPDATE users SET last_vote_at = ?, votes_count = ? WHERE user_id = ?`
+    ).run(now, nextVotesCount, userId);
+
+    return { granted, votesCount: nextVotesCount };
+  });
+
+  const { granted, votesCount } = tx();
+  return { state: getFullState(db, userId, now), granted, votesCount };
 }
 
 export function performThreeCardDropTx(
@@ -1129,7 +1188,8 @@ export function purchaseShopItemTx(
     ensureUserExists(db, userId, now);
 
     for (const cost of item.costs) {
-      consumeItemQty(db, userId, cost.slug, cost.quantity, cost.slug);
+      const label = ITEM_CATALOG_MAP[cost.slug]?.name ?? cost.slug;
+      consumeItemQty(db, userId, cost.slug, cost.quantity, label);
     }
 
     if (item.reward.kind === "frame_instance") {
@@ -1147,6 +1207,33 @@ export function purchaseShopItemTx(
 
   const createdInstanceId = tx();
   return { state: getFullState(db, userId, now), createdInstanceId };
+}
+
+export function purchaseGemPackTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  packId: string,
+  now: number = Date.now()
+): { state: GachaState; pack: GemStorePackDef; orderId: string } {
+  const pack = GEM_STORE_PACKS_MAP[packId.trim()];
+  if (!pack) {
+    throw new EconomyError(404, "Gem pack not found.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const orderId = `gem_${crypto.randomBytes(6).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO gem_orders (id, user_id, pack_id, gems_granted, amount_usd_cents, currency, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'USD', 'completed', ?)`
+    ).run(orderId, userId, pack.id, pack.gems, pack.priceUsdCents, now);
+
+    addItemQty(db, userId, "gems", pack.gems);
+    return orderId;
+  });
+
+  const orderId = tx();
+  return { state: getFullState(db, userId, now), pack, orderId };
 }
 
 export type WorkshopCosmeticAction =
@@ -2591,6 +2678,8 @@ export function collectDueRemindersTx(
           last_grab_at: row.last_grab_at,
           last_work_at: row.last_work_at,
           last_minigame_at: row.last_minigame_at,
+          last_vote_at: null,
+          votes_count: 0,
           wishlist_charm_until: null,
         },
         row.kind

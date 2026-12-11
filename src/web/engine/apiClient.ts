@@ -2,6 +2,8 @@ import type { AuraId, MorphId } from "../data/cosmetics";
 import type { ArtCropConfig } from "./cardLayout";
 import type {
   AggregatedBurnPayout,
+  DailyStipendPayout,
+  GemStorePackDef,
   ItemSlug,
   MonthlyPrizeTierDef,
   ReminderKind,
@@ -33,9 +35,18 @@ export function fetchStateApi(): Promise<{ state: GachaState }> {
 export function claimDailyApi(): Promise<{
   state: GachaState;
   granted: Partial<Record<ItemSlug, number>>;
+  streakPayout: DailyStipendPayout;
   unlockedMonthlyTiers: MonthlyPrizeTierDef[];
 }> {
   return apiRequest("/api/daily", { method: "POST", body: JSON.stringify({}) });
+}
+
+export function claimVoteApi(): Promise<{
+  state: GachaState;
+  granted: Partial<Record<ItemSlug, number>>;
+  votesCount: number;
+}> {
+  return apiRequest("/api/vote", { method: "POST", body: JSON.stringify({}) });
 }
 
 export function tripleDropApi(useDropPass: boolean): Promise<{
@@ -104,6 +115,17 @@ export function buyShopItemApi(shopItemId: string): Promise<{
   return apiRequest("/api/shop/buy", {
     method: "POST",
     body: JSON.stringify({ shopItemId }),
+  });
+}
+
+export function checkoutGemPackApi(packId: string): Promise<{
+  state: GachaState;
+  pack: GemStorePackDef;
+  orderId: string;
+}> {
+  return apiRequest("/api/shop/gems/checkout", {
+    method: "POST",
+    body: JSON.stringify({ packId }),
   });
 }
 

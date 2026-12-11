@@ -1,4 +1,4 @@
-import { Coins, Loader2, Ticket } from "lucide-react";
+import { Coins, Gem, Loader2, Ticket } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ArtRosterView } from "./components/ArtRosterView";
 import { CollectionView } from "./components/CollectionView";
@@ -21,8 +21,10 @@ import {
   batchUpdateRosterArtApi,
   burnCardsApi,
   buyShopItemApi,
+  checkoutGemPackApi,
   claimDailyApi,
   claimDropSlotApi,
+  claimVoteApi,
   fetchStateApi,
   runWorkApi,
   setAllRemindersApi,
@@ -39,7 +41,12 @@ import {
   upgradeCardStarApi,
 } from "./engine/apiClient";
 import type { ArtCropConfig } from "./engine/cardLayout";
-import type { AggregatedBurnPayout, ReminderKind, WorkPayout } from "./engine/economy";
+import type {
+  AggregatedBurnPayout,
+  GemStorePackDef,
+  ReminderKind,
+  WorkPayout,
+} from "./engine/economy";
 import { type GachaState, type OwnedCard, createEmptyState } from "./engine/gacha";
 import { playRetroSfx } from "./engine/sound";
 
@@ -117,8 +124,56 @@ export function App() {
       const res = await claimDailyApi();
       syncState(res.state);
       playRetroSfx("gems", soundEnabled);
+      return {
+        streakPayout: res.streakPayout,
+        unlockedMonthlyTiers: res.unlockedMonthlyTiers,
+      };
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Could not claim daily reward.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClaimVote = async (): Promise<{
+    ticketsGranted: number;
+    votesCount: number;
+  } | null> => {
+    setBusyAction("vote");
+    setErrorMessage(null);
+    try {
+      const res = await claimVoteApi();
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+      return {
+        ticketsGranted: res.granted.tickets ?? 1,
+        votesCount: res.votesCount,
+      };
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Could not claim vote ticket.");
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCheckoutGemPack = async (
+    packId: string
+  ): Promise<{ pack: GemStorePackDef; orderId: string } | null> => {
+    setBusyAction(`gem_pack:${packId}`);
+    setErrorMessage(null);
+    try {
+      const res = await checkoutGemPackApi(packId);
+      syncState(res.state);
+      playRetroSfx("gems", soundEnabled);
+      return {
+        pack: res.pack,
+        orderId: res.orderId,
+      };
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Gem checkout failed.");
+      return null;
     } finally {
       setBusyAction(null);
     }
@@ -476,12 +531,19 @@ export function App() {
               setActiveTab("inventory");
               setErrorMessage(null);
             }}
-            aria-label={`Open Inventory — ${state.inventory.gold} Gold and ${state.inventory.tickets} Drop Tickets`}
-            className="order-2 inline-flex min-h-[36px] items-center gap-3 rounded-lg border border-[#252B3B] bg-[#131722] px-3 py-1.5 font-mono text-xs font-semibold text-[#EEF1F6] transition-colors hover:border-[#E04F5F] whitespace-nowrap shrink-0 cursor-pointer lg:order-3"
+            aria-label={`Open Inventory — ${state.inventory.gold} Gold, ${state.inventory.gems} Gems, and ${state.inventory.tickets} Drop Tickets`}
+            className="order-2 inline-flex min-h-[36px] items-center gap-2.5 rounded-lg border border-[#252B3B] bg-[#131722] px-3 py-1.5 font-mono text-xs font-semibold text-[#EEF1F6] transition-colors hover:border-[#E04F5F] whitespace-nowrap shrink-0 cursor-pointer lg:order-3"
           >
             <span className="inline-flex items-center gap-1.5 tabular-nums">
               <Coins className="h-3.5 w-3.5 text-[#E8C568]" aria-hidden="true" />
               <span>{state.inventory.gold.toLocaleString()}</span>
+            </span>
+            <span aria-hidden="true" className="text-[#2D3548]">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Gem className="h-3.5 w-3.5 text-[#E06D94]" aria-hidden="true" />
+              <span>{state.inventory.gems.toLocaleString()}</span>
             </span>
             <span aria-hidden="true" className="text-[#2D3548]">
               ·
@@ -569,6 +631,7 @@ export function App() {
                 serverTimeOffsetMs={serverTimeOffsetMs}
                 busyAction={busyAction}
                 onClaimDaily={handleClaimDaily}
+                onClaimVote={handleClaimVote}
                 onActivateWishlistCharm={handleActivateWishlistCharm}
                 onBurnCards={handleBurnCards}
                 onOpenWorkshop={handleOpenWorkshop}
@@ -595,7 +658,9 @@ export function App() {
                 state={state}
                 busyAction={busyAction}
                 onBuyItem={handleBuyShopItem}
+                onCheckoutGemPack={handleCheckoutGemPack}
                 onGoToInventory={() => setActiveTab("inventory")}
+                onGoToVote={() => setActiveTab("inventory")}
                 onGoToWorkshop={() => setActiveTab("workshop")}
               />
             )}

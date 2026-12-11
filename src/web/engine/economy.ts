@@ -62,7 +62,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Gold",
     shortName: "Gold",
     category: "currency",
-    description: "Core currency earned from Daily claims and burning cards. Used for crafting, shop purchases, and star polishing.",
+    description: "Core currency earned from Daily claims, Work shifts, Minigames, and burning cards. Used for crafting, boosters, and star polishing.",
     accentHex: "#E8C568",
   },
   {
@@ -70,7 +70,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Drop Tickets",
     shortName: "Tickets",
     category: "currency",
-    description: "Earned from Daily claims or traded in the Shop. Spend 1 Ticket for an instant 1x Card Pull.",
+    description: "Scarce pull currency earned exclusively by Voting (every 12h) or buying with Gems in the Shop. Spend 1 Ticket for an instant 1x Card Pull.",
     accentHex: "#62C8F5",
   },
   {
@@ -78,7 +78,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Gems",
     shortName: "Gems",
     category: "currency",
-    description: "Rare collector currency earned through high-tier achievements and future seasonal rewards.",
+    description: "Premium real-money currency (USD) purchased in the Shop (k!shop gems). Used exclusively to buy Ink Essence and Drop Tickets.",
     accentHex: "#E06D94",
   },
 
@@ -128,7 +128,7 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     name: "Ink / Essence",
     shortName: "Ink Essence",
     category: "material",
-    description: "Distilled pigment from Daily claims and burned cards. Used to craft Frames, Mystic Vials, and Aura Scrolls.",
+    description: "Rare distilled pigment obtainable exclusively by spending Gems in the Shop. Used to craft Frames, Mystic Vials, Aura Scrolls, and Star Polishing.",
     accentHex: "#A499F0",
   },
 
@@ -217,12 +217,15 @@ export const GRAB_COOLDOWN_MS = 3 * 60 * 1000;
 export const WORK_COOLDOWN_MS = 60 * 60 * 1000;
 export const MINIGAME_COOLDOWN_MS = 10 * 60 * 1000;
 export const WISHLIST_CHARM_DURATION_MS = 30 * 60 * 1000;
+export const VOTE_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 export const SINGLE_PULL_TICKET_COST = 1;
 
 export const DAILY_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
   gold: 250,
-  tickets: 3,
-  ink_essence: 15,
+};
+
+export const VOTE_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
+  tickets: 1,
 };
 
 export function computeEffectiveDailyStreak(
@@ -266,6 +269,100 @@ export function getDailyStreakCycleProgress(effectiveStreak: number): number {
   return ((Math.floor(effectiveStreak) - 1) % DAILY_STREAK_CYCLE_DAYS) + 1;
 }
 
+export interface DailyStreakBonusTier {
+  day: number;
+  label: string;
+  multiplier: number;
+  bonusPercent: number;
+  isCap: boolean;
+}
+
+export const DAILY_STREAK_BONUS_TIERS: readonly DailyStreakBonusTier[] = [
+  { day: 1, label: "Day 1", multiplier: 1.0, bonusPercent: 0, isCap: false },
+  { day: 2, label: "Day 2", multiplier: 1.2, bonusPercent: 20, isCap: false },
+  { day: 3, label: "Day 3", multiplier: 1.4, bonusPercent: 40, isCap: false },
+  { day: 4, label: "Day 4", multiplier: 1.6, bonusPercent: 60, isCap: false },
+  { day: 5, label: "Day 5", multiplier: 1.8, bonusPercent: 80, isCap: false },
+  { day: 6, label: "Day 6", multiplier: 2.0, bonusPercent: 100, isCap: false },
+  { day: 7, label: "Day 7+", multiplier: 2.5, bonusPercent: 150, isCap: true },
+];
+
+export interface DailyStipendPayout {
+  streakDay: number;
+  multiplier: number;
+  bonusPercent: number;
+  isMaxMultiplier: boolean;
+  base: {
+    gold: number;
+    tickets: number;
+    ink_essence: number;
+  };
+  bonus: {
+    gold: number;
+    tickets: number;
+    ink_essence: number;
+  };
+  total: {
+    gold: number;
+    tickets: number;
+    ink_essence: number;
+  };
+}
+
+export function getDailyStreakBonusTier(streakDay: number): DailyStreakBonusTier {
+  const normalized = Number.isFinite(streakDay) ? Math.floor(streakDay) : 1;
+  if (normalized <= 1) {
+    return DAILY_STREAK_BONUS_TIERS[0];
+  }
+  if (normalized >= DAILY_STREAK_BONUS_TIERS.length) {
+    return DAILY_STREAK_BONUS_TIERS[DAILY_STREAK_BONUS_TIERS.length - 1];
+  }
+  return DAILY_STREAK_BONUS_TIERS[normalized - 1];
+}
+
+export function getDailyStreakMultiplier(streakDay: number): number {
+  return getDailyStreakBonusTier(streakDay).multiplier;
+}
+
+export function formatStreakMultiplier(multiplier: number): string {
+  return `${multiplier.toFixed(1)}×`;
+}
+
+export function calculateDailyStipendPayout(streakDay: number): DailyStipendPayout {
+  const normalizedDay = Number.isFinite(streakDay) && streakDay >= 1 ? Math.floor(streakDay) : 1;
+  const tier = getDailyStreakBonusTier(normalizedDay);
+
+  const baseGold = DAILY_REWARD.gold ?? 0;
+  const baseTickets = DAILY_REWARD.tickets ?? 0;
+  const baseInk = DAILY_REWARD.ink_essence ?? 0;
+
+  const totalGold = Math.round(baseGold * tier.multiplier);
+  const totalTickets = Math.round(baseTickets * tier.multiplier);
+  const totalInk = Math.round(baseInk * tier.multiplier);
+
+  return {
+    streakDay: normalizedDay,
+    multiplier: tier.multiplier,
+    bonusPercent: tier.bonusPercent,
+    isMaxMultiplier: tier.isCap,
+    base: {
+      gold: baseGold,
+      tickets: baseTickets,
+      ink_essence: baseInk,
+    },
+    bonus: {
+      gold: Math.max(0, totalGold - baseGold),
+      tickets: Math.max(0, totalTickets - baseTickets),
+      ink_essence: Math.max(0, totalInk - baseInk),
+    },
+    total: {
+      gold: totalGold,
+      tickets: totalTickets,
+      ink_essence: totalInk,
+    },
+  };
+}
+
 export type MonthlyPrizeTierId = "master" | "supreme" | "extra_supreme";
 
 export interface MonthlyBadgeSpriteCrop {
@@ -302,10 +399,8 @@ export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
     bgTintHex: "#1E1630",
     rewards: {
       gold: 1000,
-      tickets: 5,
-      gems: 5,
-      ink_essence: 30,
       wishlist_charm: 1,
+      morph_vial_standard: 1,
     },
     badgeSprite: {
       imagePath: MONTHLY_BADGE_SHEET_PATH,
@@ -326,11 +421,9 @@ export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
     bgTintHex: "#2A171B",
     rewards: {
       gold: 2500,
-      tickets: 10,
-      gems: 15,
-      ink_essence: 60,
-      aura_scroll: 1,
       drop_pass: 1,
+      swap_orb: 1,
+      wishlist_charm: 2,
     },
     badgeSprite: {
       imagePath: MONTHLY_BADGE_SHEET_PATH,
@@ -351,12 +444,9 @@ export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
     bgTintHex: "#2B1F16",
     rewards: {
       gold: 5000,
-      tickets: 20,
-      gems: 35,
-      ink_essence: 120,
-      morph_vial_mystic: 1,
-      aura_scroll: 1,
       drop_pass: 2,
+      aura_scroll: 1,
+      morph_vial_mystic: 1,
     },
     badgeSprite: {
       imagePath: MONTHLY_BADGE_SHEET_PATH,
@@ -528,7 +618,7 @@ export const REMINDER_CATALOG: readonly ReminderMeta[] = [
     emoji: "💼",
     cooldownMs: WORK_COOLDOWN_MS,
     commandHint: "work",
-    description: "Collector work shift for Gold & Ink (1h)",
+    description: "Collector work shift for Gold (1h)",
   },
   {
     kind: "minigame",
@@ -536,7 +626,7 @@ export const REMINDER_CATALOG: readonly ReminderMeta[] = [
     emoji: "🎮",
     cooldownMs: MINIGAME_COOLDOWN_MS,
     commandHint: "mg",
-    description: "Anime trivia minigame for Gold & Tickets (10m)",
+    description: "Anime trivia minigame for Gold (10m)",
   },
   {
     kind: "daily",
@@ -544,7 +634,7 @@ export const REMINDER_CATALOG: readonly ReminderMeta[] = [
     emoji: "🎁",
     cooldownMs: DAILY_COOLDOWN_MS,
     commandHint: "daily",
-    description: "24-hour stipend for Gold, Tickets & Ink (24h)",
+    description: "24-hour Gold stipend with progressive streak multiplier (24h)",
   },
 ];
 
@@ -578,35 +668,30 @@ export interface WorkPayout {
 
 export function calculateWorkPayout(
   ownedCardCount: number,
-  fiveStarCount: number,
+  _fiveStarCount: number,
   workerEffortTotal: number = 0
 ): WorkPayout {
   const safeCards = Math.max(0, Math.floor(ownedCardCount));
-  const safeFiveStars = Math.max(0, Math.floor(fiveStarCount));
   const safeEffort = Math.max(0, Math.floor(workerEffortTotal));
   const cardBonusGold = Math.min(160, safeCards * 8);
-  const mintBonusInk = Math.min(6, safeFiveStars);
   const workerBonusGold = Math.min(260, Math.round(safeEffort * 0.12));
-  const workerBonusInk = Math.min(12, Math.floor(safeEffort / 160));
   return {
     gold: 60 + cardBonusGold + workerBonusGold,
-    inkEssence: 4 + mintBonusInk + workerBonusInk,
+    inkEssence: 0,
     cardBonusGold,
-    mintBonusInk,
+    mintBonusInk: 0,
     workerBonusGold,
-    workerBonusInk,
+    workerBonusInk: 0,
     workerEffortTotal: safeEffort,
   };
 }
 
 export const MINIGAME_WIN_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
-  gold: 90,
-  ink_essence: 6,
-  tickets: 1,
+  gold: 120,
 };
 
 export const MINIGAME_CONSOLATION_REWARD: Readonly<Partial<Record<ItemSlug, number>>> = {
-  gold: 20,
+  gold: 25,
 };
 
 export interface BurnPayout {
@@ -634,23 +719,15 @@ export function calculateBurnPayout(stars: StarTier, printNumber: number): BurnP
     4: 190,
     5: 340,
   };
-  const baseInkByStar: Record<StarTier, number> = {
-    1: 4,
-    2: 7,
-    3: 12,
-    4: 20,
-    5: 35,
-  };
 
   const printGoldBonus = printNumber <= 9 ? 120 : printNumber <= 99 ? 45 : 0;
-  const printInkBonus = printNumber <= 9 ? 10 : printNumber <= 99 ? 4 : 0;
   const dustQty = printNumber <= 9 ? 2 : 1;
 
   return {
     gold: baseGoldByStar[stars] + printGoldBonus,
     dustSlug: getDustSlugForStar(stars),
     dustQty,
-    inkEssence: baseInkByStar[stars] + printInkBonus,
+    inkEssence: 0,
   };
 }
 
@@ -704,10 +781,72 @@ export interface ShopCostItem {
   quantity: number;
 }
 
+export interface GemStorePackDef {
+  id: string;
+  name: string;
+  gems: number;
+  priceUsdCents: number;
+  priceUsdLabel: string;
+  bonusLabel: string | null;
+  description: string;
+}
+
+export const GEM_STORE_PACKS: readonly GemStorePackDef[] = [
+  {
+    id: "gem_pack_starter",
+    name: "Starter Gem Pouch",
+    gems: 100,
+    priceUsdCents: 199,
+    priceUsdLabel: "$1.99",
+    bonusLabel: null,
+    description: "Entry real-money Gem pack — enough for 40 Ink Essence or 2 Drop Tickets.",
+  },
+  {
+    id: "gem_pack_collector",
+    name: "Collector Gem Cache",
+    gems: 300,
+    priceUsdCents: 499,
+    priceUsdLabel: "$4.99",
+    bonusLabel: "+20% Value",
+    description: "Collector pack for crafting Frames, Mystic Vials, and Drop Ticket bundles.",
+  },
+  {
+    id: "gem_pack_vault",
+    name: "Arcane Gem Vault",
+    gems: 700,
+    priceUsdCents: 999,
+    priceUsdLabel: "$9.99",
+    bonusLabel: "Most Popular",
+    description: "High-value Gem stash to stock up on Ink Essence bundles and Drop Tickets.",
+  },
+  {
+    id: "gem_pack_imperial",
+    name: "Imperial Treasury",
+    gems: 1600,
+    priceUsdCents: 1999,
+    priceUsdLabel: "$19.99",
+    bonusLabel: "+60% Value",
+    description: "Serious collector treasury for polishing 5★ cards and prestige cosmetics.",
+  },
+  {
+    id: "gem_pack_sovereign",
+    name: "Sovereign Gem Hoard",
+    gems: 4500,
+    priceUsdCents: 4999,
+    priceUsdLabel: "$49.99",
+    bonusLabel: "Best Value",
+    description: "Maximum-tier real-money Gem hoard with the best Gems-per-dollar rate.",
+  },
+];
+
+export const GEM_STORE_PACKS_MAP: Record<string, GemStorePackDef> = Object.fromEntries(
+  GEM_STORE_PACKS.map((pack) => [pack.id, pack])
+);
+
 export interface ShopItemDef {
   id: string;
   name: string;
-  section: "frames" | "consumables" | "boosters";
+  section: "gem_shop" | "frames" | "consumables" | "boosters";
   description: string;
   costs: readonly ShopCostItem[];
   reward:
@@ -716,6 +855,48 @@ export interface ShopItemDef {
 }
 
 export const SHOP_CATALOG: readonly ShopItemDef[] = [
+  // Gem Exchange (Ink Essence & Drop Tickets — Gems ONLY)
+  {
+    id: "buy_ink_small",
+    name: "Ink Essence (10×)",
+    section: "gem_shop",
+    description: "Purchase 10 Ink Essence with Gems. Ink Essence can only be bought using Gems.",
+    costs: [{ slug: "gems", quantity: 25 }],
+    reward: { kind: "stackable", slug: "ink_essence", quantity: 10 },
+  },
+  {
+    id: "buy_ink_bundle",
+    name: "Ink Essence Bundle (50×)",
+    section: "gem_shop",
+    description: "Bulk bundle of 50 Ink Essence for Frame crafting & Star Polishing (Save 12%).",
+    costs: [{ slug: "gems", quantity: 110 }],
+    reward: { kind: "stackable", slug: "ink_essence", quantity: 50 },
+  },
+  {
+    id: "buy_ink_vault",
+    name: "Ink Essence Vault (150×)",
+    section: "gem_shop",
+    description: "Large vault of 150 Ink Essence for high-tier crafting & upgrades (Save 20%).",
+    costs: [{ slug: "gems", quantity: 300 }],
+    reward: { kind: "stackable", slug: "ink_essence", quantity: 150 },
+  },
+  {
+    id: "buy_ticket_single",
+    name: "Drop Ticket (1×)",
+    section: "gem_shop",
+    description: "Purchase 1 Drop Ticket with Gems (or earn 1 free every 12h by Voting).",
+    costs: [{ slug: "gems", quantity: 40 }],
+    reward: { kind: "stackable", slug: "tickets", quantity: 1 },
+  },
+  {
+    id: "buy_ticket_bundle",
+    name: "Drop Ticket Bundle (5×)",
+    section: "gem_shop",
+    description: "Bundle of 5 Drop Tickets for instant 1x Pulls (Save 10% in Gems).",
+    costs: [{ slug: "gems", quantity: 180 }],
+    reward: { kind: "stackable", slug: "tickets", quantity: 5 },
+  },
+
   // Physical Frames (mints unique cosmetic_instances rows)
   {
     id: "craft_frame_glitch_crt",
@@ -805,7 +986,7 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     reward: { kind: "stackable", slug: "swap_orb", quantity: 1 },
   },
 
-  // Boosters & Tickets
+  // Drop & Wishlist Boosters
   {
     id: "buy_drop_pass",
     name: "Drop Pass",
@@ -821,14 +1002,6 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     description: "Boosts wishlisted character drop rates 3x for 30 minutes once activated.",
     costs: [{ slug: "gold", quantity: 120 }],
     reward: { kind: "stackable", slug: "wishlist_charm", quantity: 1 },
-  },
-  {
-    id: "buy_ticket_single",
-    name: "Drop Ticket (1×)",
-    section: "boosters",
-    description: "Exchange earned Gold for 1 Drop Ticket to run an instant 1x Pull.",
-    costs: [{ slug: "gold", quantity: 90 }],
-    reward: { kind: "stackable", slug: "tickets", quantity: 1 },
   },
 ];
 

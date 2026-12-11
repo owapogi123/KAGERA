@@ -21,22 +21,29 @@ import {
   type AggregatedBurnPayout,
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
-  DAILY_STREAK_CYCLE_DAYS,
+  DAILY_STREAK_BONUS_TIERS,
+  type DailyStipendPayout,
   ITEM_CATALOG,
   ITEM_CATALOG_MAP,
   type ItemCatalogEntry,
   MONTHLY_BADGE_SHEET_PATH,
   MONTHLY_MAX_MILESTONE_DAYS,
   MONTHLY_PRIZE_TIERS,
+  type MonthlyPrizeTierDef,
   type MonthlyPrizeTierId,
+  VOTE_COOLDOWN_MS,
+  VOTE_REWARD,
+  calculateDailyStipendPayout,
   calculateMultiBurnPayout,
   computeEffectiveDailyStreak,
   computeEffectiveMonthlyProgress,
+  computeNextDailyStreak,
   formatCountdown,
   formatMonthLabel,
   formatMonthResetCountdown,
   formatMonthlyRewardSummary,
-  getDailyStreakCycleProgress,
+  formatStreakMultiplier,
+  getDailyStreakBonusTier,
   getDailyStreakWindowRemainingMs,
   getMonthEndTimestampMs,
   getNextMonthlyMilestone,
@@ -44,11 +51,17 @@ import {
 import { type GachaState, selectLowStarDuplicateBurnTargets } from "../engine/gacha";
 import { ConfirmBurnModal } from "./ConfirmBurnModal";
 
+export interface DailyClaimFeedback {
+  streakPayout: DailyStipendPayout;
+  unlockedMonthlyTiers: MonthlyPrizeTierDef[];
+}
+
 interface InventoryViewProps {
   state: GachaState;
   serverTimeOffsetMs: number;
   busyAction: string | null;
-  onClaimDaily: () => Promise<void>;
+  onClaimDaily: () => Promise<DailyClaimFeedback | null>;
+  onClaimVote: () => Promise<{ ticketsGranted: number; votesCount: number } | null>;
   onActivateWishlistCharm: () => Promise<void>;
   onBurnCards: (cardCodes: string[]) => Promise<AggregatedBurnPayout | null>;
   onOpenWorkshop: (cardCode: string) => void;
@@ -91,6 +104,7 @@ export function InventoryView({
   serverTimeOffsetMs,
   busyAction,
   onClaimDaily,
+  onClaimVote,
   onActivateWishlistCharm,
   onBurnCards,
   onOpenWorkshop,
@@ -99,7 +113,25 @@ export function InventoryView({
 }: InventoryViewProps) {
   const [tickNow, setTickNow] = useState(() => Date.now() + serverTimeOffsetMs);
   const [burnNotice, setBurnNotice] = useState<string | null>(null);
+  const [dailyNotice, setDailyNotice] = useState<DailyClaimFeedback | null>(null);
+  const [voteNotice, setVoteNotice] = useState<string | null>(null);
   const [confirmQuickBurnOpen, setConfirmQuickBurnOpen] = useState(false);
+
+  const handleClaimDailyClick = async () => {
+    const res = await onClaimDaily();
+    if (res) {
+      setDailyNotice(res);
+    }
+  };
+
+  const handleClaimVoteClick = async () => {
+    const res = await onClaimVote();
+    if (res) {
+      setVoteNotice(
+        `Vote recorded (#${res.votesCount})! Claimed +${res.ticketsGranted} Drop Ticket. Next vote unlocks in 12 hours.`
+      );
+    }
+  };
 
   const lowStarDupes = useMemo(
     () => selectLowStarDuplicateBurnTargets(state.cards),
@@ -119,7 +151,7 @@ export function InventoryView({
         .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
         .join(", ");
       setBurnNotice(
-        `Melted ${count} 1★–2★ duplicate card${count === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+        `Melted ${count} 1★–2★ duplicate card${count === 1 ? "" : "s"} for +${payout.gold} Gold${dustText ? `, ${dustText}` : ""}.`
       );
       setConfirmQuickBurnOpen(false);
     }
@@ -139,6 +171,12 @@ export function InventoryView({
       : 0;
   const dailyReady = dailyRemainingMs === 0;
 
+  const voteRemainingMs =
+    state.lastVoteAt !== null
+      ? Math.max(0, state.lastVoteAt + VOTE_COOLDOWN_MS - tickNow)
+      : 0;
+  const voteReady = voteRemainingMs === 0;
+
   const effectiveDailyStreak = computeEffectiveDailyStreak(
     state.dailyStreak,
     state.lastDailyAt,
@@ -149,15 +187,22 @@ export function InventoryView({
     state.lastDailyAt,
     tickNow
   );
-  const streakCycleProgress = getDailyStreakCycleProgress(effectiveDailyStreak);
+  const nextClaimStreakDay = computeNextDailyStreak(
+    state.dailyStreak,
+    state.lastDailyAt,
+    tickNow
+  );
+  const activeStreakTier =
+    effectiveDailyStreak > 0 ? getDailyStreakBonusTier(effectiveDailyStreak) : null;
+  const nextClaimPayout = calculateDailyStipendPayout(nextClaimStreakDay);
   const streakStatusCopy =
     effectiveDailyStreak > 0 && dailyReady
-      ? `Claim within ${formatCountdown(streakWindowRemainingMs)} to reach Day ${effectiveDailyStreak + 1}`
+      ? `Claim within ${formatCountdown(streakWindowRemainingMs)} for Day ${nextClaimStreakDay} (${formatStreakMultiplier(nextClaimPayout.multiplier)} bonus)`
       : effectiveDailyStreak > 0
-        ? `Streak active · Come back in ${formatCountdown(dailyRemainingMs)} for Day ${effectiveDailyStreak + 1}`
+        ? `Streak active · Come back in ${formatCountdown(dailyRemainingMs)} for Day ${nextClaimStreakDay} (${formatStreakMultiplier(nextClaimPayout.multiplier)})`
         : dailyReady
-          ? "Claim today's stipend to start your daily streak"
-          : `Next claim in ${formatCountdown(dailyRemainingMs)} starts Day 1`;
+          ? "Claim today's stipend to start your streak — consecutive days scale up to 2.5×"
+          : `Next claim in ${formatCountdown(dailyRemainingMs)} starts Day 1 (1.0×)`;
 
   const effectiveMonthly = computeEffectiveMonthlyProgress(
     state.monthlyMonthKey,
@@ -240,7 +285,7 @@ export function InventoryView({
             onClick={() => setConfirmQuickBurnOpen(true)}
             title={
               lowStarDupes.codes.length > 0
-                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
+                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g & Star Dust`
                 : "No unequipped 1★ or 2★ duplicate cards to melt (best copy of every character is always protected)"
             }
             aria-label={
@@ -309,26 +354,56 @@ export function InventoryView({
           </h2>
         </div>
 
-        {/* Real 24-Hour Daily Claim & Daily Streak Card */}
+        {/* Real 24-Hour Daily Claim & Progressive Daily Streak Multiplier Card */}
         <div className="flex flex-col gap-4 rounded-xl border border-[#282E40] bg-[#131722] p-4">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#3B2A30] bg-[#24151B]">
                 <Gift className="h-5 w-5 text-[#E04F5F]" aria-hidden="true" />
               </div>
-              <div className="space-y-0.5">
-                <h3 className="text-sm font-semibold text-[#F5F7FB]">Daily Collector Stipend</h3>
-                <p className="text-xs text-[#9AA3B5] tabular-nums">
-                  Grants +{DAILY_REWARD.gold} Gold, +{DAILY_REWARD.tickets} Drop Tickets, and +
-                  {DAILY_REWARD.ink_essence} Ink Essence once every 24 hours.
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[#F5F7FB]">Daily Collector Stipend</h3>
+                  <span
+                    data-testid="daily-streak-multiplier"
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                      nextClaimPayout.multiplier > 1
+                        ? "border-[#5E4722] bg-[#241B0E] text-[#F5D378]"
+                        : "border-[#2A3144] bg-[#101420] text-[#9AA3B5]"
+                    }`}
+                  >
+                    {dailyReady ? "Next" : "Upcoming"}: {formatStreakMultiplier(nextClaimPayout.multiplier)}
+                    {nextClaimPayout.bonusPercent > 0 ? ` (+${nextClaimPayout.bonusPercent}%)` : ""}
+                  </span>
+                </div>
+                <p
+                  data-testid="daily-next-payout"
+                  className="text-xs text-[#9AA3B5] tabular-nums"
+                >
+                  {nextClaimPayout.bonusPercent > 0 ? (
+                    <>
+                      Day {nextClaimPayout.streakDay} payout:{" "}
+                      <strong className="text-[#F5D378]">
+                        +{nextClaimPayout.total.gold.toLocaleString()} Gold
+                      </strong>
+                      {` (+${nextClaimPayout.bonus.gold} streak bonus)`}
+                    </>
+                  ) : (
+                    <>
+                      Base Day 1 payout: +{DAILY_REWARD.gold} Gold every 24h — consecutive daily
+                      claims scale up to <strong className="text-[#F5D378]">2.5× (625 Gold)</strong>{" "}
+                      on Day 7+.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
 
             <button
               type="button"
+              data-testid="claim-daily-btn"
               disabled={!dailyReady || busyAction === "daily"}
-              onClick={() => void onClaimDaily()}
+              onClick={() => void handleClaimDailyClick()}
               className={`inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 dailyReady
                   ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D] cursor-pointer"
@@ -338,7 +413,13 @@ export function InventoryView({
               {dailyReady ? (
                 <>
                   <Gift className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{busyAction === "daily" ? "Claiming..." : "Claim Daily Reward"}</span>
+                  <span>
+                    {busyAction === "daily"
+                      ? "Claiming..."
+                      : nextClaimPayout.multiplier > 1
+                        ? `Claim Daily (${formatStreakMultiplier(nextClaimPayout.multiplier)})`
+                        : "Claim Daily Reward"}
+                  </span>
                 </>
               ) : (
                 <>
@@ -351,70 +432,226 @@ export function InventoryView({
             </button>
           </div>
 
-          {/* Daily Streak Counter */}
+          {dailyNotice && (
+            <div
+              role="status"
+              data-testid="daily-claim-notice"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2F4A39] bg-[#122018] px-3.5 py-2.5 text-xs text-[#A5E8BC] tabular-nums"
+            >
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Claimed Day <strong>{dailyNotice.streakPayout.streakDay}</strong> stipend (
+                  <strong>{formatStreakMultiplier(dailyNotice.streakPayout.multiplier)}</strong>): +
+                  {dailyNotice.streakPayout.total.gold.toLocaleString()} Gold
+                  {dailyNotice.unlockedMonthlyTiers.length > 0
+                    ? ` + ${dailyNotice.unlockedMonthlyTiers.map((t) => t.name).join(", ")} Monthly Prize!`
+                    : "."}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setDailyNotice(null)}
+                className="font-semibold text-white underline-offset-4 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Daily Streak Counter & Progressive 7-Day Multiplier Ladder */}
           <div
             data-testid="daily-streak-counter"
-            className="flex flex-col gap-3 border-t border-[#1E2434] pt-3.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-3.5 border-t border-[#1E2434] pt-3.5"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
-                  effectiveDailyStreak > 0
-                    ? "border-[#4A3A22] bg-[#231B11] text-[#E8C568]"
-                    : "border-[#23293A] bg-[#0F131D] text-[#667085]"
-                }`}
-              >
-                <Flame className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B5]">
-                    Daily Streak
-                  </span>
-                  <span
-                    data-testid="daily-streak-value"
-                    className={`font-mono text-base font-bold tabular-nums ${
-                      effectiveDailyStreak > 0 ? "text-[#F5D378]" : "text-[#F5F7FB]"
-                    }`}
-                  >
-                    {effectiveDailyStreak} {effectiveDailyStreak === 1 ? "Day" : "Days"}
-                  </span>
-                  {state.bestDailyStreak > 0 && (
-                    <span
-                      data-testid="daily-streak-best"
-                      className="font-mono text-xs text-[#7E889E] tabular-nums"
-                    >
-                      Best: {state.bestDailyStreak}d
-                    </span>
-                  )}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                    effectiveDailyStreak > 0
+                      ? "border-[#4A3A22] bg-[#231B11] text-[#E8C568]"
+                      : "border-[#23293A] bg-[#0F131D] text-[#667085]"
+                  }`}
+                >
+                  <Flame className="h-4 w-4" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-[#8F99AC] tabular-nums">{streakStatusCopy}</p>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B5]">
+                      Daily Streak
+                    </span>
+                    <span
+                      data-testid="daily-streak-value"
+                      className={`font-mono text-base font-bold tabular-nums ${
+                        effectiveDailyStreak > 0 ? "text-[#F5D378]" : "text-[#F5F7FB]"
+                      }`}
+                    >
+                      {effectiveDailyStreak} {effectiveDailyStreak === 1 ? "Day" : "Days"}
+                    </span>
+                    {activeStreakTier && (
+                      <span className="font-mono text-xs font-semibold text-[#E8C568] tabular-nums">
+                        {formatStreakMultiplier(activeStreakTier.multiplier)}
+                        {activeStreakTier.isCap ? " MAX" : ""}
+                      </span>
+                    )}
+                    {state.bestDailyStreak > 0 && (
+                      <span
+                        data-testid="daily-streak-best"
+                        className="font-mono text-xs text-[#7E889E] tabular-nums"
+                      >
+                        Best: {state.bestDailyStreak}d
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#8F99AC] tabular-nums">{streakStatusCopy}</p>
+                </div>
               </div>
+
+              <span className="font-mono text-[11px] text-[#8F99AC] tabular-nums">
+                48h grace window · Max 2.5× at Day 7+
+              </span>
             </div>
 
             <div
-              className="flex items-center gap-2 shrink-0"
-              role="img"
-              aria-label={`Daily streak progress: ${streakCycleProgress} of ${DAILY_STREAK_CYCLE_DAYS} days`}
+              data-testid="daily-streak-multiplier-ladder"
+              className="grid grid-cols-4 gap-1.5 sm:grid-cols-7"
+              role="list"
+              aria-label="Progressive daily streak bonus multipliers"
             >
-              <div className="flex items-center gap-1">
-                {Array.from({ length: DAILY_STREAK_CYCLE_DAYS }, (_, idx) => {
-                  const filled = idx < streakCycleProgress;
-                  return (
+              {DAILY_STREAK_BONUS_TIERS.map((tier) => {
+                const payout = calculateDailyStipendPayout(tier.day);
+                const reached = effectiveDailyStreak >= tier.day;
+                const isNextTarget =
+                  (tier.isCap && nextClaimStreakDay >= tier.day) ||
+                  (!tier.isCap && nextClaimStreakDay === tier.day);
+
+                return (
+                  <div
+                    key={tier.day}
+                    role="listitem"
+                    title={`${tier.label} (${formatStreakMultiplier(tier.multiplier)}): +${payout.total.gold} Gold`}
+                    className={`flex flex-col items-center justify-center rounded-lg border px-2 py-2 text-center transition-colors ${
+                      isNextTarget && dailyReady
+                        ? "border-[#E04F5F] bg-[#24141C] text-white"
+                        : reached
+                          ? "border-[#5E4722] bg-[#20190F] text-[#F5D378]"
+                          : isNextTarget
+                            ? "border-[#3C4660] bg-[#161B2A] text-[#DCE4F2]"
+                            : "border-[#1D2333] bg-[#0F131D] text-[#788299]"
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] font-medium uppercase tracking-wide">
+                      {tier.isCap ? "D7+" : `D${tier.day}`}
+                    </span>
                     <span
-                      key={idx}
-                      className={`h-2 w-5 rounded-sm transition-colors ${
-                        filled ? "bg-[#E8C568]" : "bg-[#1D2333]"
+                      className={`mt-0.5 font-mono text-xs font-bold tabular-nums ${
+                        isNextTarget && dailyReady
+                          ? "text-[#FFD87A]"
+                          : reached
+                            ? "text-[#F5D378]"
+                            : "text-[#CBD3E3]"
                       }`}
-                    />
-                  );
-                })}
-              </div>
-              <span className="font-mono text-[11px] font-medium text-[#8F99AC] tabular-nums">
-                {streakCycleProgress}/{DAILY_STREAK_CYCLE_DAYS}
-              </span>
+                    >
+                      {formatStreakMultiplier(tier.multiplier)}
+                    </span>
+                    <span className="mt-0.5 font-mono text-[10px] text-[#8F99AC] tabular-nums">
+                      {payout.total.gold}g
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
+        </div>
+
+        {/* Vote for Drop Ticket (12h Cooldown — Only Free Source of Drop Tickets) */}
+        <div
+          data-testid="vote-reward-card"
+          className="flex flex-col gap-3 rounded-xl border border-[#243248] bg-[#111724] p-4"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#284560] bg-[#122030]">
+                <Ticket className="h-5 w-5 text-[#62C8F5]" aria-hidden="true" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-[#F5F7FB]">
+                    Vote for Drop Ticket
+                  </h3>
+                  <span className="font-mono text-[11px] font-semibold text-[#62C8F5] tabular-nums">
+                    +{VOTE_REWARD.tickets} Ticket / 12h
+                  </span>
+                  <span className="font-mono text-[11px] text-[#7E889E] tabular-nums">
+                    · Votes cast: {state.votesCount}
+                  </span>
+                </div>
+                <p className="text-xs text-[#9AA3B5]">
+                  Voting (<code className="font-mono text-[#D6DCE8]">k!vote</code> /{" "}
+                  <code className="font-mono text-[#D6DCE8]">/vote</code>) is the only free way to
+                  earn Drop Tickets. Extra Drop Tickets and Ink Essence are available in the{" "}
+                  <button
+                    type="button"
+                    onClick={onGoToShop}
+                    className="font-semibold text-[#F29CB8] underline-offset-4 hover:underline cursor-pointer"
+                  >
+                    Gem Store
+                  </button>
+                  .
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="claim-vote-btn"
+              disabled={!voteReady || busyAction === "vote"}
+              onClick={() => void handleClaimVoteClick()}
+              className={`inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                voteReady
+                  ? "bg-[#2374AB] text-white hover:bg-[#2C88C7] cursor-pointer"
+                  : "border border-[#252B3B] bg-[#0F121A] text-[#8F99AC] cursor-not-allowed"
+              }`}
+            >
+              {voteReady ? (
+                <>
+                  <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {busyAction === "vote"
+                      ? "Recording Vote..."
+                      : `Vote & Claim +${VOTE_REWARD.tickets} Ticket`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="font-mono tabular-nums">
+                    Next Vote in {formatCountdown(voteRemainingMs)}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {voteNotice && (
+            <div
+              role="status"
+              data-testid="vote-claim-notice"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#23435C] bg-[#101F2E] px-3.5 py-2.5 text-xs text-[#9FD6FF]"
+            >
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{voteNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setVoteNotice(null)}
+                className="font-semibold text-white underline-offset-4 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Monthly Daily Prize Milestones (10 Master -> 20 Supreme -> 30 Extra Supreme) */}
@@ -573,7 +810,8 @@ export function InventoryView({
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
-            Burn cards in Collection to extract Star Dust &amp; Ink Essence
+            Burn cards in Collection for Star Dust &amp; Gold · Ink Essence is exclusive to the Gem
+            Exchange
           </span>
         </div>
 

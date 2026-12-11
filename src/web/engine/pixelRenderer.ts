@@ -13,6 +13,14 @@ import {
   applyMattePaperGrainOverlay,
   applyPainterlyArtworkPass,
 } from "./painterlyPost";
+import {
+  type FrameTransitionMode,
+  computeFrameTransitionEnvelope,
+} from "./frameEffects";
+import {
+  type SharedCanvas2DContext,
+  drawFrameTransitionOverlay,
+} from "./frameTransitionDraw";
 import { drawCharacterBackground } from "./pixelSprites";
 import { getLoadedArtwork } from "./spriteCache";
 
@@ -858,6 +866,13 @@ function drawRefinedAura(
   ctx.restore();
 }
 
+export interface FrameTransitionRenderState {
+  fromFrame: FrameId;
+  toFrame: FrameId;
+  mode: FrameTransitionMode;
+  progress: number;
+}
+
 export interface RenderPixelCardOptions {
   card: OwnedCard;
   wishlistCount: number;
@@ -865,6 +880,7 @@ export interface RenderPixelCardOptions {
   rosterArtUrls?: Readonly<Record<string, string>>;
   rosterArtCrops?: Readonly<Record<string, ArtCropConfig>>;
   timeSec?: number;
+  frameTransition?: FrameTransitionRenderState | null;
 }
 
 // Cached static 600x840 card base composites (art + painterly texture pass + vignette + frame + typography)
@@ -1029,7 +1045,15 @@ export function renderPixelCard(
   ctx: CanvasRenderingContext2D,
   options: RenderPixelCardOptions
 ): void {
-  const { card, wishlistCount, isWishlisted, rosterArtUrls, rosterArtCrops, timeSec = 0 } = options;
+  const {
+    card,
+    wishlistCount,
+    isWishlisted,
+    rosterArtUrls,
+    rosterArtCrops,
+    timeSec = 0,
+    frameTransition = null,
+  } = options;
   const morph = getMorphById(card.cosmetics.morph);
 
   ctx.save();
@@ -1037,20 +1061,73 @@ export function renderPixelCard(
   traceRoundedRect(ctx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
   ctx.clip();
 
-  const base = getOrBuildBaseComposite(
-    card,
-    wishlistCount,
-    isWishlisted,
-    rosterArtUrls,
-    rosterArtCrops
-  );
-  if (base) {
-    ctx.drawImage(base, 0, 0);
-  }
+  if (frameTransition && frameTransition.progress < 1) {
+    const env = computeFrameTransitionEnvelope(frameTransition.progress, frameTransition.mode);
+    const fromCard: OwnedCard =
+      card.cosmetics.frame === frameTransition.fromFrame
+        ? card
+        : { ...card, cosmetics: { ...card.cosmetics, frame: frameTransition.fromFrame } };
+    const toCard: OwnedCard =
+      card.cosmetics.frame === frameTransition.toFrame
+        ? card
+        : { ...card, cosmetics: { ...card.cosmetics, frame: frameTransition.toFrame } };
 
-  // Lightweight dynamic overlays: 5★ top glint, #1-#9 gold sparkle, and subtle animated aura
-  drawDynamicSparkleAndRimGlint(ctx, card, timeSec);
-  drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);
+    if (env.frameBlend < 0.999) {
+      const fromBase = getOrBuildBaseComposite(
+        fromCard,
+        wishlistCount,
+        isWishlisted,
+        rosterArtUrls,
+        rosterArtCrops
+      );
+      if (fromBase) {
+        ctx.globalAlpha = 1;
+        ctx.drawImage(fromBase, 0, 0);
+      }
+    }
+
+    if (env.frameBlend > 0.001) {
+      const toBase = getOrBuildBaseComposite(
+        toCard,
+        wishlistCount,
+        isWishlisted,
+        rosterArtUrls,
+        rosterArtCrops
+      );
+      if (toBase) {
+        ctx.globalAlpha = env.frameBlend;
+        ctx.drawImage(toBase, 0, 0);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    drawDynamicSparkleAndRimGlint(ctx, toCard, timeSec);
+    drawRefinedAura(ctx, toCard.cosmetics.aura, morph, timeSec);
+
+    const effectFrameId: FrameId =
+      frameTransition.mode === "remove" ? frameTransition.fromFrame : frameTransition.toFrame;
+    drawFrameTransitionOverlay(
+      ctx as unknown as SharedCanvas2DContext,
+      effectFrameId,
+      frameTransition.mode,
+      frameTransition.progress
+    );
+  } else {
+    const base = getOrBuildBaseComposite(
+      card,
+      wishlistCount,
+      isWishlisted,
+      rosterArtUrls,
+      rosterArtCrops
+    );
+    if (base) {
+      ctx.drawImage(base, 0, 0);
+    }
+
+    // Lightweight dynamic overlays: 5★ top glint, #1-#9 gold sparkle, and subtle animated aura
+    drawDynamicSparkleAndRimGlint(ctx, card, timeSec);
+    drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);
+  }
 
   ctx.restore();
 }

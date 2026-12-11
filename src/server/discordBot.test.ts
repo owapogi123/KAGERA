@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CARD_H, CARD_W, renderSingleCardPng, renderTripleDropSpreadPng } from "../render";
+import {
+  CARD_H,
+  CARD_W,
+  FRAME_GIF_H,
+  FRAME_GIF_W,
+  renderSingleCardPng,
+  renderTripleDropSpreadPng,
+} from "../render";
 import { CHARACTERS } from "../web/data/characters";
-import { DAILY_COOLDOWN_MS } from "../web/engine/economy";
+import { DAILY_COOLDOWN_MS, VOTE_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
   DROP_CONTEST_WINDOW_MS,
@@ -29,6 +36,8 @@ import {
   handleResolveDropContest,
   handleUseFrameButton,
   handleViewCommand,
+  handleVoteButton,
+  handleVoteCommand,
   handleWishlistSelectMenu,
   handleWorkerInfoCommand,
   matchFrameOption,
@@ -42,6 +51,7 @@ import {
   getCardByCode,
   getCharacterWishlistCountFromDb,
   getFullState,
+  purchaseGemPackTx,
   purchaseShopItemTx,
   updateRosterArtTx,
   updateRosterCropTx,
@@ -62,7 +72,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 33 required KAGERA slash commands", () => {
+test("registers all 34 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "aura",
@@ -95,6 +105,7 @@ test("registers all 33 required KAGERA slash commands", () => {
     "useframe",
     "userinfo",
     "view",
+    "vote",
     "wishlist",
     "work",
     "workerinfo",
@@ -144,7 +155,7 @@ test("new Discord user starts cleanly with 0 items and 0 cards on /inventory and
   db.close();
 });
 
-test("/daily awards real Gold, Tickets, and Ink and enforces 24-hour cooldown", () => {
+test("/daily awards real Gold with streak multiplier, zero free Tickets/Ink/Gems, and enforces 24-hour cooldown", () => {
   const db = openKageraDatabase(":memory:");
   const userId = "111222333444555666";
   const t0 = 1_700_000_000_000;
@@ -155,13 +166,62 @@ test("/daily awards real Gold, Tickets, and Ink and enforces 24-hour cooldown", 
 
   const state = getFullState(db, userId, t0);
   assert.equal(state.inventory.gold, 250);
-  assert.equal(state.inventory.tickets, 3);
-  assert.equal(state.inventory.ink_essence, 15);
+  assert.equal(state.inventory.tickets, 0);
+  assert.equal(state.inventory.ink_essence, 0);
+  assert.equal(state.inventory.gems, 0);
 
   const second = handleDailyCommand(db, userId, t0 + 60_000);
   assert.equal(second.ephemeral, true);
   assert.equal(second.embed.toJSON().title, "Daily On Cooldown");
   assert.match(second.embed.toJSON().description ?? "", /23h 59m/);
+
+  // Consecutive Day 2 claim grants 1.2x progressive streak multiplier (+300g, 0 tickets, 0 ink)
+  const day2 = handleDailyCommand(db, userId, t0 + DAILY_COOLDOWN_MS);
+  assert.equal(day2.ephemeral, undefined);
+  assert.match(day2.embed.toJSON().description ?? "", /1\.2×/);
+  const day2State = getFullState(db, userId, t0 + DAILY_COOLDOWN_MS);
+  assert.equal(day2State.inventory.gold, 250 + 300);
+  assert.equal(day2State.inventory.tickets, 0);
+  assert.equal(day2State.inventory.ink_essence, 0);
+
+  db.close();
+});
+
+test("/vote and k!vote award +1 Drop Ticket via Vote Claim button and enforce 12h cooldown", async () => {
+  const db = openKageraDatabase(":memory:");
+  const userId = "111222333444555777";
+  const strangerId = "111222333444555888";
+  const t0 = 1_700_000_000_000;
+
+  assert.deepEqual(parsePrefixCommand("k!vote"), { command: "vote" });
+  assert.deepEqual(parsePrefixCommand("k!vt"), { command: "vote" });
+
+  const votePrompt = handleVoteCommand(db, userId, t0);
+  assert.match(votePrompt.embed.toJSON().title ?? "", /Vote for KAGERA/);
+  assert.equal(votePrompt.buttons?.length, 1);
+
+  // Stranger cannot claim another user's vote button
+  const strangerRes = handleVoteButton(db, strangerId, votePrompt.buttons![0].customId, t0 + 100);
+  assert.equal(strangerRes.ok, false);
+
+  // Owner claims +1 Drop Ticket
+  const claimRes = handleVoteButton(db, userId, votePrompt.buttons![0].customId, t0 + 200);
+  assert.equal(claimRes.ok, true);
+  assert.equal(claimRes.reply?.embed.toJSON().title, "🗳️ Vote Reward Claimed!");
+  assert.equal(getFullState(db, userId, t0 + 200).inventory.tickets, 1);
+  assert.equal(getFullState(db, userId, t0 + 200).votesCount, 1);
+
+  // Re-running k!vote during 12h cooldown shows countdown with no active claim button
+  const cooldownReply = await handlePrefixMessage(db, userId, "k!vt", { now: t0 + 60_000 });
+  assert.ok(cooldownReply);
+  assert.equal(cooldownReply.buttons, undefined);
+  assert.match(cooldownReply.embed.toJSON().description ?? "", /11h 59m/);
+
+  // After 12h, voting succeeds again
+  const readyPrompt = handleVoteCommand(db, userId, t0 + 200 + VOTE_COOLDOWN_MS);
+  const claimRes2 = handleVoteButton(db, userId, readyPrompt.buttons![0].customId, t0 + 200 + VOTE_COOLDOWN_MS);
+  assert.equal(claimRes2.ok, true);
+  assert.equal(getFullState(db, userId, t0 + 200 + VOTE_COOLDOWN_MS).inventory.tickets, 2);
 
   db.close();
 });
@@ -269,9 +329,11 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   assert.equal(strangerBurn.ephemeral, true);
   assert.match(strangerBurn.embed.toJSON().description ?? "", /not found in your collection/i);
 
-  // Give owner earned daily gold (2 days) to purchase a Frame and equip it on card 1
+  // Give owner earned daily gold (2 days) + Gems->Ink to purchase a Frame and equip it on card 1
   handleDailyCommand(db, ownerId, t0);
   handleDailyCommand(db, ownerId, t0 + 86_400_000 + 1000);
+  purchaseGemPackTx(db, ownerId, "gem_pack_starter", t0 + 86_400_000 + 1200);
+  purchaseShopItemTx(db, ownerId, "buy_ink_small", t0 + 86_400_000 + 1500);
   const shopFrame = purchaseShopItemTx(
     db,
     ownerId,
@@ -493,11 +555,12 @@ test("/view accurately distinguishes 5★ Polished Mint from 5★ Natural Mint a
   assert.equal(claim.claimedCard!.stars, 4);
   assert.equal(claim.claimedCard!.isNaturalMint, false);
 
-  // Burn enough 4★ cards + claim dailies to earn genuine 4★ Star Dust, Gold & Ink for 4★ -> 5★ upgrade
-  // Give 4 dailies over 4 days (1000 Gold, 60 Ink) and burn 5 genuine 4★ cards from additional drops
+  // Burn enough 4★ cards + claim dailies (Gold) + buy Gems->Ink for 4★ -> 5★ upgrade
   for (let d = 0; d < 4; d++) {
     handleDailyCommand(db, userId, t0 + d * 86_400_000);
   }
+  purchaseGemPackTx(db, userId, "gem_pack_collector", t0 + 500);
+  purchaseShopItemTx(db, userId, "buy_ink_bundle", t0 + 600);
   for (let i = 1; i <= 5; i++) {
     const extraDrop = await handleDropCommand(db, userId, {
       now: t0 + i * 3_600_000,
@@ -589,13 +652,13 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   assert.ok(invPrefix);
   const invDesc = invPrefix.embed.toJSON().description ?? "";
   assert.match(invDesc, /🪙 \*\*Gold\*\* — `250`/);
-  assert.match(invDesc, /🎟️ \*\*Tickets\*\* — `3`/);
+  assert.match(invDesc, /🎟️ \*\*Tickets\*\* — `0`/);
   assert.match(invDesc, /💎 \*\*Gems\*\* — `0`/);
   assert.equal(invPrefix.buttons?.length, 4);
 
   const matTab = await handlePrefixMessage(db, userId, "k!i materials", { now: t0 + 1000 });
   assert.ok(matTab);
-  assert.match(matTab.embed.toJSON().description ?? "", /🖋️ \*\*Ink Essence\*\* — `15`/);
+  assert.match(matTab.embed.toJSON().description ?? "", /No upgrade materials yet/);
 
   // k!d drops 3 cards with Claim buttons and spread PNG
   const dropPrefix = await handlePrefixMessage(db, userId, "k!d", {
@@ -1605,6 +1668,21 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.equal(claim.ok, true);
   const code = claim.claimedCard!.code;
 
+function readGifInfo(buf: Buffer): { header: string; width: number; height: number; frameCount: number } {
+  const header = buf.subarray(0, 6).toString("ascii");
+  assert.equal(header, "GIF89a", "attachment must start with GIF89a header");
+  const width = buf.readUInt16LE(6);
+  const height = buf.readUInt16LE(8);
+  let frameCount = 0;
+  for (let i = 0; i < buf.length - 3; i += 1) {
+    // Graphic Control Extension introducer (0x21, 0xF9, 0x04) marks each animated GIF frame
+    if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 0x04) {
+      frameCount += 1;
+    }
+  }
+  return { header, width, height, frameCount };
+}
+
   // 1. kframe previews an unowned frame with a 1-letter typo ("corner bracker collector slab")
   const previewUnowned = await handlePrefixMessage(
     db,
@@ -1615,9 +1693,11 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.ok(previewUnowned);
   assert.equal(previewUnowned.embed.toJSON().title, "🖼️ Frame Preview — Corner Bracket Collector Slab");
   assert.ok(previewUnowned.attachment);
-  const previewDims = readPngDimensions(previewUnowned.attachment.buffer);
-  assert.equal(previewDims.width, CARD_W);
-  assert.equal(previewDims.height, CARD_H);
+  assert.match(previewUnowned.attachment.filename, /\.gif$/);
+  const previewGif = readGifInfo(previewUnowned.attachment.buffer);
+  assert.equal(previewGif.width, FRAME_GIF_W);
+  assert.equal(previewGif.height, FRAME_GIF_H);
+  assert.ok(previewGif.frameCount >= 12, `expected animated preview GIF with >=12 frames, got ${previewGif.frameCount}`);
   assert.equal(previewUnowned.buttons, undefined, "preview should not attach apply buttons");
   assert.match(previewUnowned.embed.toJSON().description ?? "", /Not in your inventory yet/);
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
@@ -1639,7 +1719,7 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.match(previewOwned.embed.toJSON().description ?? "", new RegExp(`kuf ${code} bracket`));
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
 
-  // 3. kuf shows Apply Frame / Cancel confirmation buttons with a 600x840 preview
+  // 3. kuf shows Apply Frame / Cancel confirmation buttons with an animated preview GIF
   const confirmPrompt = await handlePrefixMessage(db, player, `kuf ${code} corner bracker`, {
     now: t0 + 2500,
     allowRemoteAutoFetch: false,
@@ -1647,6 +1727,8 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.ok(confirmPrompt);
   assert.equal(confirmPrompt.embed.toJSON().title, "🖼️ Confirm Apply Frame");
   assert.ok(confirmPrompt.attachment);
+  assert.match(confirmPrompt.attachment.filename, /\.gif$/);
+  assert.ok(readGifInfo(confirmPrompt.attachment.buffer).frameCount >= 12);
   assert.equal(confirmPrompt.buttons?.length, 2);
   assert.equal(confirmPrompt.buttons?.[0].label, "Apply Frame");
   assert.equal(confirmPrompt.buttons?.[1].label, "Cancel");
@@ -1669,7 +1751,7 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.equal(cancelled.reply?.embed.toJSON().title, "Frame Action Cancelled");
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
 
-  // Clicking Apply Frame equips the frame onto the card and returns the final 600x840 image
+  // Clicking Apply Frame equips the frame onto the card and returns an animated celebratory apply GIF
   const applied = await handleUseFrameButton(db, player, confirmPrompt.buttons![0].customId, {
     now: t0 + 2800,
     allowRemoteAutoFetch: false,
@@ -1677,6 +1759,11 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   assert.equal(applied.ok, true);
   assert.equal(applied.reply?.embed.toJSON().title, "🖼️ Frame Applied!");
   assert.ok(applied.reply?.attachment);
+  assert.match(applied.reply.attachment.filename, /\.gif$/);
+  const appliedGif = readGifInfo(applied.reply.attachment.buffer);
+  assert.equal(appliedGif.width, FRAME_GIF_W);
+  assert.equal(appliedGif.height, FRAME_GIF_H);
+  assert.ok(appliedGif.frameCount >= 16, `expected celebratory apply GIF with >=16 frames, got ${appliedGif.frameCount}`);
   const afterApply = getCardByCode(db, code);
   assert.ok(afterApply?.card.frameInstanceId);
   assert.equal(afterApply?.card.cosmetics.frame, "arcade_cabinet");
@@ -1695,6 +1782,9 @@ test("k!frame / kframe previews any frame (with typo tolerance) without consumin
   });
   assert.equal(removed.ok, true);
   assert.equal(removed.reply?.embed.toJSON().title, "🖼️ Frame Removed");
+  assert.ok(removed.reply?.attachment);
+  assert.match(removed.reply.attachment.filename, /\.gif$/);
+  assert.ok(readGifInfo(removed.reply.attachment.buffer).frameCount >= 12);
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
   assert.equal(getFullState(db, player, t0 + 3200).inventory.swap_orb, 0);
 

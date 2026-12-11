@@ -12,10 +12,12 @@ import {
   burnCardsTx,
   claimDailyReward,
   claimDropSlotTx,
+  claimVoteRewardTx,
   getFullState,
   performSinglePullTx,
   performThreeCardDropTx,
   performWorkTx,
+  purchaseGemPackTx,
   purchaseShopItemTx,
   setAllRemindersTx,
   startMinigameTx,
@@ -70,6 +72,15 @@ export function createEconomyRouter(db: KageraDatabase): Router {
   router.post("/daily", (_req, res) => {
     try {
       const result = claimDailyReward(db, DEFAULT_PLAYER_ID);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/vote", (_req, res) => {
+    try {
+      const result = claimVoteRewardTx(db, DEFAULT_PLAYER_ID);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);
@@ -164,6 +175,16 @@ export function createEconomyRouter(db: KageraDatabase): Router {
     try {
       const shopItemId = typeof req.body?.shopItemId === "string" ? req.body.shopItemId : "";
       const result = purchaseShopItemTx(db, DEFAULT_PLAYER_ID, shopItemId);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/shop/gems/checkout", (req, res) => {
+    try {
+      const packId = typeof req.body?.packId === "string" ? req.body.packId : "";
+      const result = purchaseGemPackTx(db, DEFAULT_PLAYER_ID, packId);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);

@@ -23,12 +23,14 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       last_grab_at INTEGER,
       last_work_at INTEGER,
       last_minigame_at INTEGER,
+      last_vote_at INTEGER,
       wishlist_charm_until INTEGER,
       drops_count INTEGER NOT NULL DEFAULT 0,
       grabs_count INTEGER NOT NULL DEFAULT 0,
       burns_count INTEGER NOT NULL DEFAULT 0,
       works_count INTEGER NOT NULL DEFAULT 0,
       minigames_won INTEGER NOT NULL DEFAULT 0,
+      votes_count INTEGER NOT NULL DEFAULT 0,
       daily_streak INTEGER NOT NULL DEFAULT 0,
       best_daily_streak INTEGER NOT NULL DEFAULT 0,
       monthly_daily_month TEXT,
@@ -205,6 +207,18 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (owner_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS gem_orders (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      pack_id TEXT NOT NULL,
+      gems_granted INTEGER NOT NULL CHECK (gems_granted >= 1),
+      amount_usd_cents INTEGER NOT NULL CHECK (amount_usd_cents >= 1),
+      currency TEXT NOT NULL DEFAULT 'USD',
+      status TEXT NOT NULL DEFAULT 'completed',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
     CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
@@ -213,6 +227,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     CREATE INDEX IF NOT EXISTS idx_market_status ON market_listings(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_market_card ON market_listings(card_code, status);
     CREATE INDEX IF NOT EXISTS idx_drop_attempts_slot ON active_drop_slot_attempts(drop_owner_id, slot_index, card_code, attempted_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_gem_orders_user ON gem_orders(user_id, created_at DESC);
   `);
 
   // Safe migrations for existing kagera.db files created before grab/work/minigame timers
@@ -260,6 +275,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!userCols.has("monthly_claimed_tiers")) {
     db.exec(`ALTER TABLE users ADD COLUMN monthly_claimed_tiers TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!userCols.has("last_vote_at")) {
+    db.exec(`ALTER TABLE users ADD COLUMN last_vote_at INTEGER`);
+  }
+  if (!userCols.has("votes_count")) {
+    db.exec(`ALTER TABLE users ADD COLUMN votes_count INTEGER NOT NULL DEFAULT 0`);
   }
 
   const cardCols = new Set(

@@ -1,5 +1,5 @@
 import { EmbedBuilder } from "discord.js";
-import { renderSingleCardPng } from "../render";
+import { renderFrameTransitionGif } from "../render";
 import { getCharacterById } from "../web/data/characters";
 import {
   AURAS,
@@ -11,9 +11,12 @@ import {
   type MorphId,
 } from "../web/data/cosmetics";
 import { isOgCode } from "../web/engine/codes";
+import type { FrameTransitionMode } from "../web/engine/frameEffects";
 import {
   type AggregatedBurnPayout,
   type DustSlug,
+  GEM_STORE_PACKS,
+  type GemStorePackDef,
   ITEM_CATALOG_MAP,
   type ItemSlug,
   JOB_BOARD_SLOT_COUNT,
@@ -81,7 +84,7 @@ export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
 export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
 
-export type ShopSectionTab = "frames" | "consumables" | "boosters";
+export type ShopSectionTab = "gems" | "gem_shop" | "frames" | "consumables" | "boosters";
 
 const EMBED_COLOR_PRIMARY = 0xe04f5f;
 const EMBED_COLOR_GOLD = 0xf5c84c;
@@ -782,9 +785,11 @@ export function handleTradeButton(
 
 function buildShopTabButtons(userId: string, active: ShopSectionTab): DiscordButtonSpec[] {
   const tabs: { id: ShopSectionTab; label: string }[] = [
+    { id: "gems", label: "💎 Gems ($)" },
+    { id: "gem_shop", label: "🎟️ Ink & Tickets" },
     { id: "frames", label: "Frames" },
-    { id: "consumables", label: "Vials & Scrolls" },
-    { id: "boosters", label: "Boosters & Tickets" },
+    { id: "consumables", label: "Vials & Orbs" },
+    { id: "boosters", label: "Boosters" },
   ];
   return tabs.map((t) => ({
     customId: `${SHOP_TAB_PREFIX}:${userId}:${t.id}`,
@@ -800,33 +805,85 @@ function formatShopCosts(item: ShopItemDef): string {
     .join(" + ");
 }
 
+function matchGemPack(rawQuery: string): GemStorePackDef | null {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return null;
+  const exact = GEM_STORE_PACKS.find(
+    (pack) => pack.id.toLowerCase() === q || pack.name.toLowerCase() === q
+  );
+  if (exact) return exact;
+  if (q === "gem" || q === "gems" || q === "gem pack") {
+    return GEM_STORE_PACKS[0];
+  }
+  return (
+    GEM_STORE_PACKS.find(
+      (pack) =>
+        pack.name.toLowerCase().includes(q) ||
+        pack.id.toLowerCase().includes(q) ||
+        `${pack.gems} gems`.includes(q) ||
+        pack.priceUsdLabel.toLowerCase() === q
+    ) ?? null
+  );
+}
+
 export function handleShopCommand(
   db: KageraDatabase,
   userId: string,
-  section: ShopSectionTab = "boosters",
+  section: ShopSectionTab = "gems",
   now: number = Date.now()
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
+  const balanceLine = `Your Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 💎 **${state.inventory.gems.toLocaleString()} Gems** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink** · 🎟️ **${state.inventory.tickets.toLocaleString()} Tickets**`;
+
+  if (section === "gems") {
+    const storeUrl = process.env.KAGERA_STORE_URL?.trim();
+    const packLines = GEM_STORE_PACKS.map((pack) => {
+      const badge = pack.bonusLabel ? ` *(${pack.bonusLabel})*` : "";
+      return `• 💎 **${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel} USD\`${badge}\n  ${pack.description}`;
+    });
+    const checkoutHint = storeUrl
+      ? `Purchase Gems with real money (USD) at ${storeUrl}`
+      : "Purchase Gems with real money (USD) in the **KAGERA Web Shop → Gem Store**.";
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_GOLD)
+      .setTitle("💎 KAGERA Shop · Gem Store (Real Money · USD)")
+      .setDescription(
+        `${balanceLine}\n\n${packLines.join("\n\n")}\n\n💳 ${checkoutHint}\nℹ️ *Ink Essence is Gems-only. Drop Tickets come only from \`k!vote\` (every 12h) or Gems.*`
+      )
+      .setFooter({ text: "Switch to 🎟️ Ink & Tickets to spend Gems, or run k!vote for a free Drop Ticket." });
+
+    return {
+      embed,
+      buttons: buildShopTabButtons(userId, section),
+    };
+  }
+
   const items = SHOP_CATALOG.filter((item) => item.section === section);
   const sectionLabel =
-    section === "frames"
-      ? "Collector Frames"
-      : section === "consumables"
-        ? "Morph Vials, Aura Scrolls & Swap Orbs"
-        : "Drop Passes, Charms & Tickets";
+    section === "gem_shop"
+      ? "Ink Essence & Drop Tickets (Gems Only)"
+      : section === "frames"
+        ? "Collector Frames"
+        : section === "consumables"
+          ? "Morph Vials, Aura Scrolls & Swap Orbs"
+          : "Drop Passes & Wishlist Charms";
 
   const lines = items.map(
     (item) =>
       `• **${item.name}** — \`${formatShopCosts(item)}\`\n  ${item.description}\n  Buy: \`k!buy ${item.id}\``
   );
 
+  const footerNote =
+    section === "gem_shop"
+      ? "Ink Essence is Gems-only · Drop Tickets can also be earned free via k!vote every 12h."
+      : "Run k!buy <item name or id> to purchase immediately.";
+
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
     .setTitle(`🛒 KAGERA Shop · ${sectionLabel}`)
-    .setDescription(
-      `Your Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**\n\n${lines.join("\n\n")}`
-    )
-    .setFooter({ text: "Run k!buy <item name or id> to purchase immediately." });
+    .setDescription(`${balanceLine}\n\n${lines.join("\n\n")}`)
+    .setFooter({ text: footerNote });
 
   return {
     embed,
@@ -842,7 +899,15 @@ export function handleShopTabButton(
   const parts = customId.split(":");
   if (parts.length !== 3 || parts[0] !== SHOP_TAB_PREFIX) return null;
   const [, userId, rawTab] = parts;
-  if (rawTab !== "frames" && rawTab !== "consumables" && rawTab !== "boosters") return null;
+  if (
+    rawTab !== "gems" &&
+    rawTab !== "gem_shop" &&
+    rawTab !== "frames" &&
+    rawTab !== "consumables" &&
+    rawTab !== "boosters"
+  ) {
+    return null;
+  }
   return handleShopCommand(db, userId, rawTab, now);
 }
 
@@ -853,6 +918,12 @@ function matchShopItem(rawQuery: string): ShopItemDef | null {
     (item) => item.id.toLowerCase() === q || item.name.toLowerCase() === q
   );
   if (exact) return exact;
+  if (q === "ink" || q === "ink essence" || q === "essence") {
+    return SHOP_CATALOG.find((item) => item.id === "buy_ink_small") ?? null;
+  }
+  if (q === "ticket" || q === "tickets" || q === "drop ticket") {
+    return SHOP_CATALOG.find((item) => item.id === "buy_ticket_single") ?? null;
+  }
   return (
     SHOP_CATALOG.find(
       (item) =>
@@ -868,6 +939,23 @@ export function handleBuyCommand(
   rawQuery: string,
   now: number = Date.now()
 ): DiscordCommandReply {
+  const gemPack = matchGemPack(rawQuery);
+  if (gemPack) {
+    const storeUrl = process.env.KAGERA_STORE_URL?.trim();
+    const checkoutNote = storeUrl
+      ? `Complete real-money checkout (${gemPack.priceUsdLabel} USD) at: ${storeUrl}`
+      : `Complete real-money checkout (**${gemPack.priceUsdLabel} USD**) inside the **KAGERA Web Shop → Gem Store**.`;
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_GOLD)
+        .setTitle(`💎 Real-Money Checkout · ${gemPack.name}`)
+        .setDescription(
+          `**${gemPack.gems.toLocaleString()} Gems** costs **${gemPack.priceUsdLabel} USD** (real money) and cannot be claimed for free in chat.\n\n💳 ${checkoutNote}`
+        )
+        .setFooter({ text: "Once Gems are credited, spend them in k!shop gem_shop for Ink Essence or Drop Tickets." }),
+    };
+  }
+
   const matched = matchShopItem(rawQuery);
   if (!matched) {
     return errReply(
@@ -878,14 +966,14 @@ export function handleBuyCommand(
   try {
     const { state, createdInstanceId } = purchaseShopItemTx(db, userId, matched.id, now);
     const extra = createdInstanceId
-      ? `\nMinted physical frame instance \`${createdInstanceId}\` — equip it with \`k!frame <code>\`.`
+      ? `\nMinted physical frame instance \`${createdInstanceId}\` — equip it with \`k!useframe <code>\`.`
       : "";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
         .setTitle("🛒 Purchase Complete")
         .setDescription(
-          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`!${extra}\n\nRemaining Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink**`
+          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`!${extra}\n\nRemaining Balance: 🪙 **${state.inventory.gold.toLocaleString()} Gold** · 💎 **${state.inventory.gems.toLocaleString()} Gems** · 🖋️ **${state.inventory.ink_essence.toLocaleString()} Ink** · 🎟️ **${state.inventory.tickets.toLocaleString()} Tickets**`
         ),
     };
   } catch (err) {
@@ -1058,13 +1146,16 @@ function formatShopCostForFrame(frameId: FrameId): string | null {
     .join(" + ");
 }
 
-async function renderCardWithFrameOverride(
+async function renderCardFrameTransitionAttachment(
   db: KageraDatabase,
   card: OwnedCard,
   ownerId: string,
   wishlistCount: number,
   isOwnerWishlisted: boolean,
-  frameId: FrameId,
+  fromFrame: FrameId,
+  toFrame: FrameId,
+  mode: FrameTransitionMode,
+  label: string,
   options: { allowRemoteAutoFetch?: boolean } = {}
 ): Promise<{ buffer: Buffer; filename: string }> {
   const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, ownerId);
@@ -1077,26 +1168,20 @@ async function renderCardWithFrameOverride(
     { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
   );
 
-  const previewCard: OwnedCard = {
-    ...card,
-    cosmetics: {
-      ...card.cosmetics,
-      frame: frameId,
-    },
-  };
-
-  const buffer = await renderSingleCardPng({
-    card: previewCard,
+  const buffer = await renderFrameTransitionGif({
+    card,
     wishlistCount,
     isWishlisted: isOwnerWishlisted,
     artwork: resolved.artwork,
     crop: resolved.crop,
-    timeSec: 1.1,
+    fromFrame,
+    toFrame,
+    mode,
   });
 
   return {
     buffer,
-    filename: `kagera-frame-${card.code}-${frameId}.png`,
+    filename: `kagera-frame-${label}-${card.code}-${toFrame}.gif`,
   };
 }
 
@@ -1200,13 +1285,16 @@ export async function handleFrameCommand(
     }
   }
 
-  const attachment = await renderCardWithFrameOverride(
+  const attachment = await renderCardFrameTransitionAttachment(
     db,
     existing.card,
     existing.ownerId,
     existing.wishlistCount,
     existing.isOwnerWishlisted,
+    existing.card.cosmetics.frame,
     matchedFrame.id,
+    "preview",
+    "preview",
     { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
   );
 
@@ -1290,13 +1378,16 @@ export async function handleUseFrameCommand(
 
     const currentFrameDef =
       FRAMES.find((f) => f.id === existing.card.cosmetics.frame) ?? FRAMES[0];
-    const attachment = await renderCardWithFrameOverride(
+    const attachment = await renderCardFrameTransitionAttachment(
       db,
       existing.card,
       existing.ownerId,
       existing.wishlistCount,
       existing.isOwnerWishlisted,
+      existing.card.cosmetics.frame,
       "common_silver",
+      "remove",
+      "remove-preview",
       { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
     );
 
@@ -1381,13 +1472,16 @@ export async function handleUseFrameCommand(
     );
   }
 
-  const attachment = await renderCardWithFrameOverride(
+  const attachment = await renderCardFrameTransitionAttachment(
     db,
     existing.card,
     existing.ownerId,
     existing.wishlistCount,
     existing.isOwnerWishlisted,
+    existing.card.cosmetics.frame,
     targetFrameDef.id,
+    "preview",
+    "confirm",
     { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
   );
 
@@ -1458,6 +1552,9 @@ export async function handleUseFrameButton(
   }
 
   try {
+    const previousFrameId: FrameId =
+      getCardByCode(db, parsed.cardCode)?.card.cosmetics.frame ?? "common_silver";
+
     if (parsed.action === "remove") {
       const { card } = applyWorkshopActionTx(
         db,
@@ -1466,16 +1563,36 @@ export async function handleUseFrameButton(
         { action: "remove_frame" },
         now
       );
+      const lookup = getCardByCode(db, card.code);
       const ch = getCharacterById(card.characterId);
+      const attachment = lookup
+        ? await renderCardFrameTransitionAttachment(
+            db,
+            lookup.card,
+            lookup.ownerId,
+            lookup.wishlistCount,
+            lookup.isOwnerWishlisted,
+            previousFrameId,
+            "common_silver",
+            "remove",
+            "removed",
+            { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+          )
+        : undefined;
+      const embed = new EmbedBuilder()
+        .setColor(EMBED_COLOR_SUCCESS)
+        .setTitle("🖼️ Frame Removed")
+        .setDescription(
+          `Unbound the frame from **${ch.name}** \`[${card.code}]\` using **1× Swap Orb**. The frame is back in your Cosmetics inventory.`
+        );
+      if (attachment) {
+        embed.setImage(`attachment://${attachment.filename}`);
+      }
       return {
         ok: true,
         reply: {
-          embed: new EmbedBuilder()
-            .setColor(EMBED_COLOR_SUCCESS)
-            .setTitle("🖼️ Frame Removed")
-            .setDescription(
-              `Unbound the frame from **${ch.name}** \`[${card.code}]\` using **1× Swap Orb**. The frame is back in your Cosmetics inventory.`
-            ),
+          embed,
+          attachment,
         },
       };
     }
@@ -1493,13 +1610,16 @@ export async function handleUseFrameButton(
     const frameDef = FRAMES.find((f) => f.id === card.cosmetics.frame) ?? FRAMES[0];
 
     const attachment = lookup
-      ? await renderCardWithFrameOverride(
+      ? await renderCardFrameTransitionAttachment(
           db,
           lookup.card,
           lookup.ownerId,
           lookup.wishlistCount,
           lookup.isOwnerWishlisted,
+          previousFrameId,
           frameDef.id,
+          "apply",
+          "applied",
           { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
         )
       : undefined;
@@ -1782,8 +1902,7 @@ export function handleMultiBurnCommand(
     )
     .addFields(
       { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
-      { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
-      { name: "Star Dust", value: formatDustSummary(payout), inline: false }
+      { name: "Star Dust", value: formatDustSummary(payout), inline: true }
     )
     .setFooter({ text: "Click Burn to confirm, or Cancel to keep your cards." });
 
@@ -1856,11 +1975,10 @@ export function handleMultiBurnButton(
           )
           .addFields(
             { name: "Gold Earned", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
-            { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
-            { name: "Star Dust", value: formatDustSummary(payout), inline: false },
+            { name: "Star Dust", value: formatDustSummary(payout), inline: true },
             {
               name: "Updated Vault Balance",
-              value: `Gold: **${state.inventory.gold.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
+              value: `Gold: **${state.inventory.gold.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
               inline: false,
             }
           ),

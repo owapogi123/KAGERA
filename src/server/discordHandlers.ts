@@ -29,7 +29,6 @@ import {
   ALL_REMINDER_KINDS,
   type AggregatedBurnPayout,
   DAILY_COOLDOWN_MS,
-  DAILY_REWARD,
   DROP_COOLDOWN_MS,
   type DustSlug,
   GRAB_COOLDOWN_MS,
@@ -40,10 +39,13 @@ import {
   REMINDER_CATALOG,
   REMINDER_CATALOG_MAP,
   type ReminderKind,
+  VOTE_COOLDOWN_MS,
   WORK_COOLDOWN_MS,
   calculateBurnPayout,
   formatMonthLabel,
   formatMonthlyRewardSummary,
+  formatStreakMultiplier,
+  getDailyStreakBonusTier,
   getNextMonthlyMilestone,
 } from "../web/engine/economy";
 import {
@@ -64,6 +66,7 @@ import {
   attemptDiscordDropSlotTx,
   burnCardsTx,
   claimDailyReward,
+  claimVoteRewardTx,
   getCardByCode,
   getCharacterLookupStats,
   getCharacterWishlistCountFromDb,
@@ -162,6 +165,7 @@ export const REMINDER_BUTTON_PREFIX = "kagera_rm";
 export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
 export const HELP_TAB_PREFIX = "kagera_help";
 export const BURN_BUTTON_PREFIX = "kagera_burn";
+export const VOTE_BUTTON_PREFIX = "kagera_vote";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
 export type HelpTab = "all" | BotCommandCategoryId;
@@ -331,7 +335,7 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("daily")
-    .setDescription("Claim your 24-hour Gold, Drop Tickets & Ink Essence stipend"),
+    .setDescription("Claim your 24-hour Gold stipend (scales up to 2.5× with daily streak)"),
   new SlashCommandBuilder()
     .setName("wishlist")
     .setDescription("Add, remove, or view your wishlisted KAGERA characters")
@@ -444,10 +448,10 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("work")
-    .setDescription("Complete a collector shift to earn Gold & Ink Essence (1h cooldown)"),
+    .setDescription("Complete a collector shift to earn Gold scaled by cards & workers (1h cooldown)"),
   new SlashCommandBuilder()
     .setName("minigame")
-    .setDescription("Play an anime trivia minigame to win Gold, Ink Essence & a Drop Ticket (10m cooldown)"),
+    .setDescription("Play an anime trivia minigame to win Gold (10m cooldown)"),
   new SlashCommandBuilder()
     .setName("help")
     .setDescription("Show the KAGERA Karuta-style command list or inspect a specific command")
@@ -600,25 +604,30 @@ export const SLASH_COMMANDS = [
     .addSubcommand((sub) => sub.setName("cancel").setDescription("Cancel your active trade")),
   new SlashCommandBuilder()
     .setName("shop")
-    .setDescription("Browse the KAGERA Shop for Frames, Morph Vials, Aura Scrolls & Boosters")
+    .setDescription("Browse the KAGERA Gem Store (USD), Ink & Tickets, Frames, Vials & Boosters")
     .addStringOption((opt) =>
       opt
         .setName("section")
         .setDescription("Shop section")
         .setRequired(false)
         .addChoices(
-          { name: "Boosters & Tickets", value: "boosters" },
+          { name: "Gem Store (Real Money · USD)", value: "gems" },
+          { name: "Ink Essence & Drop Tickets (Gems)", value: "gem_shop" },
           { name: "Collector Frames", value: "frames" },
-          { name: "Vials, Scrolls & Orbs", value: "consumables" }
+          { name: "Vials, Scrolls & Orbs", value: "consumables" },
+          { name: "Boosters (Drop Pass & Charm)", value: "boosters" }
         )
     ),
   new SlashCommandBuilder()
+    .setName("vote")
+    .setDescription("Vote every 12h to earn +1 Drop Ticket (only free way to earn Tickets)"),
+  new SlashCommandBuilder()
     .setName("buy")
-    .setDescription("Purchase an item or craft a Frame from the KAGERA Shop")
+    .setDescription("Purchase Ink/Tickets with Gems or craft Frames & Boosters from the Shop")
     .addStringOption((opt) =>
       opt
         .setName("item")
-        .setDescription("Shop item name or ID (e.g. drop_pass, frame_sakura)")
+        .setDescription("Shop item name or ID (e.g. ink, ticket, drop_pass)")
         .setRequired(true)
         .setMaxLength(64)
     ),
@@ -1595,11 +1604,10 @@ export function handleBurnCommand(
     )
     .addFields(
       { name: "Gold Payout", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
-      { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
       {
         name: "Star Dust",
         value: `+${payout.dustQty}× ${ITEM_CATALOG_MAP[payout.dustSlug].name}`,
-        inline: false,
+        inline: true,
       }
     )
     .setFooter({ text: "Click Burn to confirm, or Cancel to keep your card." });
@@ -1675,11 +1683,10 @@ export function handleBurnButton(
       )
       .addFields(
         { name: "Gold Earned", value: `+${payout.gold.toLocaleString()} Gold`, inline: true },
-        { name: "Ink Essence", value: `+${payout.inkEssence.toLocaleString()} Ink`, inline: true },
-        { name: "Star Dust", value: formatDustPayout(payout), inline: false },
+        { name: "Star Dust", value: formatDustPayout(payout), inline: true },
         {
           name: "Updated Vault Balance",
-          value: `Gold: **${state.inventory.gold.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
+          value: `Gold: **${state.inventory.gold.toLocaleString()}** · Cards Left: **${state.cards.length}**`,
           inline: false,
         }
       );
@@ -1749,7 +1756,7 @@ export function handleInventoryCommand(
     const body =
       materialLines.length > 0
         ? materialLines.join("\n")
-        : `*No upgrade materials yet. Burn spare cards with \`${PREFIX_COMMAND_TOKEN}burn <code>\` to earn Star Dust & Ink Essence.*`;
+        : `*No upgrade materials yet. Burn spare cards with \`${PREFIX_COMMAND_TOKEN}burn <code>\` for Star Dust, or buy Ink Essence with Gems in \`${PREFIX_COMMAND_TOKEN}shop gem_shop\`.*`;
 
     return {
       embed: new EmbedBuilder()
@@ -1892,23 +1899,38 @@ export function handleDailyCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   try {
-    const { state, unlockedMonthlyTiers } = claimDailyReward(db, userId, now);
-    const goldReward = DAILY_REWARD.gold ?? 0;
-    const ticketReward = DAILY_REWARD.tickets ?? 0;
-    const inkReward = DAILY_REWARD.ink_essence ?? 0;
+    const { state, streakPayout, unlockedMonthlyTiers } = claimDailyReward(db, userId, now);
+    const goldReward = streakPayout.total.gold;
+    const multLabel = formatStreakMultiplier(streakPayout.multiplier);
+    const nextTier = getDailyStreakBonusTier(state.dailyStreak + 1);
     const monthLabel = formatMonthLabel(state.monthlyMonthKey);
     const nextMilestone = getNextMonthlyMilestone(state.monthlyDailyCount);
     const monthlyProgressLine = nextMilestone
       ? `**${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** days in ${monthLabel} · Next: **${nextMilestone.name}** (${nextMilestone.requiredDays - state.monthlyDailyCount}d left)`
       : `**${state.monthlyDailyCount} / ${MONTHLY_MAX_MILESTONE_DAYS}** days in ${monthLabel} · All monthly tiers unlocked`;
 
+    const streakMultiplierText =
+      streakPayout.bonusPercent > 0
+        ? streakPayout.isMaxMultiplier
+          ? `**${multLabel} MAX** (+${streakPayout.bonusPercent}%)`
+          : `**${multLabel}** (+${streakPayout.bonusPercent}%)`
+        : `**${multLabel}** (Base)`;
+    const nextStreakHint = streakPayout.isMaxMultiplier
+      ? `Max **${multLabel}** active — claim within 48h to keep it!`
+      : `Next: Day ${state.dailyStreak + 1} (**${formatStreakMultiplier(nextTier.multiplier)}** · +${nextTier.bonusPercent}%)`;
+
     const fields = [
-      { name: "Gold", value: `+${goldReward.toLocaleString()}`, inline: true },
-      { name: "Drop Tickets", value: `+${ticketReward}`, inline: true },
-      { name: "Ink Essence", value: `+${inkReward}`, inline: true },
       {
-        name: "Daily Streak",
-        value: `**${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** (Best: ${state.bestDailyStreak}d)`,
+        name: "Gold Stipend",
+        value:
+          streakPayout.bonus.gold > 0
+            ? `🪙 **+${goldReward.toLocaleString()} Gold** *(+${streakPayout.bonus.gold} streak)*`
+            : `🪙 **+${goldReward.toLocaleString()} Gold**`,
+        inline: true,
+      },
+      {
+        name: "Daily Streak & Multiplier",
+        value: `🔥 **${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** · ${streakMultiplierText} (Best: ${state.bestDailyStreak}d)\n${nextStreakHint}`,
         inline: true,
       },
       {
@@ -1944,11 +1966,13 @@ export function handleDailyCommand(
           : "Daily Stipend Claimed"
       )
       .setDescription(
-        `${formatOwnerDisplay(userId)} claimed their 24-hour collector stipend!`
+        streakPayout.bonusPercent > 0
+          ? `${formatOwnerDisplay(userId)} claimed their Day **${state.dailyStreak}** Gold stipend with a **${multLabel}** streak multiplier!`
+          : `${formatOwnerDisplay(userId)} claimed their 24-hour collector Gold stipend!`
       )
       .addFields(fields)
       .setFooter({
-        text: "Next daily stipend unlocks in 24h 0m 0s. Monthly prizes reset at month end (10 Master · 20 Supreme · 30 Extra Supreme).",
+        text: "Next daily unlocks in 24h · Earn Tickets via k!vote or Gems · Buy Ink with Gems in k!shop.",
       });
 
     return { embed };
@@ -3013,22 +3037,19 @@ export function handleWorkCommand(
     if (res.payout.cardBonusGold > 0) {
       bonusBits.push(`+${res.payout.cardBonusGold} Gold from ${res.ownedCardCount} cards`);
     }
-    if (res.payout.mintBonusInk > 0) {
-      bonusBits.push(`+${res.payout.mintBonusInk} Ink from ${res.fiveStarCount}× 5★ Mint`);
-    }
     const bonusLine =
       bonusBits.length > 0 ? `\n✨ **Collection Bonus:** ${bonusBits.join(" · ")}` : "";
     const workerLine =
       res.workerCount > 0
-        ? `\n💼 **Job Board (${res.workerCount}/5 · ${res.payout.workerEffortTotal.toLocaleString()} Effort):** +${res.payout.workerBonusGold} Gold · +${res.payout.workerBonusInk} Ink`
-        : `\n💡 *Assign up to 5 workers with \`${PREFIX_COMMAND_TOKEN}jb auto\` to earn bonus shift payouts!*`;
+        ? `\n💼 **Job Board (${res.workerCount}/5 · ${res.payout.workerEffortTotal.toLocaleString()} Effort):** +${res.payout.workerBonusGold} Gold`
+        : `\n💡 *Assign up to 5 workers with \`${PREFIX_COMMAND_TOKEN}jb auto\` to earn bonus shift Gold!*`;
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
       .setTitle("💼 Collector Shift Complete")
       .setDescription(
         `${formatOwnerDisplay(userId)} completed a collector shift!\n\n` +
-          `🪙 **+${res.payout.gold.toLocaleString()} Gold** · 🖋️ **+${res.payout.inkEssence} Ink Essence**${bonusLine}${workerLine}`
+          `🪙 **+${res.payout.gold.toLocaleString()} Gold**${bonusLine}${workerLine}`
       )
       .setFooter({
         text: `Next shift ready in ${formatDurationMs(WORK_COOLDOWN_MS)} · Run ${PREFIX_COMMAND_TOKEN}rm work for a ping`,
@@ -3055,6 +3076,84 @@ export function handleWorkCommand(
   }
 }
 
+export function handleVoteCommand(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): DiscordCommandReply {
+  const state = getFullState(db, userId, now);
+  const remainingMs =
+    state.lastVoteAt !== null ? Math.max(0, state.lastVoteAt + VOTE_COOLDOWN_MS - now) : 0;
+  const ready = remainingMs === 0;
+  const voteUrl = process.env.KAGERA_VOTE_URL?.trim();
+  const voteLinkLine = voteUrl ? `\n🔗 Vote page: ${voteUrl}` : "";
+
+  const embed = new EmbedBuilder()
+    .setColor(ready ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
+    .setTitle("🗳️ Vote for KAGERA · Earn Drop Tickets")
+    .setDescription(
+      `${formatOwnerDisplay(userId)} — **Voting is the only free way to earn Drop Tickets!**\n\n` +
+        `• Reward: 🎟️ **+1 Drop Ticket** every **12 hours**\n` +
+        `• Your Votes: **${state.votesCount.toLocaleString()}** · Tickets Owned: **${state.inventory.tickets.toLocaleString()}**\n` +
+        `• Status: ${ready ? "✅ **Ready to vote & claim!**" : `⏳ Next vote ready in **${formatDurationMs(remainingMs)}**`}` +
+        `${voteLinkLine}`
+    )
+    .setFooter({ text: "Need more Tickets or Ink Essence? Spend Gems in k!shop gem_shop." });
+
+  if (!ready) {
+    return { embed };
+  }
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${VOTE_BUTTON_PREFIX}:${userId}:claim`,
+        label: "🗳️ Vote & Claim +1 Ticket",
+        disabled: false,
+        style: "success",
+      },
+    ],
+  };
+}
+
+export function handleVoteButton(
+  db: KageraDatabase,
+  clickerId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== VOTE_BUTTON_PREFIX || parts[2] !== "claim") {
+    return { ok: false, ephemeralMessage: "Invalid vote button." };
+  }
+  const ownerId = parts[1];
+  if (clickerId !== ownerId) {
+    return {
+      ok: false,
+      ephemeralMessage: `Run \`${PREFIX_COMMAND_TOKEN}vote\` to claim your own vote reward!`,
+    };
+  }
+  try {
+    const res = claimVoteRewardTx(db, clickerId, now);
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_SUCCESS)
+      .setTitle("🗳️ Vote Reward Claimed!")
+      .setDescription(
+        `Thank you for voting, ${formatOwnerDisplay(clickerId)}!\n\n` +
+          `Granted: 🎟️ **+${res.granted.tickets ?? 1} Drop Ticket**\n` +
+          `Total Votes: **${res.votesCount.toLocaleString()}** · Drop Tickets: **${res.state.inventory.tickets.toLocaleString()}**`
+      )
+      .setFooter({ text: "You can vote again in 12h 0m 0s." });
+    return { ok: true, reply: { embed } };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
 export function handleMinigameCommand(
   db: KageraDatabase,
   userId: string,
@@ -3072,7 +3171,7 @@ export function handleMinigameCommand(
         `${formatOwnerDisplay(userId)}\n\n${res.challenge.prompt}\n\n${optionLines.join("\n")}`
       )
       .setFooter({
-        text: "Win: +90 Gold, +6 Ink Essence & +1 Drop Ticket · Participation: +20 Gold",
+        text: "Win: +120 Gold · Participation: +25 Gold",
       });
 
     const buttons: DiscordButtonSpec[] = res.challenge.options.map((opt, idx) => ({
@@ -3201,6 +3300,7 @@ export type ParsedPrefixCommand =
   | { command: "tag"; code: string; tag: string }
   | { command: "inventory"; tab: InventoryTab }
   | { command: "daily" }
+  | { command: "vote" }
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
   | { command: "wishlist_list" }
@@ -3480,6 +3580,9 @@ export function parsePrefixCommand(
     }
     case "daily":
       return { command: "daily" };
+    case "vote":
+    case "vt":
+      return { command: "vote" };
     case "wa":
     case "wishadd":
     case "wish":
@@ -3553,11 +3656,15 @@ export function parsePrefixCommand(
     case "store": {
       const argLower = firstArg.toLowerCase();
       const section: ShopSectionTab =
-        argLower === "frames" || argLower === "frame"
-          ? "frames"
-          : argLower === "consumables" || argLower === "vials" || argLower === "scrolls"
-            ? "consumables"
-            : "boosters";
+        argLower === "ink" || argLower === "ticket" || argLower === "tickets" || argLower === "gem_shop" || argLower === "exchange"
+          ? "gem_shop"
+          : argLower === "frames" || argLower === "frame"
+            ? "frames"
+            : argLower === "consumables" || argLower === "vials" || argLower === "scrolls" || argLower === "orbs"
+              ? "consumables"
+              : argLower === "boosters" || argLower === "booster" || argLower === "pass" || argLower === "charm"
+                ? "boosters"
+                : "gems";
       return { command: "shop", section };
     }
     case "buy":
@@ -3676,6 +3783,8 @@ export async function handlePrefixMessage(
       return handleInventoryCommand(db, userId, options.now, parsed.tab);
     case "daily":
       return handleDailyCommand(db, userId, options.now);
+    case "vote":
+      return handleVoteCommand(db, userId, options.now);
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":

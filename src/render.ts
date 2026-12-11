@@ -1,4 +1,5 @@
 import { type Canvas, type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
+import { GIFEncoder, applyPalette, quantize } from "gifenc";
 import { type CharacterDef, getCharacterById, getCharacterMonogram } from "./web/data/characters";
 import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "./web/data/cosmetics";
 import {
@@ -9,6 +10,14 @@ import {
   computeFullArtFitRect,
 } from "./web/engine/cardLayout";
 import { isOgCode } from "./web/engine/codes";
+import {
+  type FrameTransitionMode,
+  computeFrameTransitionEnvelope,
+} from "./web/engine/frameEffects";
+import {
+  type SharedCanvas2DContext,
+  drawFrameTransitionOverlay,
+} from "./web/engine/frameTransitionDraw";
 import { type OwnedCard, getPrintTier } from "./web/engine/gacha";
 import {
   type ArtFinishId,
@@ -18,6 +27,8 @@ import {
 import type { LoadedNodeArtwork } from "./server/serverArtResolver";
 
 export { CARD_H, CARD_W };
+export const FRAME_GIF_W = 300;
+export const FRAME_GIF_H = 420;
 
 const CARD_RADIUS = 22;
 const FONT_DISPLAY = '"DejaVu Sans", "Liberation Sans", sans-serif';
@@ -1147,6 +1158,119 @@ export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
 export async function renderSingleCardPng(options: RenderNodeCardOptions): Promise<Buffer> {
   const canvas = renderCardToCanvas(options);
   return await canvas.encode("png");
+}
+
+export interface RenderFrameTransitionGifOptions extends RenderNodeCardOptions {
+  fromFrame: FrameId;
+  toFrame: FrameId;
+  mode: FrameTransitionMode;
+  frameCount?: number;
+}
+
+/**
+ * Renders a smooth, lightweight animated GIF (300x420) showing a frame crossfade,
+ * diagonal foil shimmer, pulsing border glow, and frame-themed particle effects
+ * for Discord kframe / k!useframe previews and apply confirmations.
+ */
+export async function renderFrameTransitionGif(
+  options: RenderFrameTransitionGifOptions
+): Promise<Buffer> {
+  const { fromFrame, toFrame, mode, card } = options;
+  const frameCount = Math.max(8, Math.min(24, options.frameCount ?? (mode === "apply" ? 16 : 14)));
+  const effectFrameId: FrameId = mode === "remove" ? fromFrame : toFrame;
+
+  const fromCard: OwnedCard = {
+    ...card,
+    cosmetics: { ...card.cosmetics, frame: fromFrame },
+  };
+  const toCard: OwnedCard = {
+    ...card,
+    cosmetics: { ...card.cosmetics, frame: toFrame },
+  };
+
+  const fromCanvas = renderCardToCanvas({ ...options, card: fromCard, timeSec: 0.4 });
+  const toCanvas =
+    fromFrame === toFrame
+      ? fromCanvas
+      : renderCardToCanvas({ ...options, card: toCard, timeSec: 1.1 });
+
+  const stage = createCanvas(FRAME_GIF_W, FRAME_GIF_H);
+  const ctx = stage.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const scaleX = FRAME_GIF_W / CARD_W;
+  const scaleY = FRAME_GIF_H / CARD_H;
+  const scaledRadius = CARD_RADIUS * scaleX;
+
+  const renderProgressFrame = (progress: number): Uint8ClampedArray => {
+    const env = computeFrameTransitionEnvelope(progress, mode);
+
+    ctx.clearRect(0, 0, FRAME_GIF_W, FRAME_GIF_H);
+    ctx.save();
+    traceRoundedRect(ctx, 0, 0, FRAME_GIF_W, FRAME_GIF_H, scaledRadius);
+    ctx.clip();
+
+    if (env.frameBlend < 0.999) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(fromCanvas, 0, 0, FRAME_GIF_W, FRAME_GIF_H);
+    }
+    if (env.frameBlend > 0.001) {
+      ctx.globalAlpha = env.frameBlend;
+      ctx.drawImage(toCanvas, 0, 0, FRAME_GIF_W, FRAME_GIF_H);
+      ctx.globalAlpha = 1;
+    }
+
+    // Draw shared glow, shimmer, lock-in flash, and particles in 600x840 card space
+    ctx.save();
+    ctx.scale(scaleX, scaleY);
+    drawFrameTransitionOverlay(
+      ctx as unknown as SharedCanvas2DContext,
+      effectFrameId,
+      mode,
+      progress
+    );
+    ctx.restore();
+
+    ctx.restore();
+    return ctx.getImageData(0, 0, FRAME_GIF_W, FRAME_GIF_H).data;
+  };
+
+  // Quantize ONE shared 255-color global palette from a peak-effect mid-transition frame
+  // so artwork, frame colors, glow, and particles stay vibrant while encoding ~10x faster.
+  const sampleRgba = renderProgressFrame(mode === "apply" ? 0.34 : 0.46);
+  const globalPalette = quantize(sampleRgba, 255, { format: "rgb565" });
+  const transparentIndex = globalPalette.length;
+  globalPalette.push([0, 0, 0]);
+
+  const gif = GIFEncoder();
+
+  for (let i = 0; i < frameCount; i += 1) {
+    const progress = frameCount <= 1 ? 1 : i / (frameCount - 1);
+    const rgba = renderProgressFrame(progress);
+    const indexed = applyPalette(rgba, globalPalette, "rgb565");
+
+    for (let p = 0, byteIdx = 3; p < indexed.length; p += 1, byteIdx += 4) {
+      if (rgba[byteIdx] < 128) {
+        indexed[p] = transparentIndex;
+      }
+    }
+
+    const isLast = i === frameCount - 1;
+    const delay = isLast ? 1100 : mode === "apply" ? 65 : 65;
+
+    gif.writeFrame(indexed, FRAME_GIF_W, FRAME_GIF_H, {
+      palette: i === 0 ? globalPalette : undefined,
+      delay,
+      repeat: 0,
+      transparent: true,
+      transparentIndex,
+      dispose: 2,
+    });
+  }
+
+  gif.finish();
+  return Buffer.from(gif.bytes());
 }
 
 /**

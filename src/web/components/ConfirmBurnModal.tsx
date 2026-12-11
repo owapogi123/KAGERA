@@ -143,12 +143,14 @@ export function ConfirmBurnModal({
               <span className="text-[#9AA3B5]">Gold</span>
               <span className="font-semibold text-[#FFE27A]">+{payout.gold.toLocaleString()}</span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#9AA3B5]">Ink Essence</span>
-              <span className="font-semibold text-[#C2B8FF]">
-                +{payout.inkEssence.toLocaleString()}
-              </span>
-            </div>
+            {payout.inkEssence > 0 && (
+              <div className="flex items-center justify-between">
+                <span className="text-[#9AA3B5]">Ink Essence</span>
+                <span className="font-semibold text-[#C2B8FF]">
+                  +{payout.inkEssence.toLocaleString()}
+                </span>
+              </div>
+            )}
             {dustEntries.map(([slug, qty]) => (
               <div key={slug} className="flex items-center justify-between">
                 <span className="text-[#9AA3B5]">

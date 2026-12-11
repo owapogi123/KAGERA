@@ -126,6 +126,8 @@ export interface GachaState {
   lastGrabAt: number | null;
   lastWorkAt: number | null;
   lastMinigameAt: number | null;
+  lastVoteAt: number | null;
+  votesCount: number;
   wishlistCharmUntil: number | null;
   reminders: ReminderPreferences;
   activeMinigame: ActiveMinigameState | null;
@@ -169,6 +171,8 @@ export function createEmptyState(now: number = Date.now()): GachaState {
     lastGrabAt: null,
     lastWorkAt: null,
     lastMinigameAt: null,
+    lastVoteAt: null,
+    votesCount: 0,
     wishlistCharmUntil: null,
     reminders: createEmptyReminderPreferences(),
     activeMinigame: null,

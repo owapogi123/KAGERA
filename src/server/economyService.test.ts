@@ -3,19 +3,26 @@ import assert from "node:assert/strict";
 import {
   DAILY_COOLDOWN_MS,
   DAILY_REWARD,
+  DAILY_STREAK_BONUS_TIERS,
   DAILY_STREAK_GRACE_MS,
   DROP_COOLDOWN_MS,
   GRAB_COOLDOWN_MS,
   MINIGAME_COOLDOWN_MS,
   MONTHLY_PRIZE_TIERS,
+  SHOP_CATALOG,
+  VOTE_COOLDOWN_MS,
   WORK_COOLDOWN_MS,
   calculateBurnPayout,
+  calculateDailyStipendPayout,
   calculateWorkPayout,
   computeEffectiveDailyStreak,
   computeEffectiveMonthlyProgress,
   computeNextDailyStreak,
   formatMonthLabel,
+  formatStreakMultiplier,
+  getDailyStreakBonusTier,
   getDailyStreakCycleProgress,
+  getDailyStreakMultiplier,
   getDailyStreakWindowRemainingMs,
   getNewlyUnlockedMonthlyTiers,
   getNextMonthlyMilestone,
@@ -32,11 +39,13 @@ import {
   burnCardsTx,
   claimDailyReward,
   claimDropSlotTx,
+  claimVoteRewardTx,
   collectDueRemindersTx,
   getFullState,
   performSinglePullTx,
   performThreeCardDropTx,
   performWorkTx,
+  purchaseGemPackTx,
   purchaseShopItemTx,
   recordReminderChannel,
   setAllRemindersTx,
@@ -70,14 +79,17 @@ test("new account starts strictly at zero items, zero cards, and zero cosmetics"
   }
 });
 
-test("daily claim grants real currencies, enforces 24h cooldown, and tracks persistent daily streak", () => {
+test("daily claim grants progressive streak multiplier rewards, enforces 24h cooldown, and resets cleanly after 48h grace", () => {
   const db = openKageraDatabase(":memory:");
   try {
     const t0 = 1_700_000_000_000;
     const first = claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+    assert.equal(first.streakPayout.streakDay, 1);
+    assert.equal(first.streakPayout.multiplier, 1.0);
     assert.equal(first.state.inventory.gold, DAILY_REWARD.gold);
-    assert.equal(first.state.inventory.tickets, DAILY_REWARD.tickets);
-    assert.equal(first.state.inventory.ink_essence, DAILY_REWARD.ink_essence);
+    assert.equal(first.state.inventory.tickets, 0);
+    assert.equal(first.state.inventory.ink_essence, 0);
+    assert.equal(first.state.inventory.gems, 0);
     assert.equal(first.state.lastDailyAt, t0);
     assert.equal(first.state.dailyStreak, 1);
     assert.equal(first.state.bestDailyStreak, 1);
@@ -88,11 +100,15 @@ test("daily claim grants real currencies, enforces 24h cooldown, and tracks pers
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
     );
 
-    // Claiming after 24h (within 48h grace window) succeeds and increments streak
+    // Claiming after 24h (within 48h grace window) succeeds with Day 2 (1.2x) bonus multiplier
     const t1 = t0 + DAILY_COOLDOWN_MS;
     const second = claimDailyReward(db, DEFAULT_PLAYER_ID, t1);
-    assert.equal(second.state.inventory.gold, (DAILY_REWARD.gold ?? 0) * 2);
-    assert.equal(second.state.inventory.tickets, (DAILY_REWARD.tickets ?? 0) * 2);
+    const day2Payout = calculateDailyStipendPayout(2);
+    assert.equal(second.streakPayout.multiplier, 1.2);
+    assert.equal(second.streakPayout.bonus.gold, 50);
+    assert.equal(second.state.inventory.gold, (DAILY_REWARD.gold ?? 0) + day2Payout.total.gold);
+    assert.equal(second.state.inventory.tickets, 0);
+    assert.equal(second.state.inventory.ink_essence, 0);
     assert.equal(second.state.dailyStreak, 2);
     assert.equal(second.state.bestDailyStreak, 2);
 
@@ -102,16 +118,18 @@ test("daily claim grants real currencies, enforces 24h cooldown, and tracks pers
     assert.equal(expiredState.dailyStreak, 0);
     assert.equal(expiredState.bestDailyStreak, 2);
 
-    // Claiming after missing the grace window resets active streak to 1 while preserving bestDailyStreak
+    // Claiming after missing the grace window resets active streak & multiplier back to Day 1 (1.0x)
     const restarted = claimDailyReward(db, DEFAULT_PLAYER_ID, tMissed);
     assert.equal(restarted.state.dailyStreak, 1);
     assert.equal(restarted.state.bestDailyStreak, 2);
+    assert.equal(restarted.streakPayout.multiplier, 1.0);
+    assert.equal(restarted.streakPayout.total.gold, DAILY_REWARD.gold);
   } finally {
     db.close();
   }
 });
 
-test("pure daily streak helpers compute effective streak, grace window, and 7-day cycle progress", () => {
+test("pure daily streak helpers compute effective streak, progressive multipliers, cap at Day 7+, and grace window", () => {
   const t0 = 1_700_000_000_000;
   assert.equal(computeEffectiveDailyStreak(0, null, t0), 0);
   assert.equal(computeNextDailyStreak(0, null, t0), 1);
@@ -130,6 +148,25 @@ test("pure daily streak helpers compute effective streak, grace window, and 7-da
   assert.equal(getDailyStreakCycleProgress(1), 1);
   assert.equal(getDailyStreakCycleProgress(7), 7);
   assert.equal(getDailyStreakCycleProgress(8), 1);
+
+  // Verify progressive 7-day multiplier ladder and Day 7+ cap
+  assert.equal(DAILY_STREAK_BONUS_TIERS.length, 7);
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6, 7, 8, 30].map((d) => getDailyStreakMultiplier(d)),
+    [1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.5, 2.5, 2.5]
+  );
+  assert.equal(getDailyStreakBonusTier(0).multiplier, 1.0);
+  assert.equal(getDailyStreakBonusTier(9).isCap, true);
+  assert.equal(formatStreakMultiplier(2.5), "2.5×");
+
+  const day7 = calculateDailyStipendPayout(7);
+  assert.equal(day7.total.gold, 625);
+  assert.equal(day7.bonus.gold, 375);
+  assert.equal(day7.total.tickets, 0);
+  assert.equal(day7.bonus.tickets, 0);
+  assert.equal(day7.total.ink_essence, 0);
+  assert.equal(day7.bonus.ink_essence, 0);
+  assert.equal(day7.isMaxMultiplier, true);
 });
 
 test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supreme and reset on new month", () => {
@@ -159,19 +196,22 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
           ["master"]
         );
         assert.deepEqual(res.state.monthlyClaimedTiers, ["master"]);
-        assert.equal(res.state.inventory.gems, masterTier.rewards.gems);
+        assert.equal(res.state.inventory.gems, 0);
+        assert.equal(res.state.inventory.tickets, 0);
+        assert.equal(res.state.inventory.ink_essence, 0);
         assert.equal(res.state.inventory.wishlist_charm, masterTier.rewards.wishlist_charm);
+        assert.equal(
+          res.state.inventory.morph_vial_standard,
+          masterTier.rewards.morph_vial_standard
+        );
       } else if (day === 20) {
         assert.deepEqual(
           res.unlockedMonthlyTiers.map((t) => t.id),
           ["supreme"]
         );
         assert.deepEqual(res.state.monthlyClaimedTiers, ["master", "supreme"]);
-        assert.equal(
-          res.state.inventory.gems,
-          (masterTier.rewards.gems ?? 0) + (supremeTier.rewards.gems ?? 0)
-        );
-        assert.equal(res.state.inventory.aura_scroll, supremeTier.rewards.aura_scroll);
+        assert.equal(res.state.inventory.gems, 0);
+        assert.equal(res.state.inventory.swap_orb, supremeTier.rewards.swap_orb);
         assert.equal(res.state.inventory.drop_pass, supremeTier.rewards.drop_pass);
       } else if (day === 30) {
         assert.deepEqual(
@@ -179,12 +219,10 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
           ["extra_supreme"]
         );
         assert.deepEqual(res.state.monthlyClaimedTiers, ["master", "supreme", "extra_supreme"]);
-        assert.equal(
-          res.state.inventory.gems,
-          (masterTier.rewards.gems ?? 0) +
-            (supremeTier.rewards.gems ?? 0) +
-            (extraTier.rewards.gems ?? 0)
-        );
+        assert.equal(res.state.inventory.gems, 0);
+        assert.equal(res.state.inventory.tickets, 0);
+        assert.equal(res.state.inventory.ink_essence, 0);
+        assert.equal(res.state.inventory.aura_scroll, extraTier.rewards.aura_scroll);
         assert.equal(res.state.inventory.morph_vial_mystic, extraTier.rewards.morph_vial_mystic);
       } else {
         // Day 31 must NOT re-grant any monthly tier
@@ -193,9 +231,13 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
       lastRes = res;
     }
 
-    // Verify exact cumulative gold across 31 dailies + all 3 monthly prizes
+    // Verify exact cumulative gold across 31 consecutive multiplied dailies + all 3 monthly prizes
+    let expectedStipendGold = 0;
+    for (let day = 1; day <= 31; day++) {
+      expectedStipendGold += calculateDailyStipendPayout(day).total.gold;
+    }
     const expectedTotalGold =
-      31 * (DAILY_REWARD.gold ?? 0) +
+      expectedStipendGold +
       (masterTier.rewards.gold ?? 0) +
       (supremeTier.rewards.gold ?? 0) +
       (extraTier.rewards.gold ?? 0);
@@ -321,13 +363,18 @@ test("star polishing spends Gold + matching Star Dust and preserves isNaturalMin
   try {
     const t0 = 1_700_000_000_000;
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
+    // Earn 3 Drop Tickets via 3 genuine 12h votes
+    claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0);
+    claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0 + VOTE_COOLDOWN_MS);
+    claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0 + VOTE_COOLDOWN_MS * 2);
 
+    const pullBase = t0 + VOTE_COOLDOWN_MS * 2 + 10;
     // Pull two 1★ cards using Tickets
-    const pullA = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: t0 + 10, randomFn: () => 0.01 });
-    const pullB = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: t0 + 20, randomFn: () => 0.01 });
+    const pullA = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: pullBase, randomFn: () => 0.01 });
+    const pullB = performSinglePullTx(db, DEFAULT_PLAYER_ID, { now: pullBase + 10, randomFn: () => 0.01 });
     // Pull one natural 5★ card using 3rd Ticket
     const pullMint = performSinglePullTx(db, DEFAULT_PLAYER_ID, {
-      now: t0 + 30,
+      now: pullBase + 20,
       randomFn: () => 0.99,
     });
     assert.equal(pullMint.pulledCard.stars, 5);
@@ -360,9 +407,13 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
   const db = openKageraDatabase(":memory:");
   try {
     const t0 = 1_700_000_000_000;
-    // Earn real currencies via 2 daily claims (24h apart)
+    // Earn real currencies via 2 daily claims (Gold), 1 vote (Ticket), and Gem Store -> Ink Essence
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
+    claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0);
+    purchaseGemPackTx(db, DEFAULT_PLAYER_ID, "gem_pack_starter", t0 + 5);
+    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 6);
+    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 7);
 
     const pull1 = performSinglePullTx(db, DEFAULT_PLAYER_ID, {
       now: t0 + DAILY_COOLDOWN_MS + 10,
@@ -496,11 +547,11 @@ test("work shift scales with owned cards, minigame awards real rewards, and remi
     const t0 = 1_700_000_000_000;
     const userId = "collector_rm_1";
 
-    // Work with 0 cards gives base payout (60 Gold + 4 Ink) and enforces 1h cooldown
+    // Work with 0 cards gives base payout (60 Gold, 0 Ink) and enforces 1h cooldown
     const w1 = performWorkTx(db, userId, t0);
     assert.deepEqual(w1.payout, calculateWorkPayout(0, 0));
     assert.equal(w1.state.inventory.gold, 60);
-    assert.equal(w1.state.inventory.ink_essence, 4);
+    assert.equal(w1.state.inventory.ink_essence, 0);
     assert.throws(
       () => performWorkTx(db, userId, t0 + WORK_COOLDOWN_MS - 1_000),
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
@@ -571,6 +622,100 @@ test("work shift scales with owned cards, minigame awards real rewards, and remi
       () => startMinigameTx(db, userId, { now: t0 + 7_000 + MINIGAME_COOLDOWN_MS - 1_000 }),
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
     );
+    // Minigame never grants free Tickets, Ink Essence, or Gems
+    assert.equal(answered.state.inventory.tickets, 0);
+    assert.equal(answered.state.inventory.ink_essence, 0);
+    assert.equal(answered.state.inventory.gems, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards enforce strict scarcity", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_700_000_000_000;
+    const userId = "collector_scarce_1";
+
+    // Catalog invariants: Ink & Tickets are ONLY sold in gem_shop for Gems (never Gold)
+    const inkItems = SHOP_CATALOG.filter(
+      (i) => i.reward.kind === "stackable" && i.reward.slug === "ink_essence"
+    );
+    assert.ok(inkItems.length >= 3);
+    for (const item of inkItems) {
+      assert.equal(item.section, "gem_shop");
+      assert.ok(item.costs.every((c) => c.slug === "gems"));
+    }
+
+    const ticketItems = SHOP_CATALOG.filter(
+      (i) => i.reward.kind === "stackable" && i.reward.slug === "tickets"
+    );
+    assert.ok(ticketItems.length >= 2);
+    for (const item of ticketItems) {
+      assert.equal(item.section, "gem_shop");
+      assert.ok(item.costs.every((c) => c.slug === "gems"));
+    }
+
+    // Cannot buy Ink or Tickets with 0 Gems (even with lots of Gold)
+    claimDailyReward(db, userId, t0);
+    assert.throws(
+      () => purchaseShopItemTx(db, userId, "buy_ink_small", t0 + 10),
+      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+    );
+    assert.throws(
+      () => purchaseShopItemTx(db, userId, "buy_ticket_single", t0 + 20),
+      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+    );
+
+    // Vote grants +1 Drop Ticket and enforces 12-hour cooldown
+    const v1 = claimVoteRewardTx(db, userId, t0 + 30);
+    assert.equal(v1.granted.tickets, 1);
+    assert.equal(v1.votesCount, 1);
+    assert.equal(v1.state.inventory.tickets, 1);
+    assert.equal(v1.state.votesCount, 1);
+    assert.equal(v1.state.lastVoteAt, t0 + 30);
+
+    assert.throws(
+      () => claimVoteRewardTx(db, userId, t0 + 30 + VOTE_COOLDOWN_MS - 1_000),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 400
+    );
+
+    const v2 = claimVoteRewardTx(db, userId, t0 + 30 + VOTE_COOLDOWN_MS);
+    assert.equal(v2.votesCount, 2);
+    assert.equal(v2.state.inventory.tickets, 2);
+
+    // Purchase real-money USD Gem pack -> records SQLite order and credits Gems
+    const order = purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 100);
+    assert.equal(typeof order.orderId, "string");
+    assert.ok(order.orderId.startsWith("gem_"));
+    assert.equal(order.pack.priceUsdCents, 199);
+    assert.equal(order.state.inventory.gems, 100);
+
+    const orderRow = db
+      .prepare(`SELECT pack_id, gems_granted, amount_usd_cents, currency, status FROM gem_orders WHERE id = ?`)
+      .get(order.orderId) as {
+      pack_id: string;
+      gems_granted: number;
+      amount_usd_cents: number;
+      currency: string;
+      status: string;
+    };
+    assert.deepEqual(orderRow, {
+      pack_id: "gem_pack_starter",
+      gems_granted: 100,
+      amount_usd_cents: 199,
+      currency: "USD",
+      status: "completed",
+    });
+
+    // Spend Gems for Ink Essence (25 Gems -> +10 Ink) and Drop Ticket (40 Gems -> +1 Ticket)
+    const inkBuy = purchaseShopItemTx(db, userId, "buy_ink_small", t0 + 110);
+    assert.equal(inkBuy.state.inventory.gems, 75);
+    assert.equal(inkBuy.state.inventory.ink_essence, 10);
+
+    const ticketBuy = purchaseShopItemTx(db, userId, "buy_ticket_single", t0 + 120);
+    assert.equal(ticketBuy.state.inventory.gems, 35);
+    assert.equal(ticketBuy.state.inventory.tickets, 3);
   } finally {
     db.close();
   }

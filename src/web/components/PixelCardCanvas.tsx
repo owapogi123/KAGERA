@@ -1,15 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { getCharacterById } from "../data/characters";
+import type { FrameId } from "../data/cosmetics";
 import type { ArtCropConfig } from "../engine/cardLayout";
+import {
+  type FrameTransitionMode,
+  getTransitionDurationMs,
+} from "../engine/frameEffects";
 import type { OwnedCard } from "../engine/gacha";
 import {
   CARD_H,
   CARD_W,
+  type FrameTransitionRenderState,
   renderCharacterAvatar,
   renderCharacterFramingPreview,
   renderPixelCard,
 } from "../engine/pixelRenderer";
 import { subscribeSpriteLoads } from "../engine/spriteCache";
+
+export interface FrameTransitionTrigger {
+  id: number;
+  fromFrame: FrameId;
+  toFrame: FrameId;
+  mode: FrameTransitionMode;
+}
 
 interface PixelCardCanvasProps {
   card: OwnedCard;
@@ -20,6 +33,7 @@ interface PixelCardCanvasProps {
   /** Display preset: "sm" (250x350), "md" (280x392), "lg" (360x504) */
   size?: "sm" | "md" | "lg";
   animate?: boolean;
+  frameTransitionTrigger?: FrameTransitionTrigger | null;
   className?: string;
 }
 
@@ -37,10 +51,13 @@ export function PixelCardCanvas({
   rosterArtCrops,
   size = "md",
   animate = true,
+  frameTransitionTrigger = null,
   className = "",
 }: PixelCardCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [artVersion, setArtVersion] = useState(0);
+  const [transitionPhase, setTransitionPhase] = useState<"idle" | FrameTransitionMode>("idle");
+  const lastHandledTriggerIdRef = useRef<number>(0);
 
   useEffect(() => {
     const unsub = subscribeSpriteLoads(() => {
@@ -68,17 +85,64 @@ export function PixelCardCanvas({
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-    const needsAnimation =
+    const needsAmbientAnimation =
       animate &&
       !prefersReducedMotion &&
       (card.cosmetics.aura !== "none" || card.stars === 5 || card.printNumber <= 9);
+
+    let activeTransition: {
+      fromFrame: FrameId;
+      toFrame: FrameId;
+      mode: FrameTransitionMode;
+      startMs: number;
+      durationMs: number;
+    } | null = null;
+
+    if (
+      animate &&
+      !prefersReducedMotion &&
+      frameTransitionTrigger &&
+      frameTransitionTrigger.id !== lastHandledTriggerIdRef.current
+    ) {
+      lastHandledTriggerIdRef.current = frameTransitionTrigger.id;
+      activeTransition = {
+        fromFrame: frameTransitionTrigger.fromFrame,
+        toFrame: frameTransitionTrigger.toFrame,
+        mode: frameTransitionTrigger.mode,
+        startMs: performance.now(),
+        durationMs: getTransitionDurationMs(frameTransitionTrigger.mode),
+      };
+      setTransitionPhase(frameTransitionTrigger.mode);
+    } else {
+      setTransitionPhase("idle");
+    }
 
     let rafId = 0;
     const startTime = performance.now();
     let lastDraw = 0;
 
+    const getTransitionFrame = (now: number): FrameTransitionRenderState | null => {
+      if (!activeTransition) return null;
+      const elapsed = now - activeTransition.startMs;
+      const progress = Math.min(1, Math.max(0, elapsed / activeTransition.durationMs));
+      if (progress >= 1) {
+        activeTransition = null;
+        setTransitionPhase("idle");
+        return null;
+      }
+      return {
+        fromFrame: activeTransition.fromFrame,
+        toFrame: activeTransition.toFrame,
+        mode: activeTransition.mode,
+        progress,
+      };
+    };
+
     const drawFrame = (now: number) => {
-      if (!needsAnimation) {
+      const transition = getTransitionFrame(now);
+      const minStepMs = transition ? 16 : 55;
+
+      if (!transition && !needsAmbientAnimation) {
         renderPixelCard(ctx, {
           card,
           wishlistCount,
@@ -86,11 +150,12 @@ export function PixelCardCanvas({
           rosterArtUrls,
           rosterArtCrops,
           timeSec: 0,
+          frameTransition: null,
         });
         return;
       }
 
-      if (now - lastDraw >= 55) {
+      if (now - lastDraw >= minStepMs) {
         lastDraw = now;
         renderPixelCard(ctx, {
           card,
@@ -99,9 +164,13 @@ export function PixelCardCanvas({
           rosterArtUrls,
           rosterArtCrops,
           timeSec: (now - startTime) / 1000,
+          frameTransition: transition,
         });
       }
-      rafId = window.requestAnimationFrame(drawFrame);
+
+      if (activeTransition || needsAmbientAnimation) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
     };
 
     renderPixelCard(ctx, {
@@ -111,15 +180,33 @@ export function PixelCardCanvas({
       rosterArtUrls,
       rosterArtCrops,
       timeSec: 0,
+      frameTransition: activeTransition
+        ? {
+            fromFrame: activeTransition.fromFrame,
+            toFrame: activeTransition.toFrame,
+            mode: activeTransition.mode,
+            progress: 0,
+          }
+        : null,
     });
-    if (needsAnimation) {
+
+    if (activeTransition || needsAmbientAnimation) {
       rafId = window.requestAnimationFrame(drawFrame);
     }
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [card, wishlistCount, isWishlisted, rosterArtUrls, rosterArtCrops, animate, artVersion]);
+  }, [
+    card,
+    wishlistCount,
+    isWishlisted,
+    rosterArtUrls,
+    rosterArtCrops,
+    animate,
+    artVersion,
+    frameTransitionTrigger,
+  ]);
 
   const char = getCharacterById(card.characterId);
   const { width } = DISPLAY_DIMENSIONS[size];
@@ -132,6 +219,7 @@ export function PixelCardCanvas({
       style={{ width: `${width}px`, aspectRatio: "5 / 7", height: "auto" }}
       className={`block select-none rounded-[14px] shadow-[0_14px_34px_rgba(0,0,0,0.52)] ${className}`}
       data-testid={`pixel-card-${card.code}`}
+      data-frame-transition={transitionPhase}
       aria-label={`${char.name}, code ${card.code}, print #${card.printNumber}, ${card.stars} stars`}
       role="img"
     />

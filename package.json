@@ -9,7 +9,7 @@
     "build": "vite build",
     "lint": "tsc --noEmit",
     "bot": "tsx src/index.ts",
-    "test": "tsx --test src/web/data/commands.test.ts src/web/engine/codes.test.ts src/web/engine/gacha.test.ts src/web/engine/cardStats.test.ts src/web/engine/starDistribution.test.ts src/web/engine/cardLayout.test.ts src/web/engine/painterlyPost.test.ts src/web/engine/animeArtFinder.test.ts src/server/imageProxy.test.ts src/server/economyService.test.ts src/server/tradeChatParser.test.ts src/server/socialService.test.ts src/server/discordBot.test.ts"
+    "test": "tsx --test src/web/data/commands.test.ts src/web/engine/codes.test.ts src/web/engine/gacha.test.ts src/web/engine/cardStats.test.ts src/web/engine/starDistribution.test.ts src/web/engine/cardLayout.test.ts src/web/engine/painterlyPost.test.ts src/web/engine/frameEffects.test.ts src/web/engine/animeArtFinder.test.ts src/server/imageProxy.test.ts src/server/economyService.test.ts src/server/tradeChatParser.test.ts src/server/socialService.test.ts src/server/discordBot.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -29,6 +29,7 @@
     "discord.js": "^14.28.1",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "gifenc": "^1.0.3",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

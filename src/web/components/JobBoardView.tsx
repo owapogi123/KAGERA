@@ -162,7 +162,7 @@ export function JobBoardView({
     const payout = await onRunWork();
     if (payout) {
       setNotice(
-        `Shift complete! Earned +${payout.gold} Gold and +${payout.inkEssence} Ink Essence (including +${payout.workerBonusGold}g / +${payout.workerBonusInk} Ink from your workers).`
+        `Shift complete! Earned +${payout.gold} Gold (including +${payout.workerBonusGold}g from your workers).`
       );
       void loadJobBoard();
     }
@@ -250,7 +250,7 @@ export function JobBoardView({
               {summary.assignedCount} / {JOB_BOARD_SLOT_COUNT}
             </p>
             <p className="mt-1 text-xs text-[#7D879D]">
-              Slots boost Gold (+0.12× Effort, cap +260g) &amp; Ink
+              Slots boost shift Gold (+0.12× Effort, cap +260g)
             </p>
           </div>
 
@@ -266,8 +266,7 @@ export function JobBoardView({
               {summary.totalEffort.toLocaleString()}
             </p>
             <p className="mt-1 text-xs text-[#7D879D]">
-              Worker Bonus: +{summary.projectedPayout.workerBonusGold}g · +
-              {summary.projectedPayout.workerBonusInk} Ink
+              Worker Bonus: +{summary.projectedPayout.workerBonusGold} Gold / shift
             </p>
           </div>
 
@@ -277,7 +276,7 @@ export function JobBoardView({
               <Coins className="h-4 w-4 text-[#8ED4B8]" aria-hidden="true" />
             </div>
             <p className="mt-1.5 font-mono text-2xl font-bold text-[#8ED4B8] tabular-nums">
-              +{summary.projectedPayout.gold}g · +{summary.projectedPayout.inkEssence} Ink
+              +{summary.projectedPayout.gold} Gold
             </p>
             <p className="mt-1 text-xs text-[#7D879D]">
               Includes base shift + collection + worker bonuses

@@ -29,9 +29,18 @@ import {
   getStarLabel,
   getWishlistCount,
 } from "../engine/gacha";
+import {
+  type FrameTransitionMode,
+  getFrameEffectTheme,
+  getTransitionDurationMs,
+} from "../engine/frameEffects";
 import { ART_FINISHES, type ArtFinishId, DEFAULT_ART_FINISH } from "../engine/painterlyPost";
 import { loadPortraitFromUrl, prepareUploadedImageDataUrl } from "../engine/spriteCache";
-import { PixelCardCanvas, exportPixelCardPng } from "./PixelCardCanvas";
+import {
+  type FrameTransitionTrigger,
+  PixelCardCanvas,
+  exportPixelCardPng,
+} from "./PixelCardCanvas";
 
 interface WorkshopViewProps {
   state: GachaState;
@@ -75,6 +84,39 @@ export function WorkshopView({
     activeCard?.cosmetics.morph ?? "default_silver"
   );
   const [previewAura, setPreviewAura] = useState<AuraId>(activeCard?.cosmetics.aura ?? "none");
+  const transitionIdRef = useRef(0);
+  const [frameTransition, setFrameTransition] = useState<FrameTransitionTrigger | null>(null);
+  const [glowPulse, setGlowPulse] = useState<{ color: string; mode: FrameTransitionMode } | null>(
+    null
+  );
+  const glowTimerRef = useRef<number | null>(null);
+
+  const triggerFrameEffect = (
+    fromFrame: FrameId,
+    toFrame: FrameId,
+    mode: FrameTransitionMode
+  ) => {
+    const nextId = ++transitionIdRef.current;
+    setFrameTransition({ id: nextId, fromFrame, toFrame, mode });
+    const effectFrame = mode === "remove" ? fromFrame : toFrame;
+    const theme = getFrameEffectTheme(effectFrame);
+    setGlowPulse({ color: theme.outerGlowColor, mode });
+    if (glowTimerRef.current !== null) {
+      window.clearTimeout(glowTimerRef.current);
+    }
+    glowTimerRef.current = window.setTimeout(() => {
+      setGlowPulse(null);
+      glowTimerRef.current = null;
+    }, getTransitionDurationMs(mode));
+  };
+
+  useEffect(() => {
+    return () => {
+      if (glowTimerRef.current !== null) {
+        window.clearTimeout(glowTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeCard) return;
@@ -236,12 +278,21 @@ export function WorkshopView({
     }
   };
 
+  const handleSelectPreviewFrame = (nextFrame: FrameId) => {
+    if (nextFrame === previewFrame) return;
+    const prev = previewFrame;
+    setPreviewFrame(nextFrame);
+    triggerFrameEffect(prev, nextFrame, nextFrame === "common_silver" ? "remove" : "preview");
+  };
+
   const handleApplyPreviewFrame = async () => {
     setCosmeticNotice(null);
+    const previousEquippedFrame = activeCard.cosmetics.frame;
     if (previewFrame === "common_silver") {
       if (!activeCard.frameInstanceId) return;
       const ok = await onApplyCosmeticAction(activeCard.code, { action: "remove_frame" });
       if (ok) {
+        triggerFrameEffect(previousEquippedFrame, "common_silver", "remove");
         setCosmeticNotice("Frame unbound using 1 Swap Orb and returned to your Inventory.");
       }
       return;
@@ -254,6 +305,7 @@ export function WorkshopView({
       instanceId: instance.id,
     });
     if (ok) {
+      triggerFrameEffect(previousEquippedFrame, previewFrame, "apply");
       setCosmeticNotice(
         activeCard.frameInstanceId
           ? "Swapped Frame using 1 Swap Orb. Previous Frame returned to Inventory."
@@ -417,6 +469,9 @@ export function WorkshopView({
             <button
               type="button"
               onClick={() => {
+                if (previewFrame !== activeCard.cosmetics.frame) {
+                  triggerFrameEffect(previewFrame, activeCard.cosmetics.frame, "preview");
+                }
                 setPreviewFrame(activeCard.cosmetics.frame);
                 setPreviewMorph(activeCard.cosmetics.morph);
                 setPreviewAura(activeCard.cosmetics.aura);
@@ -471,15 +526,31 @@ export function WorkshopView({
           )}
 
           <div className="flex items-center justify-center py-1">
-            <PixelCardCanvas
-              card={previewCard}
-              wishlistCount={wlCount}
-              isWishlisted={isWishlisted}
-              rosterArtUrls={state.rosterArtUrls}
-              rosterArtCrops={state.rosterArtCrops}
-              size="lg"
-              className="max-w-[280px] sm:max-w-[360px]"
-            />
+            <div
+              className="rounded-[18px] p-1 transition-[box-shadow,transform] duration-500 ease-out"
+              style={
+                glowPulse
+                  ? {
+                      boxShadow:
+                        glowPulse.mode === "apply"
+                          ? `0 0 38px ${glowPulse.color}, 0 0 12px ${glowPulse.color}`
+                          : `0 0 24px ${glowPulse.color}`,
+                      transform: glowPulse.mode === "apply" ? "scale(1.015)" : "scale(1)",
+                    }
+                  : undefined
+              }
+            >
+              <PixelCardCanvas
+                card={previewCard}
+                wishlistCount={wlCount}
+                isWishlisted={isWishlisted}
+                rosterArtUrls={state.rosterArtUrls}
+                rosterArtCrops={state.rosterArtCrops}
+                frameTransitionTrigger={frameTransition}
+                size="lg"
+                className="max-w-[280px] sm:max-w-[360px]"
+              />
+            </div>
           </div>
 
           <div className="w-full space-y-1 border-t border-[#1E2330] pt-4 text-center">
@@ -790,7 +861,7 @@ export function WorkshopView({
                   <button
                     key={frame.id}
                     type="button"
-                    onClick={() => setPreviewFrame(frame.id)}
+                    onClick={() => handleSelectPreviewFrame(frame.id)}
                     aria-pressed={isPreviewing}
                     className={`flex flex-col items-start gap-1 rounded-lg border px-4 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E04F5F] cursor-pointer ${
                       isPreviewing

@@ -1,6 +1,20 @@
-import { CheckCircle2, Coins, Frame, Package, ShoppingBag, Sparkles, Wand2 } from "lucide-react";
-import { useState } from "react";
 import {
+  CheckCircle2,
+  Coins,
+  CreditCard,
+  Frame,
+  Gem,
+  Package,
+  ShoppingBag,
+  Sparkles,
+  Ticket,
+  Wand2,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  GEM_STORE_PACKS,
+  type GemStorePackDef,
   ITEM_CATALOG_MAP,
   SHOP_CATALOG,
   type ShopItemDef,
@@ -12,7 +26,11 @@ interface ShopViewProps {
   state: GachaState;
   busyAction: string | null;
   onBuyItem: (shopItemId: string) => Promise<boolean>;
+  onCheckoutGemPack: (
+    packId: string
+  ) => Promise<{ pack: GemStorePackDef; orderId: string } | null>;
   onGoToInventory: () => void;
+  onGoToVote: () => void;
   onGoToWorkshop: () => void;
 }
 
@@ -20,14 +38,32 @@ export function ShopView({
   state,
   busyAction,
   onBuyItem,
+  onCheckoutGemPack,
   onGoToInventory,
+  onGoToVote,
   onGoToWorkshop,
 }: ShopViewProps) {
   const [recentPurchase, setRecentPurchase] = useState<string | null>(null);
+  const [checkoutPack, setCheckoutPack] = useState<GemStorePackDef | null>(null);
 
+  const gemExchangeItems = SHOP_CATALOG.filter((item) => item.section === "gem_shop");
   const frameItems = SHOP_CATALOG.filter((item) => item.section === "frames");
   const consumableItems = SHOP_CATALOG.filter((item) => item.section === "consumables");
   const boosterItems = SHOP_CATALOG.filter((item) => item.section === "boosters");
+
+  const isCheckingOut =
+    checkoutPack !== null && busyAction === `gem_pack:${checkoutPack.id}`;
+
+  useEffect(() => {
+    if (!checkoutPack) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isCheckingOut) {
+        setCheckoutPack(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [checkoutPack, isCheckingOut]);
 
   const handlePurchase = async (item: ShopItemDef) => {
     setRecentPurchase(null);
@@ -38,6 +74,17 @@ export function ShopView({
         ? `Crafted 1× ${item.name} — stored as a physical item in your Inventory.`
         : `Purchased ${item.reward.quantity}× ${item.name}.`
     );
+  };
+
+  const handleConfirmGemCheckout = async () => {
+    if (!checkoutPack) return;
+    setRecentPurchase(null);
+    const res = await onCheckoutGemPack(checkoutPack.id);
+    if (!res) return;
+    setRecentPurchase(
+      `Order ${res.orderId} complete — added +${res.pack.gems.toLocaleString()} Gems (${res.pack.priceUsdLabel} USD) to your vault.`
+    );
+    setCheckoutPack(null);
   };
 
   const getOwnedCount = (item: ShopItemDef): number => {
@@ -54,6 +101,14 @@ export function ShopView({
     const affordable = canAffordCosts(state.inventory, item.costs);
     const owned = getOwnedCount(item);
     const isBuying = busyAction === `shop:${item.id}`;
+    const isGemsOnly = item.costs.every((cost) => cost.slug === "gems");
+
+    const disabledLabel =
+      item.reward.kind === "frame_instance"
+        ? "Insufficient Materials"
+        : isGemsOnly
+          ? "Insufficient Gems"
+          : "Insufficient Gold / Ink";
 
     return (
       <article
@@ -65,7 +120,7 @@ export function ShopView({
           <div className="flex items-start justify-between gap-2">
             <h3 className="text-sm font-semibold text-[#F5F7FB]">{item.name}</h3>
             <span className="font-mono text-xs text-[#8F99AC] tabular-nums shrink-0">
-              Owned: {owned}
+              Owned: {owned.toLocaleString()}
             </span>
           </div>
           <p className="text-xs leading-relaxed text-[#8F99AC]">{item.description}</p>
@@ -82,10 +137,14 @@ export function ShopView({
                 <span
                   key={cost.slug}
                   className={`font-mono font-semibold tabular-nums ${
-                    enough ? "text-[#EEF1F6]" : "text-[#FF8A96]"
+                    enough
+                      ? cost.slug === "gems"
+                        ? "text-[#F29CB8]"
+                        : "text-[#EEF1F6]"
+                      : "text-[#FF8A96]"
                   }`}
                 >
-                  {cost.quantity} {meta.shortName}
+                  {cost.quantity.toLocaleString()} {meta.shortName}
                 </span>
               );
             })}
@@ -106,12 +165,14 @@ export function ShopView({
               {isBuying
                 ? "Processing..."
                 : item.reward.kind === "frame_instance"
-                ? affordable
-                  ? "Craft Frame"
-                  : "Insufficient Materials"
-                : affordable
-                ? "Buy Item"
-                : "Insufficient Gold / Ink"}
+                  ? affordable
+                    ? "Craft Frame"
+                    : disabledLabel
+                  : affordable
+                    ? isGemsOnly
+                      ? "Buy with Gems"
+                      : "Buy Item"
+                    : disabledLabel}
             </span>
           </button>
         </div>
@@ -122,39 +183,43 @@ export function ShopView({
   return (
     <div className="flex flex-col gap-8">
       <section className="flex flex-col gap-4 border-b border-[#1E2330] pb-5 lg:flex-row lg:items-end lg:justify-between">
-        <div className="space-y-1">
+        <div className="space-y-1 max-w-2xl">
           <h1 className="text-2xl font-bold tracking-tight text-[#F5F7FB] sm:text-3xl">
-            Shop &amp; Craft
+            Shop &amp; Gem Store
           </h1>
           <p className="text-sm text-[#9AA3B5]">
-            Spend earned Gold and Ink Essence to craft physical Collector Frames, Morph Vials, Aura
-            Scrolls, Swap Orbs, and Drop Boosters.
+            Purchase real-money Gem packs (USD), exchange Gems for scarce Ink Essence or Drop
+            Tickets, and craft Collector Frames and Boosters.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-2.5 text-xs">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-2.5 text-xs shrink-0 lg:flex-nowrap">
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             <Coins className="h-3.5 w-3.5 text-[#E8C568]" aria-hidden="true" />
             <span className="text-[#9AA3B5]">Gold:</span>
             <strong className="font-mono font-semibold text-[#F5F7FB] tabular-nums">
               {state.inventory.gold.toLocaleString()}
             </strong>
           </div>
-          <span aria-hidden="true" className="text-[#2B3245]">
-            |
-          </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            <Gem className="h-3.5 w-3.5 text-[#E06D94]" aria-hidden="true" />
+            <span className="text-[#9AA3B5]">Gems:</span>
+            <strong
+              data-testid="shop-gems-balance"
+              className="font-mono font-semibold text-[#F6B4C8] tabular-nums"
+            >
+              {state.inventory.gems.toLocaleString()}
+            </strong>
+          </div>
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="h-2 w-2 rounded-full bg-[#A499F0]" aria-hidden="true" />
-            <span className="text-[#9AA3B5]">Ink Essence:</span>
+            <span className="text-[#9AA3B5]">Ink:</span>
             <strong className="font-mono font-semibold text-[#F5F7FB] tabular-nums">
               {state.inventory.ink_essence.toLocaleString()}
             </strong>
           </div>
-          <span aria-hidden="true" className="text-[#2B3245]">
-            |
-          </span>
-          <div className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#62C8F5]" aria-hidden="true" />
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            <Ticket className="h-3.5 w-3.5 text-[#62C8F5]" aria-hidden="true" />
             <span className="text-[#9AA3B5]">Tickets:</span>
             <strong className="font-mono font-semibold text-[#F5F7FB] tabular-nums">
               {state.inventory.tickets.toLocaleString()}
@@ -166,6 +231,7 @@ export function ShopView({
       {recentPurchase && (
         <div
           role="status"
+          data-testid="shop-purchase-notice"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#273E31] bg-[#121F18] px-4 py-3 text-xs text-[#9AE6B4]"
         >
           <span className="flex items-center gap-2">
@@ -191,13 +257,111 @@ export function ShopView({
         </div>
       )}
 
-      {/* 1. Craftable Frames */}
+      {/* 1. Real-Money Gem Store (USD) */}
+      <section
+        aria-labelledby="shop-gems-heading"
+        data-testid="shop-gem-store"
+        className="space-y-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Gem className="h-4 w-4 text-[#E06D94]" aria-hidden="true" />
+            <h2 id="shop-gems-heading" className="text-base font-semibold text-[#F5F7FB]">
+              1. Gem Store (Real Money · USD)
+            </h2>
+          </div>
+          <span className="text-xs text-[#8F99AC]">
+            Premium currency — required to purchase Ink Essence and extra Drop Tickets
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {GEM_STORE_PACKS.map((pack) => {
+            const isHighlighted = pack.id === "gem_pack_vault";
+            return (
+              <article
+                key={pack.id}
+                data-testid={`gem-pack-${pack.id}`}
+                className={`flex flex-col justify-between gap-4 rounded-xl border p-4 transition-colors ${
+                  isHighlighted
+                    ? "border-[#7E3852] bg-[#19121B]"
+                    : "border-[#232838] bg-[#12151E]"
+                }`}
+              >
+                <div className="space-y-2">
+                  <div className="space-y-0.5">
+                    <span className="block min-h-[14px] font-mono text-[10px] font-semibold uppercase tracking-wide text-[#F29CB8]">
+                      {pack.bonusLabel ?? "Standard Pack"}
+                    </span>
+                    <h3 className="text-sm font-semibold text-[#F5F7FB]">{pack.name}</h3>
+                  </div>
+
+                  <div className="flex items-baseline gap-1.5 pt-0.5">
+                    <Gem className="h-4 w-4 shrink-0 text-[#E06D94]" aria-hidden="true" />
+                    <span className="font-mono text-2xl font-bold text-[#F5F7FB] tabular-nums">
+                      {pack.gems.toLocaleString()}
+                    </span>
+                    <span className="font-mono text-xs text-[#9AA3B5]">Gems</span>
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-[#8F99AC]">{pack.description}</p>
+                </div>
+
+                <div className="border-t border-[#222738] pt-3">
+                  <button
+                    type="button"
+                    data-testid={`gem-pack-buy-${pack.id}`}
+                    onClick={() => setCheckoutPack(pack)}
+                    className={`inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                      isHighlighted
+                        ? "bg-[#E04F5F] text-white hover:bg-[#EE5D6D]"
+                        : "border border-[#3D2835] bg-[#1E141D] text-[#F7C5D6] hover:border-[#E06D94] hover:bg-[#291826] hover:text-white"
+                    }`}
+                  >
+                    <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Buy · {pack.priceUsdLabel}</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. Gem Exchange: Ink Essence & Drop Tickets (Gems Only) */}
+      <section
+        aria-labelledby="shop-gem-exchange-heading"
+        data-testid="shop-gem-exchange"
+        className="space-y-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Ticket className="h-4 w-4 text-[#62C8F5]" aria-hidden="true" />
+            <h2 id="shop-gem-exchange-heading" className="text-base font-semibold text-[#F5F7FB]">
+              2. Gem Exchange — Ink Essence &amp; Drop Tickets (Gems Only)
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToVote}
+            className="text-xs font-semibold text-[#62C8F5] hover:text-white cursor-pointer"
+          >
+            Earn a Free Ticket by Voting (12h) →
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {gemExchangeItems.map(renderShopCard)}
+        </div>
+      </section>
+
+      {/* 3. Craftable Frames */}
       <section aria-labelledby="shop-frames-heading" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
             <Frame className="h-4 w-4 text-[#E8C568]" aria-hidden="true" />
             <h2 id="shop-frames-heading" className="text-base font-semibold text-[#F5F7FB]">
-              1. Collector Frames (Physical Instances)
+              3. Collector Frames (Physical Instances)
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
@@ -209,13 +373,13 @@ export function ShopView({
         </div>
       </section>
 
-      {/* 2. Cosmetic Consumables */}
+      {/* 4. Cosmetic Consumables */}
       <section aria-labelledby="shop-consumables-heading" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
             <Wand2 className="h-4 w-4 text-[#62C8F5]" aria-hidden="true" />
             <h2 id="shop-consumables-heading" className="text-base font-semibold text-[#F5F7FB]">
-              2. Cosmetic Vials, Scrolls &amp; Swap Orbs
+              4. Cosmetic Vials, Scrolls &amp; Swap Orbs
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
@@ -227,30 +391,31 @@ export function ShopView({
         </div>
       </section>
 
-      {/* 3. Boosters & Tickets */}
+      {/* 5. Boosters */}
       <section aria-labelledby="shop-boosters-heading" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#E04F5F]" aria-hidden="true" />
             <h2 id="shop-boosters-heading" className="text-base font-semibold text-[#F5F7FB]">
-              3. Drop Boosters &amp; Tickets
+              5. Drop &amp; Wishlist Boosters
             </h2>
           </div>
           <span className="text-xs text-[#8F99AC]">
-            Accelerate drops or boost wishlisted character spawn weights
+            Bypass drop cooldowns or boost wishlisted character spawn weights with Gold
           </span>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {boosterItems.map(renderShopCard)}
         </div>
       </section>
 
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-3 text-xs text-[#8F99AC]">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E2330] bg-[#11141C] px-4 py-3 text-xs text-[#8F99AC]">
         <span className="flex items-center gap-2">
           <Package className="h-4 w-4 text-[#9AA3B5] shrink-0" aria-hidden="true" />
           <span>
-            Need more Gold or Ink Essence? Claim your Daily Stipend in Inventory or burn duplicate
-            cards in Collection.
+            Earn Gold from Daily Stipends, Work Shifts, Trivia, and card burns. Earn free Drop
+            Tickets by Voting every 12h in Inventory — or stock up on Gems above for Ink Essence
+            and extra Tickets.
           </span>
         </span>
         <button
@@ -258,9 +423,107 @@ export function ShopView({
           onClick={onGoToInventory}
           className="font-semibold text-[#E8828E] hover:text-white whitespace-nowrap cursor-pointer"
         >
-          Go to Inventory →
+          Go to Inventory &amp; Vote →
         </button>
       </div>
+
+      {/* Real-Money USD Gem Pack Checkout Confirmation Modal */}
+      {checkoutPack && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gem-checkout-modal-title"
+          data-testid="gem-checkout-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !isCheckingOut) {
+              setCheckoutPack(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-md space-y-5 rounded-2xl border border-[#5B2A3E] bg-[#11151F] p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#6E2C47] bg-[#26131E] text-[#F29CB8]">
+                  <Gem className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="gem-checkout-modal-title"
+                    className="text-lg font-bold text-[#F5F7FB]"
+                  >
+                    Confirm Gem Purchase
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#9AA3B5]">
+                    Real-money USD checkout · Credits immediately to your SQLite vault
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isCheckingOut}
+                onClick={() => setCheckoutPack(null)}
+                aria-label="Close Gem checkout modal"
+                className="rounded-lg p-1.5 text-[#9AA3B5] hover:bg-[#1B2130] hover:text-white disabled:opacity-50 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-[#212738] bg-[#0D1018] p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#8F99AC]">Pack</span>
+                <span className="font-semibold text-[#F5F7FB]">{checkoutPack.name}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#8F99AC]">Gems Credited</span>
+                <span className="font-mono font-bold text-[#F6B4C8] tabular-nums">
+                  +{checkoutPack.gems.toLocaleString()} Gems
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-[#1D2333] pt-2.5">
+                <span className="font-semibold text-[#D6DCE8]">Total (USD)</span>
+                <span className="font-mono text-base font-bold text-[#F5F7FB] tabular-nums">
+                  {checkoutPack.priceUsdLabel} USD
+                </span>
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-[#8F99AC]">
+              Gems are KAGERA&apos;s real-money store currency used to unlock Ink Essence and
+              premium Drop Tickets. Completing checkout records a USD order receipt in your vault
+              ledger.
+            </p>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isCheckingOut}
+                onClick={() => setCheckoutPack(null)}
+                data-testid="gem-checkout-cancel-btn"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-lg border border-[#2B3245] bg-[#151924] px-4 py-2 text-xs font-semibold text-[#D6DCE8] transition-colors hover:border-[#495572] hover:text-white disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isCheckingOut}
+                onClick={() => void handleConfirmGemCheckout()}
+                data-testid="gem-checkout-confirm-btn"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#E04F5F] px-4 py-2 font-mono text-xs font-bold text-white transition-colors hover:bg-[#EE5D6D] disabled:opacity-60 cursor-pointer"
+              >
+                <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {isCheckingOut
+                    ? "Processing..."
+                    : `Pay ${checkoutPack.priceUsdLabel}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

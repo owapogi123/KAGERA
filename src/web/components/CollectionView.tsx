@@ -248,7 +248,7 @@ export function CollectionView({
         .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
         .join(", ");
       setStatusNotice(
-        `Burned ${count} card${count === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+        `Burned ${count} card${count === 1 ? "" : "s"} for +${payout.gold} Gold${dustText ? `, ${dustText}` : ""}.`
       );
       setSelectedForBurn([]);
       setBurnConfirmTarget(null);
@@ -265,7 +265,7 @@ export function CollectionView({
         .map(([slug, qty]) => `+${qty} ${ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}`)
         .join(", ");
       setStatusNotice(
-        `Melted ${targetCodes.length} 1★–2★ duplicate card${targetCodes.length === 1 ? "" : "s"} for +${payout.gold} Gold, +${payout.inkEssence} Ink Essence${dustText ? `, ${dustText}` : ""}.`
+        `Melted ${targetCodes.length} 1★–2★ duplicate card${targetCodes.length === 1 ? "" : "s"} for +${payout.gold} Gold${dustText ? `, ${dustText}` : ""}.`
       );
       setSelectedForBurn([]);
       setBurnConfirmTarget(null);
@@ -307,7 +307,7 @@ export function CollectionView({
             onClick={() => setBurnConfirmTarget("quick_dupes")}
             title={
               lowStarDupes.codes.length > 0
-                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g, +${lowStarDupePayout.inkEssence} Ink`
+                ? `Melt ${lowStarDupes.codes.length} unequipped 1★–2★ duplicate${lowStarDupes.codes.length === 1 ? "" : "s"} for +${lowStarDupePayout.gold}g & Star Dust`
                 : "No unequipped 1★ or 2★ duplicate cards to melt (best copy of every character is always protected)"
             }
             aria-label={
@@ -730,8 +730,8 @@ export function CollectionView({
               Burn Mode Active — Select unequipped cards to permanently dismantle
             </p>
             <p className="text-[#D4A4AC]">
-              Each burned card awards Gold, Ink Essence, and matching-tier Star Dust (with bonus
-              payouts for low prints #1–#99). Cards with equipped Frames or Auras are protected.
+              Each burned card awards Gold and matching-tier Star Dust (with bonus payouts for low
+              prints #1–#99). Cards with equipped Frames or Auras are protected.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -764,7 +764,7 @@ export function CollectionView({
           </h2>
           <p className="mt-1 max-w-md text-sm text-[#8F99AC]">
             {state.cards.length === 0
-              ? "New accounts start cleanly at 0 cards. Run a Free 3-Card Drop or claim Daily Drop Tickets to pull your first full-art cards."
+              ? "New accounts start cleanly at 0 cards. Run a Free 3-Card Drop or Vote in Inventory for Drop Tickets to pull your first full-art cards."
               : "Try switching filters or pulling more cards."}
           </p>
           <button
@@ -1031,8 +1031,7 @@ export function CollectionView({
                       ) : (
                         <span>
                           Payout: +{cardBurnPayout.gold}g · +{cardBurnPayout.dustQty}{" "}
-                          {ITEM_CATALOG_MAP[cardBurnPayout.dustSlug].shortName} · +
-                          {cardBurnPayout.inkEssence} Ink
+                          {ITEM_CATALOG_MAP[cardBurnPayout.dustSlug].shortName}
                         </span>
                       )}
                     </div>
@@ -1087,7 +1086,9 @@ export function CollectionView({
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
               <span className="text-[#FFE27A]">+{burnPreview.gold} Gold</span>
-              <span className="text-[#C2B8FF]">+{burnPreview.inkEssence} Ink Essence</span>
+              {burnPreview.inkEssence > 0 && (
+                <span className="text-[#C2B8FF]">+{burnPreview.inkEssence} Ink Essence</span>
+              )}
               {Object.entries(burnPreview.dust).map(([slug, qty]) => (
                 <span key={slug} className="text-[#9EE7C2]">
                   +{qty} {ITEM_CATALOG_MAP[slug as keyof typeof ITEM_CATALOG_MAP].shortName}
