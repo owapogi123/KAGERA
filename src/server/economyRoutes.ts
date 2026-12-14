@@ -1,6 +1,15 @@
 import { Router, type Request, type Response } from "express";
+import { EVENT_BANNERS } from "../web/data/banners";
 import { ALL_REMINDER_KINDS, type ReminderKind } from "../web/engine/economy";
 import type { KageraDatabase } from "./db";
+import { resolveRequestUserId } from "./discordAuth";
+import {
+  claimCompletedQuestsTx,
+  getUserAlbumSlots,
+  getUserBannerAndPity,
+  getUserQuestsState,
+  setUserActiveBannerTx,
+} from "./progressionService";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -61,27 +70,81 @@ function getParam(req: Request, key: string): string {
 export function createEconomyRouter(db: KageraDatabase): Router {
   const router = Router();
 
-  router.get("/state", (_req, res) => {
+  router.get("/state", (req, res) => {
     try {
-      const state = getFullState(db, DEFAULT_PLAYER_ID);
-      res.json({ state });
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      const state = getFullState(db, userId);
+      const bannerPity = getUserBannerAndPity(db, userId);
+      const quests = getUserQuestsState(db, userId);
+      res.json({ state, bannerPity, quests });
     } catch (err) {
       handleRouteError(res, err);
     }
   });
 
-  router.post("/daily", (_req, res) => {
+  router.get("/banners", (req, res) => {
     try {
-      const result = claimDailyReward(db, DEFAULT_PLAYER_ID);
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      res.json({
+        banners: EVENT_BANNERS,
+        current: getUserBannerAndPity(db, userId),
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/banners/select", (req, res) => {
+    try {
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      const bannerId = typeof req.body?.bannerId === "string" ? req.body.bannerId.trim() : "";
+      const current = setUserActiveBannerTx(db, userId, bannerId);
+      res.json({ current });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.get("/quests", (req, res) => {
+    try {
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      res.json({ quests: getUserQuestsState(db, userId) });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/quests/claim", (req, res) => {
+    try {
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      const result = claimCompletedQuestsTx(db, userId);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);
     }
   });
 
-  router.post("/vote", (_req, res) => {
+  router.get("/album", (req, res) => {
     try {
-      const result = claimVoteRewardTx(db, DEFAULT_PLAYER_ID);
+      const userId = resolveRequestUserId(req, DEFAULT_PLAYER_ID);
+      res.json({ slots: getUserAlbumSlots(db, userId) });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/daily", (req, res) => {
+    try {
+      const result = claimDailyReward(db, resolveRequestUserId(req, DEFAULT_PLAYER_ID));
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post("/vote", (req, res) => {
+    try {
+      const result = claimVoteRewardTx(db, resolveRequestUserId(req, DEFAULT_PLAYER_ID));
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);
@@ -94,7 +157,7 @@ export function createEconomyRouter(db: KageraDatabase): Router {
         typeof req.body?.eventId === "string" && req.body.eventId.trim().length > 0
           ? req.body.eventId.trim()
           : undefined;
-      const result = claimLimitedCardTx(db, DEFAULT_PLAYER_ID, eventId);
+      const result = claimLimitedCardTx(db, resolveRequestUserId(req, DEFAULT_PLAYER_ID), eventId);
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);
@@ -104,7 +167,9 @@ export function createEconomyRouter(db: KageraDatabase): Router {
   router.post("/drop/triple", (req, res) => {
     try {
       const useDropPass = Boolean(req.body?.useDropPass);
-      const result = performThreeCardDropTx(db, DEFAULT_PLAYER_ID, { useDropPass });
+      const result = performThreeCardDropTx(db, resolveRequestUserId(req, DEFAULT_PLAYER_ID), {
+        useDropPass,
+      });
       res.json(result);
     } catch (err) {
       handleRouteError(res, err);

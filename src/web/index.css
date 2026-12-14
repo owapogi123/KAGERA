@@ -1,16 +1,45 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Outfit", system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  /* Specimen-inspired Typography System (Nothing by Default / Yurei / LLUMINATE / Auracle) */
+  --font-display: "Unbounded", "Space Grotesk", system-ui, sans-serif;
+  --font-editorial: "Bodoni Moda", Georgia, serif;
+  --font-sans: "Space Grotesk", "Noto Sans JP", system-ui, sans-serif;
+  --font-jp: "Noto Sans JP", "Space Grotesk", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Sumi-Ink, Bone Paper & Surgical Vermilion Palette */
+  --color-bone: #efece4;
+  --color-bone-deep: #e3dfd4;
+  --color-bone-card: #f6f4ee;
+  --color-ink: #0b0b0d;
+  --color-ink-surface: #131317;
+  --color-ink-elevated: #19191f;
+  --color-graphite: #53514b;
+  --color-ash: #9a968c;
+  --color-crimson: #d91b24;
+  --color-crimson-bright: #ee242e;
+  --color-crimson-deep: #9c1118;
+
+  /* Sakuga Prismatic Impact Accents (strictly for hand-drawn VFX flashes) */
+  --color-sakuga-cyan: #00d4ff;
+  --color-sakuga-violet: #7b3ff2;
+  --color-sakuga-emerald: #18d688;
+  --color-sakuga-gold: #ffd028;
 }
 
 @layer base {
+  html {
+    background-color: #0b0b0d;
+    color: #0b0b0d;
+    scroll-behavior: smooth;
+  }
+
   body {
     font-family: var(--font-sans);
-    background-color: #0c0e13;
-    color: #eef1f6;
+    background-color: #efece4;
+    color: #0b0b0d;
+    overflow-x: hidden;
   }
 
   h1,
@@ -21,9 +50,155 @@
   }
 }
 
-.pixelated {
-  image-rendering: -moz-crisp-edges;
-  image-rendering: -webkit-crisp-edges;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
+.font-display-wide {
+  font-family: var(--font-display);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.font-jp {
+  font-family: var(--font-jp);
+}
+
+/* Archival bone-paper organic print grain (zero glossy blur) */
+.paper-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)' opacity='0.048'/%3E%3C/svg%3E");
+}
+
+/* Sumi-ink matte dark stone grain */
+.ink-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='i'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23i)' opacity='0.042'/%3E%3C/svg%3E");
+}
+
+/* Architectural editorial halftone dot wash (subtle manga print texture) */
+.manga-halftone-light {
+  background-image: radial-gradient(rgba(11, 11, 13, 0.14) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.manga-halftone-dark {
+  background-image: radial-gradient(rgba(239, 236, 228, 0.1) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+/* Architectural 45-degree chamfered slash-cut clips */
+.chamfer-sm {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 9px) 0,
+    100% 9px,
+    100% 100%,
+    9px 100%,
+    0 calc(100% - 9px)
+  );
+}
+
+.chamfer-md {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% 100%,
+    14px 100%,
+    0 calc(100% - 14px)
+  );
+}
+
+.chamfer-lg {
+  clip-path: polygon(
+    0 0,
+    calc(100% - 22px) 0,
+    100% 22px,
+    100% 100%,
+    22px 100%,
+    0 calc(100% - 22px)
+  );
+}
+
+/* Sharp Sakuga Rift chromatic pencil-grain shimmer */
+@keyframes sakuga-prism-drift {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.sakuga-prism-stroke {
+  background: linear-gradient(
+    90deg,
+    #00d4ff 0%,
+    #7b3ff2 22%,
+    #18d688 45%,
+    #ffd028 68%,
+    #d91b24 85%,
+    #00d4ff 100%
+  );
+  background-size: 200% 100%;
+  animation: sakuga-prism-drift 7s linear infinite;
+}
+
+/* Brutalist Editorial Marquee Tape */
+@keyframes kagera-tape {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-kagera-tape {
+  animation: kagera-tape 30s linear infinite;
+}
+
+.animate-kagera-tape:hover {
+  animation-play-state: paused;
+}
+
+/* Subtle 4-point sakuga star twinkle */
+@keyframes sakuga-star-pulse {
+  0%,
+  100% {
+    transform: scale(0.88) rotate(0deg);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.16) rotate(12deg);
+    opacity: 1;
+  }
+}
+
+.animate-sakuga-star {
+  animation: sakuga-star-pulse 3.2s steps(6, end) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-kagera-tape,
+  .animate-sakuga-star,
+  .sakuga-prism-stroke {
+    animation: none;
+  }
+}
+
+/* Crisp Architectural Ink Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0b0d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #32312e;
+  border-left: 1px solid #0b0b0d;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #d91b24;
 }

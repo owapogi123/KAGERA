@@ -1022,6 +1022,9 @@ function levenshteinDistance(a: string, b: string): number {
 }
 
 function getFrameShortKeyword(frameId: FrameId): string {
+  if (frameId.startsWith("sig_")) {
+    return frameId.slice(4);
+  }
   switch (frameId) {
     case "retro_rpg":
       return "gold";

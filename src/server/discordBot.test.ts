@@ -8,7 +8,7 @@ import {
   renderSingleCardPng,
   renderTripleDropSpreadPng,
 } from "../render";
-import { CHARACTERS, KAGERA_DEC_2026_ID } from "../web/data/characters";
+import { CHARACTERS, CORE_BUNDLED_CHARACTER_IDS, KAGERA_DEC_2026_ID } from "../web/data/characters";
 import { DAILY_COOLDOWN_MS, VOTE_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
@@ -72,10 +72,13 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 35 required KAGERA slash commands", () => {
+test("registers all 41 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
+    "album",
+    "announce",
     "aura",
+    "banner",
     "burn",
     "buy",
     "charinfo",
@@ -97,8 +100,10 @@ test("registers all 35 required KAGERA slash commands", () => {
     "morph",
     "multiburn",
     "prefix",
+    "quests",
     "reminders",
     "sell",
+    "setup-server",
     "shop",
     "tag",
     "trade",
@@ -107,6 +112,7 @@ test("registers all 35 required KAGERA slash commands", () => {
     "userinfo",
     "view",
     "vote",
+    "welcome",
     "wishlist",
     "work",
     "workerinfo",
@@ -720,9 +726,10 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   db.close();
 });
 
-test("all 12 characters ship with loadable bundled default portraits for offline Discord & Web rendering", async () => {
-  assert.equal(CHARACTERS.length, 12);
-  for (const ch of CHARACTERS) {
+test("all 12 flagship characters ship with loadable bundled portraits and full roster has 72 characters", async () => {
+  assert.equal(CHARACTERS.length, 72);
+  const coreSet = new Set<string>(CORE_BUNDLED_CHARACTER_IDS);
+  for (const ch of CHARACTERS.filter((c) => coreSet.has(c.id))) {
     assert.ok(
       ch.portraitUrl.startsWith("/portraits/"),
       `Expected bundled default portrait for ${ch.id}`
@@ -769,15 +776,15 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
   assert.equal(partialReply.selectMenu.options.length, 1);
   assert.equal(partialReply.selectMenu.options[0].value, "gojo");
 
-  // Series search ("jujutsu") -> shows all 4 Jujutsu Kaisen characters to choose from
+  // Series search ("jujutsu") -> shows all 10 Jujutsu Kaisen characters to choose from
   const seriesReply = await handlePrefixMessage(db, userId, "k!wa jujutsu", { now: t0 + 200 });
   assert.ok(seriesReply?.selectMenu);
-  assert.equal(seriesReply.selectMenu.options.length, 4);
+  assert.equal(seriesReply.selectMenu.options.length, 10);
 
-  // Blank k!wa -> shows all 12 characters in picker
+  // Blank k!wa -> capped cleanly at Discord's 25-option select menu limit across the 72-character roster
   const blankReply = await handlePrefixMessage(db, userId, "k!wa", { now: t0 + 300 });
   assert.ok(blankReply?.selectMenu);
-  assert.equal(blankReply.selectMenu.options.length, 12);
+  assert.equal(blankReply.selectMenu.options.length, 25);
 
   // Another player cannot hijack the picker
   const hijacked = handleWishlistSelectMenu(
@@ -1163,7 +1170,7 @@ test("k!lu / klu character lookup shows real series, wishlists, star-tier claime
   // Multi-match query ("klu jujutsu") shows numbered list + select menu picker
   const multi = await handlePrefixMessage(db, playerA, "klu jujutsu", { now: t0 + 800 });
   assert.ok(multi?.selectMenu);
-  assert.equal(multi.selectMenu.options.length, 4);
+  assert.equal(multi.selectMenu.options.length, 10);
 
   // Stranger cannot hijack picker; owner picks Toji Fushiguro -> shows exact Toji lookup
   assert.equal(
@@ -1322,6 +1329,7 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   const mintClaim = handleClaimButton(db, player, mintDrop!.buttons![0].customId, tDrop1 + 1100);
   assert.equal(mintClaim.ok, true);
   const mintCode = mintClaim.claimedCard!.code;
+  updateRosterArtTx(db, DEFAULT_PLAYER_ID, mintClaim.claimedCard!.characterId, "/portraits/guts.png", tDrop1);
 
   const mintWi = await handlePrefixMessage(db, player, "kwi", { now: tDrop1 + 2000 });
   assert.ok(mintWi);

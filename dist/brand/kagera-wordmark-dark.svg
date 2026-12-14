@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 778 150" width="778" height="150">
+  <title>Kagera — Wordmark (Light ink for dark surfaces)</title>
+  <g transform="translate(20 20)"><g fill="#F7F2E9">
+    <!-- K (x: 0..88) — razor-clean architectural join -->
+    <path d="M0 0 H19 V110 H0 Z"/>
+    <path d="M64 0 H87 L34 56 L19 56 V44 Z"/>
+    <path d="M35 48 L48 39 L89 110 H66 L29 53 Z"/>
+
+    <!-- A (x: 108..214) — optically kerned tight against K -->
+    <path d="M152 0 H170 L214 110 H193 L181 78 H141 L129 110 H108 Z M176 64 L161 21 L146 64 Z"/>
+
+    <!-- G (x: 248..355) — architectural open geometric G with sharp editorial spur -->
+    <path d="
+      M303 0
+      C327 0, 345 10, 353 26
+      L337 35
+      C330 22, 318 15, 303 15
+      C279 15, 267 32, 267 55
+      C267 78, 280 95, 305 95
+      C322 95, 334 87, 337 72
+      H305 V58 H355 V68
+      C355 96, 335 111, 304 111
+      C269 111, 248 87, 248 55
+      C248 23, 270 0, 303 0 Z"/>
+
+    <!-- E (x: 396..478) -->
+    <path d="M396 0 H478 V15 H415 V47 H468 V62 H415 V95 H480 V110 H396 Z"/>
+
+    <!-- R (x: 520..612) -->
+    <path d="
+      M520 0 H568
+      C594 0, 608 14, 608 35
+      C608 52, 598 64, 580 68
+      L612 110 H589 L560 70 H539 V110 H520 Z
+      M539 15 V56 H566
+      C581 56, 589 48, 589 35
+      C589 22, 581 15, 566 15 Z"/>
+
+    <!-- A (x: 632..738) — optically kerned tight against R, signature crimson collector-diamond counter -->
+    <path d="M676 0 H694 L738 110 H717 L685 21 L653 110 H632 Z"/>
+    <path d="M685 60 L697 74 L685 88 L673 74 Z" fill="#E04F5F"/>
+  </g></g>
+</svg>

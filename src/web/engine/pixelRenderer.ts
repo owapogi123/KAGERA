@@ -1,5 +1,11 @@
 import { type CharacterDef, getCharacterById, getCharacterMonogram } from "../data/characters";
-import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "../data/cosmetics";
+import {
+  type AuraId,
+  type FrameId,
+  type MorphPalette,
+  getFrameById,
+  getMorphById,
+} from "../data/cosmetics";
 import { type ArtCropConfig, CARD_H, CARD_W, computeFullArtFitRect } from "./cardLayout";
 import { isOgCode } from "./codes";
 import {
@@ -29,6 +35,21 @@ export const CARD_PIXEL_W = CARD_W;
 export const CARD_PIXEL_H = CARD_H;
 
 const CARD_RADIUS = 22;
+const browserSignatureFrameCache = new Map<FrameId, HTMLImageElement>();
+
+function getBrowserSignatureFrameImage(frameId: FrameId): HTMLImageElement | null {
+  if (typeof window === "undefined" || typeof Image === "undefined") return null;
+  const meta = getFrameById(frameId);
+  if (!meta.overlayUrl) return null;
+  let img = browserSignatureFrameCache.get(frameId);
+  if (!img) {
+    img = new window.Image();
+    img.crossOrigin = "anonymous";
+    img.src = meta.overlayUrl;
+    browserSignatureFrameCache.set(frameId, img);
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
 
 function traceRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -494,6 +515,16 @@ function drawMinimalistFrame(
     ctx.moveTo(CARD_W - inset - 6, 108);
     ctx.lineTo(CARD_W - inset - 6, 220);
     ctx.stroke();
+  } else {
+    const sigImg = getBrowserSignatureFrameImage(frameId);
+    if (sigImg) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
+      ctx.drawImage(sigImg, 0, 0, CARD_W, CARD_H);
+      ctx.restore();
+    }
   }
 
   // Condition Finish on Rim: 4★ Near Mint subtle corner sheen, 5★ Mint traveling top foil glint

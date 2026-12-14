@@ -5,7 +5,9 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   EmbedBuilder,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
@@ -91,6 +93,11 @@ import {
   toggleReminderTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import {
+  getUserBannerAndPity,
+  getWishlistersForCharacters,
+  recordQuestEventTx,
+} from "./progressionService";
 import {
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
@@ -764,6 +771,189 @@ export const SLASH_COMMANDS = [
         .setMinValue(10)
         .setMaxValue(1_000_000)
     ),
+  new SlashCommandBuilder()
+    .setName("announce")
+    .setDescription("Post a styled KAGERA server announcement to #announcements or a chosen channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption((opt) =>
+      opt
+        .setName("title")
+        .setDescription("Headline for the announcement")
+        .setRequired(true)
+        .setMaxLength(120)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("message")
+        .setDescription("Announcement body (use \\n for line breaks)")
+        .setRequired(true)
+        .setMaxLength(2000)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("style")
+        .setDescription("Announcement visual style")
+        .setRequired(false)
+        .addChoices(
+          { name: "Official Announcement (Crimson)", value: "announcement" },
+          { name: "Patch Update (Bone Paper)", value: "update" },
+          { name: "Limited Event (Gold)", value: "event" },
+          { name: "Giveaway Drop (Cyan)", value: "giveaway" },
+          { name: "System Alert (Amber)", value: "alert" }
+        )
+    )
+    .addChannelOption((opt) =>
+      opt
+        .setName("channel")
+        .setDescription("Target channel (defaults to configured #announcements)")
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+        .setRequired(false)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("ping")
+        .setDescription("Who to notify with this announcement")
+        .setRequired(false)
+        .addChoices(
+          { name: "No Ping", value: "none" },
+          { name: "@Drop Ping Role", value: "drop_ping" },
+          { name: "@here (Online Members)", value: "here" },
+          { name: "@everyone (All Members)", value: "everyone" }
+        )
+    )
+    .addRoleOption((opt) =>
+      opt
+        .setName("role")
+        .setDescription("Optional specific role to ping instead")
+        .setRequired(false)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("image_url")
+        .setDescription("Optional https:// banner image URL to attach")
+        .setRequired(false)
+        .setMaxLength(512)
+    ),
+  new SlashCommandBuilder()
+    .setName("welcome")
+    .setDescription("Configure or test KAGERA automatic player join welcome banners & auto-role")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((sub) =>
+      sub.setName("status").setDescription("View active Welcome, Announcement & Auto-Role settings")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("set-channel")
+        .setDescription("Set the channel where KAGERA posts welcome banners for joining players")
+        .addChannelOption((opt) =>
+          opt
+            .setName("channel")
+            .setDescription("Welcome text channel (e.g. #welcome)")
+            .addChannelTypes(ChannelType.GuildText)
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("set-announcements")
+        .setDescription("Set the default channel used by /announce")
+        .addChannelOption((opt) =>
+          opt
+            .setName("channel")
+            .setDescription("Announcements channel (e.g. #announcements)")
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("set-role")
+        .setDescription("Set (or clear) the starter role auto-assigned when a player joins")
+        .addRoleOption((opt) =>
+          opt
+            .setName("role")
+            .setDescription("Role to auto-assign on join (leave blank to disable)")
+            .setRequired(false)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("toggle")
+        .setDescription("Turn automatic player welcome banners ON or OFF")
+        .addBooleanOption((opt) =>
+          opt.setName("enabled").setDescription("Enable automatic welcomes?").setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("test")
+        .setDescription("Post a live sample KAGERA welcome banner card right now")
+    ),
+  new SlashCommandBuilder()
+    .setName("setup-server")
+    .setDescription("Organize this Discord server into clean KAGERA categories, channels & roles")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addBooleanOption((opt) =>
+      opt
+        .setName("include_starter_messages")
+        .setDescription("Seed Rules & Launch Announcement embeds into empty channels (default: true)")
+        .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("album")
+    .setDescription("View or arrange your 3×3 Collector Showcase Binder PNG to flex in #flex")
+    .addSubcommand((sub) =>
+      sub
+        .setName("view")
+        .setDescription("Render your (or another collector's) 3×3 showcase binder PNG")
+        .addUserOption((opt) =>
+          opt.setName("user").setDescription("Collector to inspect (defaults to yourself)").setRequired(false)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("set")
+        .setDescription("Place one of your cards into a binder slot (1–9)")
+        .addIntegerOption((opt) =>
+          opt.setName("slot").setDescription("Binder slot (1–9)").setRequired(true).setMinValue(1).setMaxValue(9)
+        )
+        .addStringOption((opt) =>
+          opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("remove")
+        .setDescription("Clear a card from a binder slot (1–9)")
+        .addIntegerOption((opt) =>
+          opt.setName("slot").setDescription("Binder slot (1–9)").setRequired(true).setMinValue(1).setMaxValue(9)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub.setName("auto").setDescription("Auto-fill all 9 binder slots with your highest-prestige cards")
+    )
+    .addSubcommand((sub) =>
+      sub.setName("clear").setDescription("Clear all 9 slots in your binder")
+    ),
+  new SlashCommandBuilder()
+    .setName("quests")
+    .setDescription("View and claim rewards for your rotating Daily & Weekly KAGERA collector quests"),
+  new SlashCommandBuilder()
+    .setName("banner")
+    .setDescription("View your 5★ Natural Mint pity tracker or switch active Rate-Up Event Banners")
+    .addStringOption((opt) =>
+      opt
+        .setName("select")
+        .setDescription("Switch your active drop banner")
+        .setRequired(false)
+        .addChoices(
+          { name: "Standard Archive (All 72 Characters)", value: "standard" },
+          { name: "Cursed Domain: Shibuya (JJK 45% Rate-Up)", value: "cursed_shibuya" },
+          { name: "Shadow Monarch Awakening (Solo Leveling & HxH 45%)", value: "shadow_monarch" },
+          { name: "Crimson Contracts (Chainsaw Man, Zero Two & More 45%)", value: "crimson_contracts" },
+          { name: "Blade & Eclipse (Berserk, AoT, Bleach, One Piece 45%)", value: "blade_and_eclipse" }
+        )
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1089,19 +1279,46 @@ export async function handleDropCommand(
   const charmActive =
     dropState.wishlistCharmUntil !== null && dropState.wishlistCharmUntil > now;
 
+  const bannerPity = getUserBannerAndPity(db, userId);
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
     charmActive ? "Wishlist Charm" : null,
+    bannerPity.banner.id !== "standard" ? bannerPity.banner.name : null,
   ].filter((m): m is string => m !== null);
+
+  // Live Wishlist Drop Alerts: ping players whose wishlisted character just spawned
+  const wishlistersMap = getWishlistersForCharacters(
+    db,
+    slots.map((s) => s.card.characterId)
+  );
+  const alertSegments: string[] = [];
+  const pingedUsers = new Set<string>();
+  for (const slot of slots) {
+    const users = (wishlistersMap.get(slot.card.characterId) ?? []).filter((uid) => {
+      if (pingedUsers.size >= 10) return false;
+      pingedUsers.add(uid);
+      return true;
+    });
+    if (users.length > 0) {
+      const ch = getCharacterById(slot.card.characterId);
+      alertSegments.push(`${users.map((u) => `<@${u}>`).join(" ")} — **${ch.name}** dropped!`);
+    }
+  }
+  const wishlistAlertContent =
+    alertSegments.length > 0 ? `Wishlist Alert: ${alertSegments.join(" · ")}` : undefined;
 
   const embed = new EmbedBuilder()
     .setColor(hasLowPrintOrMint ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
     .setDescription(
       `${formatOwnerDisplay(userId)} is dropping 3 cards!${modifiers.length > 0 ? ` (${modifiers.join(" · ")})` : ""}`
     )
+    .setFooter({
+      text: `Banner: ${bannerPity.banner.name} · 5★ Pity: ${bannerPity.pityDropsSince5Star}/${bannerPity.hardPityTarget}`,
+    })
     .setImage(`attachment://${filename}`);
 
   return {
+    content: wishlistAlertContent,
     embed,
     attachment: { buffer: pngBuffer, filename },
     buttons: buildClaimButtonSpecs(userId, slots),
@@ -1228,6 +1445,8 @@ export function handleClaimButton(
       };
     }
 
+    recordQuestEventTx(db, claimerUserId, "claim", 1, now);
+
     const { announcement, embed } = buildClaimOutcomeEmbed({
       claimedCard: result.claimedCard,
       dropOwnerId: parsed.dropOwnerId,
@@ -1287,6 +1506,8 @@ export function handleResolveDropContest(
       wonByDropperPriority: res.wonByDropperPriority,
     };
   }
+
+  recordQuestEventTx(db, res.winnerUserId, "claim", 1, now);
 
   const { announcement, embed } = buildClaimOutcomeEmbed({
     claimedCard: res.claimedCard,

@@ -147,7 +147,100 @@ export const CHARACTERS: CharacterDef[] = [
     bgScene: "eclipse_cliff",
     bgColors: ["#1C0A0E", "#421418", "#E0513A"],
   },
+  // --- Expanded Archive Roster (60 Iconic Anime Characters, Auto-Fetched Official Non-AI Portraits) ---
+  // Jujutsu Kaisen
+  { id: "megumi", name: "Megumi Fushiguro", shortName: "MEGUMI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#0D1321", "#1B2845", "#5EA8FF"] },
+  { id: "yuji", name: "Yuji Itadori", shortName: "YUJI ITADORI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#240E14", "#541A24", "#FF6B7A"] },
+  { id: "nobara", name: "Nobara Kugisaki", shortName: "NOBARA", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#291518", "#5E2A2E", "#F59E6C"] },
+  { id: "nanami", name: "Kento Nanami", shortName: "KENTO NANAMI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1D1B18", "#3D382E", "#E5C16C"] },
+  { id: "geto", name: "Suguru Geto", shortName: "SUGURU GETO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#12101F", "#282247", "#B794F6"] },
+  { id: "choso", name: "Choso", shortName: "CHOSO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#21090E", "#4D121D", "#E63946"] },
+  // Chainsaw Man
+  { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
+  { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
+  { id: "reze", name: "Reze", shortName: "REZE", series: "Chainsaw Man", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#1B1026", "#3E2052", "#E879F9"] },
+  { id: "kishibe", name: "Kishibe", shortName: "KISHIBE", series: "Chainsaw Man", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#18181B", "#323338", "#A1A1AA"] },
+  // Solo Leveling
+  { id: "chahaein", name: "Cha Hae-In", shortName: "CHA HAE-IN", series: "Solo Leveling", portraitUrl: "", bgScene: "void_sky", bgColors: ["#261C0E", "#523B19", "#FACC15"] },
+  { id: "igris", name: "Igris", shortName: "IGRIS", series: "Solo Leveling", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1A0B18", "#3D1230", "#F43F5E"] },
+  { id: "beru", name: "Beru", shortName: "BERU", series: "Solo Leveling", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#0E1428", "#1E2D59", "#38BDF8"] },
+  // Hunter x Hunter
+  { id: "gon", name: "Gon Freecss", shortName: "GON FREECSS", series: "Hunter x Hunter", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#0E2418", "#1E4D32", "#4ADE80"] },
+  { id: "kurapika", name: "Kurapika", shortName: "KURAPIKA", series: "Hunter x Hunter", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1B1726", "#3C294A", "#F43F5E"] },
+  { id: "hisoka", name: "Hisoka Morow", shortName: "HISOKA", series: "Hunter x Hunter", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#260E21", "#521C44", "#F472B6"] },
+  { id: "chrollo", name: "Chrollo Lucilfer", shortName: "CHROLLO", series: "Hunter x Hunter", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#12101B", "#26203B", "#C084FC"] },
+  // Attack on Titan
+  { id: "eren", name: "Eren Yeager", shortName: "EREN YEAGER", series: "Attack on Titan", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#1F1410", "#452A1F", "#EF4444"] },
+  { id: "mikasa", name: "Mikasa Ackerman", shortName: "MIKASA", series: "Attack on Titan", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1E1216", "#422129", "#E11D48"] },
+  { id: "erwin", name: "Erwin Smith", shortName: "ERWIN SMITH", series: "Attack on Titan", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#1B2028", "#364152", "#F5C84C"] },
+  { id: "hange", name: "Hange Zoe", shortName: "HANGE ZOE", series: "Attack on Titan", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1F1B17", "#42372C", "#D9A05B"] },
+  // Berserk
+  { id: "griffith", name: "Griffith", shortName: "GRIFFITH", series: "Berserk", portraitUrl: "", bgScene: "void_sky", bgColors: ["#161824", "#2E334D", "#E2E8F0"] },
+  { id: "casca", name: "Casca", shortName: "CASCA", series: "Berserk", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#241414", "#4F2929", "#F59E0B"] },
+  // Frieren
+  { id: "fern", name: "Fern", shortName: "FERN", series: "Beyond Journey's End", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#171229", "#312554", "#A78BFA"] },
+  { id: "stark", name: "Stark", shortName: "STARK", series: "Beyond Journey's End", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#291112", "#592224", "#FB7185"] },
+  { id: "himmel", name: "Himmel", shortName: "HIMMEL", series: "Beyond Journey's End", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#101E33", "#1F3B63", "#7DD3FC"] },
+  // One Piece
+  { id: "luffy", name: "Monkey D. Luffy", shortName: "LUFFY", series: "One Piece", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#290F12", "#5C1E24", "#FACC15"] },
+  { id: "zoro", name: "Roronoa Zoro", shortName: "RORONOA ZORO", series: "One Piece", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0D2118", "#1A4532", "#34D399"] },
+  { id: "law", name: "Trafalgar Law", shortName: "TRAFALGAR LAW", series: "One Piece", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#1A1812", "#3B3520", "#FDE047"] },
+  { id: "ace", name: "Portgas D. Ace", shortName: "PORTGAS D. ACE", series: "One Piece", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#2B120C", "#612616", "#FB923C"] },
+  { id: "robin", name: "Nico Robin", shortName: "NICO ROBIN", series: "One Piece", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#1D1229", "#3D2457", "#D8B4FE"] },
+  { id: "shanks", name: "Shanks", shortName: "SHANKS", series: "One Piece", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#240B0E", "#54161D", "#EF4444"] },
+  // Bleach
+  { id: "ichigo", name: "Ichigo Kurosaki", shortName: "ICHIGO", series: "Bleach", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#1C1110", "#42211C", "#FB923C"] },
+  { id: "aizen", name: "Sosuke Aizen", shortName: "SOSUKE AIZEN", series: "Bleach", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#161224", "#2E244D", "#C4B5FD"] },
+  { id: "ulquiorra", name: "Ulquiorra Cifer", shortName: "ULQUIORRA", series: "Bleach", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0D1A18", "#1B3833", "#34D399"] },
+  { id: "urahara", name: "Kisuke Urahara", shortName: "URAHARA", series: "Bleach", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#121F1A", "#244236", "#6EE7B7"] },
+  { id: "rukia", name: "Rukia Kuchiki", shortName: "RUKIA", series: "Bleach", portraitUrl: "", bgScene: "void_sky", bgColors: ["#0E1B2B", "#1E3A5C", "#BAE6FD"] },
+  // Demon Slayer
+  { id: "tanjiro", name: "Tanjiro Kamado", shortName: "TANJIRO", series: "Demon Slayer", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0F211B", "#24473A", "#F43F5E"] },
+  { id: "nezuko", name: "Nezuko Kamado", shortName: "NEZUKO", series: "Demon Slayer", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#26101B", "#52203A", "#F9A8D4"] },
+  { id: "rengoku", name: "Kyojuro Rengoku", shortName: "RENGOKU", series: "Demon Slayer", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#2B130B", "#632914", "#FACC15"] },
+  { id: "tengen", name: "Tengen Uzui", shortName: "TENGEN UZUI", series: "Demon Slayer", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#1B1226", "#3C2554", "#F472B6"] },
+  { id: "shinobu", name: "Shinobu Kocho", shortName: "SHINOBU", series: "Demon Slayer", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#18122B", "#36275E", "#C084FC"] },
+  // Naruto
+  { id: "itachi", name: "Itachi Uchiha", shortName: "ITACHI UCHIHA", series: "Naruto", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#1F090E", "#4A121C", "#EF4444"] },
+  { id: "kakashi", name: "Kakashi Hatake", shortName: "KAKASHI", series: "Naruto", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#121B29", "#243752", "#60A5FA"] },
+  { id: "madara", name: "Madara Uchiha", shortName: "MADARA", series: "Naruto", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#210B12", "#4D1626", "#F43F5E"] },
+  { id: "sasuke", name: "Sasuke Uchiha", shortName: "SASUKE", series: "Naruto", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#121029", "#272159", "#818CF8"] },
+  { id: "minato", name: "Minato Namikaze", shortName: "MINATO", series: "Naruto", portraitUrl: "", bgScene: "void_sky", bgColors: ["#141D2E", "#283D61", "#FDE047"] },
+  // Death Note
+  { id: "light", name: "Light Yagami", shortName: "LIGHT YAGAMI", series: "Death Note", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1E0D10", "#451B22", "#E04F5F"] },
+  { id: "lawliet", name: "L Lawliet", shortName: "L LAWLIET", series: "Death Note", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111521", "#232C45", "#94A3B8"] },
+  // Cyberpunk: Edgerunners
+  { id: "lucy", name: "Lucy Kushinada", shortName: "LUCY", series: "Cyberpunk: Edgerunners", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#141029", "#2E2059", "#38BDF8"] },
+  { id: "david", name: "David Martinez", shortName: "DAVID MARTINEZ", series: "Cyberpunk: Edgerunners", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#241D0B", "#524214", "#FACC15"] },
+  // Neon Genesis Evangelion
+  { id: "rei", name: "Rei Ayanami", shortName: "REI AYANAMI", series: "Neon Genesis Evangelion", portraitUrl: "", bgScene: "void_sky", bgColors: ["#101B2E", "#1F375E", "#93C5FD"] },
+  { id: "asuka", name: "Asuka Langley Soryu", shortName: "ASUKA", series: "Neon Genesis Evangelion", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#290E10", "#5E1D21", "#FB7185"] },
+  // Blue Lock
+  { id: "isagi", name: "Yoichi Isagi", shortName: "YOICHI ISAGI", series: "Blue Lock", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#0C182E", "#173463", "#38BDF8"] },
+  { id: "rin", name: "Rin Itoshi", shortName: "RIN ITOSHI", series: "Blue Lock", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0B1F21", "#164247", "#2DD4BF"] },
+  // Dandadan
+  { id: "momo", name: "Momo Ayase", shortName: "MOMO AYASE", series: "Dandadan", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#241024", "#4D1F4D", "#38BDF8"] },
+  { id: "okarun", name: "Ken Takakura", shortName: "OKARUN", series: "Dandadan", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1A0A12", "#3D1226", "#EF4444"] },
+  // Vinland Saga, FMA, Code Geass
+  { id: "thorfinn", name: "Thorfinn", shortName: "THORFINN", series: "Vinland Saga", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1C1914", "#3D3629", "#E5C16C"] },
+  { id: "mustang", name: "Roy Mustang", shortName: "ROY MUSTANG", series: "Fullmetal Alchemist", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#161826", "#2E3252", "#FB923C"] },
+  { id: "lelouch", name: "Lelouch Lamperouge", shortName: "LELOUCH", series: "Code Geass", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#1B0E24", "#3B1B4F", "#F43F5E"] },
 ];
+
+export const CORE_BUNDLED_CHARACTER_IDS = [
+  "gojo",
+  "frieren",
+  "levi",
+  "makima",
+  "toji",
+  "killua",
+  "sukuna",
+  "jinwoo",
+  "yuta",
+  "zerotwo",
+  "denji",
+  "guts",
+] as const;
 
 export const KAGERA_DEC_2026_ID = "kagera_dec_2026";
 

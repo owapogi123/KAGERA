@@ -1,0 +1,354 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <title>KGR — Exclusive 2D App Badge</title>
+  <metadata>
+    <credit>Exclusive original 2D brand emblem crafted for Kagera. All rights reserved.</credit>
+  </metadata>
+  <defs>
+    <clipPath id="kcbClip"><rect width="1000" height="1000" rx="224"/></clipPath>
+  </defs>
+  <g clip-path="url(#kcbClip)">
+  <defs>
+    <linearGradient id="kcbIrisGold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#96182C"/>
+      <stop offset="26%" stop-color="#A64612"/>
+      <stop offset="56%" stop-color="#F2A92C"/>
+      <stop offset="86%" stop-color="#FFE48E"/>
+      <stop offset="100%" stop-color="#FFF9DC"/>
+    </linearGradient>
+
+    <radialGradient id="kcbBlushL" cx="50%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#FF546C" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#DF8A88" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#F5C1B4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="kcbBlushR" cx="50%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#FF546C" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#DF8A88" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#F5C1B4" stop-opacity="0"/>
+    </radialGradient>
+
+    <clipPath id="kcbEyeL">
+      <path d="M182 378 C232 368, 314 378, 382 414 C376 434, 336 452, 282 452 C226 452, 190 426, 182 378 Z"/>
+    </clipPath>
+    <clipPath id="kcbEyeR">
+      <path d="M818 378 C768 368, 686 378, 618 414 C624 434, 664 452, 718 452 C774 452, 810 426, 818 378 Z"/>
+    </clipPath>
+
+    <clipPath id="kcbCardClip">
+      <rect x="424" y="128" width="152" height="466" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. SOLID DEEP OBSIDIAN BACKGROUND -->
+  <rect width="1000" height="1000" fill="#0B0C11"/>
+
+  <!-- 2. LIQUID-SMOOTH SCULPTED CRIMSON UNDER-HAIR LOCKS -->
+  <g>
+    <!-- Left sleek layered crimson under-hair -->
+    <path d="M90 434 C74 522, 72 612, 90 694 C114 692, 138 684, 158 674 C172 686, 188 692, 206 690 C194 612, 188 532, 194 446 Z" fill="#E8334E"/>
+    <path d="M126 446 C118 528, 120 608, 138 682 L166 672 C152 604, 150 526, 156 446 Z" fill="#96182C" opacity="0.56"/>
+    <path d="M44 506 C38 588, 46 664, 72 732 C84 714, 92 694, 96 674 C76 618, 72 558, 76 498 Z" fill="#E8334E"/>
+
+    <!-- Right sleek layered crimson under-hair sweeping gracefully down-right -->
+    <path d="M910 434 C926 522, 928 612, 910 694 C886 692, 862 684, 842 674 C828 686, 812 692, 794 690 C806 612, 812 532, 806 446 Z" fill="#E8334E"/>
+    <path d="M874 446 C882 528, 880 608, 862 682 L834 672 C848 604, 850 526, 844 446 Z" fill="#96182C" opacity="0.56"/>
+    <path d="M926 516 C936 618, 954 710, 990 792 L936 802 C906 716, 892 622, 888 514 Z" fill="#E8334E"/>
+    <path d="M878 582 C886 670, 904 752, 938 824 L898 830 C870 752, 856 670, 852 582 Z" fill="#96182C" opacity="0.7"/>
+  </g>
+
+  <!-- 3. BACK BLACK HAIR MASS, TAPERED NECK & ARCHITECTURAL HIGH-COLLAR JACKET -->
+  <g>
+    <path d="M0 0 H1000 V436 L882 468 L814 700 L1000 818 V1000 H0 V818 L186 700 L118 468 L0 436 Z" fill="#07080C"/>
+
+    <!-- Gracefully tapered neck tucked cleanly behind jawline -->
+    <path d="M402 664 H598 L612 856 L388 856 Z" fill="#F5C1B4"/>
+    <path d="M402 664 H598 L606 766 C546 794, 454 794, 394 766 Z" fill="#B1565F"/>
+
+    <!-- High-collar obsidian jacket with razor-clean crimson & steel-slate slashes -->
+    <path d="M0 784 L242 684 L412 842 L500 946 L588 842 L758 684 L1000 784 V1000 H0 Z" fill="#07080C"/>
+    <path d="M96 1000 L226 824 L338 894 L270 1000 Z" fill="#E8334E"/>
+    <path d="M156 1000 L246 876 L300 912 L234 1000 Z" fill="#FF546C" opacity="0.34"/>
+    <path d="M334 890 L492 852 L516 1000 L300 1000 Z" fill="#374863"/>
+    <path d="M318 944 L502 900 L512 962 L304 1000 Z" fill="#1F2A3B"/>
+    <path d="M778 842 L898 1000 H814 L728 880 Z" fill="#E8334E"/>
+  </g>
+
+  <!-- 4. EXTREME CLOSE-UP SCULPTED ANIME FACE -->
+  <g>
+    <!-- Primary V-taper anime face silhouette -->
+    <path d="
+      M152 150 H848 L842 436
+      C834 544, 792 638, 718 706
+      C646 770, 566 804, 500 808
+      C434 804, 354 770, 282 706
+      C208 638, 166 544, 158 436 Z" fill="#F5C1B4"/>
+
+    <!-- Smooth continuous 2D cel highlight across forehead & cheeks -->
+    <path d="
+      M186 168 H814 L806 456
+      C794 552, 750 634, 678 694
+      C614 748, 554 776, 500 778
+      C446 776, 386 748, 322 694
+      C250 634, 206 552, 194 456 Z" fill="#FDE7DF"/>
+
+    <!-- Continuous sweeping 2D cel outer cheek shadow ribbons (smooth, zero hard boxy corner!) -->
+    <path d="
+      M156 392 C160 532, 204 640, 294 716 C332 748, 374 772, 420 788
+      C376 762, 336 732, 300 694 C236 626, 204 532, 196 414 Z" fill="#DF8A88"/>
+    <path d="
+      M844 392 C840 532, 796 640, 706 716 C668 748, 626 772, 580 788
+      C624 762, 664 732, 700 694 C764 626, 796 532, 804 414 Z" fill="#DF8A88"/>
+
+    <!-- Soft editorial cheek blush washes beneath eyes -->
+    <ellipse cx="288" cy="494" rx="114" ry="70" fill="url(#kcbBlushL)" transform="rotate(8 288 494)"/>
+    <ellipse cx="712" cy="494" rx="114" ry="70" fill="url(#kcbBlushR)" transform="rotate(-8 712 494)"/>
+
+    <!-- Smooth flat cel forehead shadow beneath bangs -->
+    <path d="M154 200 H846 L838 358 C762 346, 682 354, 602 384 L500 392 L398 384 C318 354, 238 346, 162 358 Z" fill="#DF8A88" opacity="0.85"/>
+
+    <!-- Subtle foreground card cast shadow on nose bridge & inner cheeks -->
+    <path d="M402 356 L602 356 L618 696 L392 696 Z" fill="#DF8A88" opacity="0.52"/>
+
+    <!-- LEFT FIERCE EYE -->
+    <g>
+      <path d="M158 356 C224 346, 316 362, 392 398 L382 414 C312 380, 230 370, 178 378 Z" fill="#FF546C" opacity="0.9"/>
+      <path d="M182 378 C232 368, 314 378, 382 414 C376 434, 336 452, 282 452 C226 452, 190 426, 182 378 Z" fill="#FFF9F8"/>
+      <g clip-path="url(#kcbEyeL)">
+        <path d="M168 358 H398 V410 C332 392, 242 390, 168 406 Z" fill="#D3C1C9"/>
+        <ellipse cx="298" cy="414" rx="58" ry="45" fill="url(#kcbIrisGold)" stroke="#1A0810" stroke-width="5"/>
+        <path d="M252 422 C268 444, 328 444, 344 422 C326 434, 270 434, 252 422 Z" fill="#FFF9DC" opacity="0.94"/>
+        <ellipse cx="300" cy="409" rx="22" ry="18.5" fill="#1A0810"/>
+        <path d="M230 366 H366 V401 C328 390, 268 390, 230 401 Z" fill="#1A0810" opacity="0.34"/>
+        <path d="M266 400 L282 396 L278 408 L262 410 Z" fill="#FFFFFF"/>
+        <circle cx="326" cy="427" r="4.4" fill="#FFFFFF" opacity="0.92"/>
+      </g>
+      <path d="M176 394 C196 440, 244 458, 306 455 C344 452, 372 438, 384 420 C366 436, 338 446, 298 448 C242 450, 200 430, 186 388 Z" fill="#E8334E"/>
+      <path d="M202 436 C194 446, 188 456, 184 464 C194 456, 202 448, 210 442 Z" fill="#E8334E"/>
+      <path d="M226 449 C220 459, 216 468, 214 475 C222 468, 228 459, 234 452 Z" fill="#E8334E"/>
+      <path d="M254 456 C251 465, 250 472, 249 478 C255 472, 259 464, 262 456 Z" fill="#E8334E"/>
+
+      <path d="M142 362 C164 368, 178 368, 196 365 C256 358, 328 374, 390 410 L382 418 C322 386, 248 374, 188 384 C174 386, 158 380, 142 362 Z" fill="#07080C"/>
+      <path d="M174 368 C164 358, 154 348, 146 340 C162 348, 178 358, 194 364 Z" fill="#07080C"/>
+      <path d="M214 363 C206 354, 200 346, 196 340 C208 348, 220 356, 234 362 Z" fill="#07080C"/>
+      <path d="M258 364 C253 357, 250 351, 248 346 C258 353, 267 360, 276 366 Z" fill="#07080C"/>
+      <path d="M168 338 C238 332, 324 352, 398 384 L392 396 C320 366, 238 348, 164 352 Z" fill="#07080C"/>
+    </g>
+
+    <!-- RIGHT FIERCE EYE -->
+    <g>
+      <path d="M842 356 C776 346, 684 362, 608 398 L618 414 C688 380, 770 370, 822 378 Z" fill="#FF546C" opacity="0.9"/>
+      <path d="M818 378 C768 368, 686 378, 618 414 C624 434, 664 452, 718 452 C774 452, 810 426, 818 378 Z" fill="#FFF9F8"/>
+      <g clip-path="url(#kcbEyeR)">
+        <path d="M832 358 H602 V410 C668 392, 758 390, 832 406 Z" fill="#D3C1C9"/>
+        <ellipse cx="702" cy="414" rx="58" ry="45" fill="url(#kcbIrisGold)" stroke="#1A0810" stroke-width="5"/>
+        <path d="M656 422 C672 444, 732 444, 748 422 C730 434, 674 434, 656 422 Z" fill="#FFF9DC" opacity="0.94"/>
+        <ellipse cx="700" cy="409" rx="22" ry="18.5" fill="#1A0810"/>
+        <path d="M634 366 H770 V401 C732 390, 672 390, 634 401 Z" fill="#1A0810" opacity="0.34"/>
+        <path d="M670 400 L686 396 L682 408 L666 410 Z" fill="#FFFFFF"/>
+        <circle cx="730" cy="427" r="4.4" fill="#FFFFFF" opacity="0.92"/>
+      </g>
+      <path d="M824 394 C804 440, 756 458, 694 455 C656 452, 628 438, 616 420 C634 436, 662 446, 702 448 C758 450, 800 430, 814 388 Z" fill="#E8334E"/>
+      <path d="M798 436 C806 446, 812 456, 816 464 C806 456, 798 448, 790 442 Z" fill="#E8334E"/>
+      <path d="M774 449 C780 459, 784 468, 786 475 C778 468, 772 459, 766 452 Z" fill="#E8334E"/>
+      <path d="M746 456 C749 465, 750 472, 751 478 C745 472, 741 464, 738 456 Z" fill="#E8334E"/>
+
+      <path d="M858 362 C836 368, 822 368, 804 365 C744 358, 672 374, 610 410 L618 418 C678 386, 752 374, 812 384 C826 386, 842 380, 858 362 Z" fill="#07080C"/>
+      <path d="M826 368 C836 358, 846 348, 854 340 C838 348, 822 358, 806 364 Z" fill="#07080C"/>
+      <path d="M786 363 C794 354, 800 346, 804 340 C792 348, 780 356, 766 362 Z" fill="#07080C"/>
+      <path d="M742 364 C747 357, 750 351, 752 346 C742 353, 733 360, 724 366 Z" fill="#07080C"/>
+      <path d="M832 338 C762 332, 676 352, 602 384 L608 396 C680 366, 762 348, 836 352 Z" fill="#07080C"/>
+    </g>
+  </g>
+
+  <!-- 5. SLEEK ASYMMETRICAL LAYERED 2D ANIME BANGS (Slender natural hair-part slits — ZERO symmetric comb!) -->
+  <g fill="#07080C">
+    <path d="
+      M0 0 H1000 V436
+      L948 454
+      C916 534, 882 626, 836 710
+      L806 672
+      C842 580, 860 488, 854 374
+      C844 356, 834 344, 824 334
+      C820 302, 814 274, 806 252
+      C810 282, 806 314, 796 344
+      C758 338, 722 338, 690 346
+      C684 294, 674 248, 658 214
+      C668 258, 666 306, 656 356
+      C632 362, 610 370, 590 378
+      L578 358 L428 358
+      C416 308, 408 260, 404 218
+      C396 266, 392 318, 390 378
+      C362 366, 332 356, 300 348
+      C294 298, 286 254, 272 222
+      C280 264, 280 306, 272 346
+      C248 342, 224 342, 200 348
+      C194 316, 188 286, 180 264
+      C184 294, 182 324, 174 348
+      C162 354, 152 362, 146 374
+      C140 488, 158 580, 194 672
+      L164 710
+      C118 626, 84 534, 52 454
+      L0 436 Z"/>
+
+    <!-- Subtle sleek dark hair contour highlights -->
+    <path d="M236 138 C254 214, 266 278, 270 332" fill="none" stroke="#171B29" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M768 138 C748 214, 736 278, 732 332" fill="none" stroke="#171B29" stroke-width="3.6" stroke-linecap="round"/>
+
+    <!-- Dynamic razor-thin stray anime hair strands across cheekbones -->
+    <path d="M150 374 C166 468, 198 564, 248 648 C208 560, 180 468, 164 374 Z"/>
+    <path d="M850 374 C834 468, 802 564, 752 648 C792 560, 820 468, 836 374 Z"/>
+    <path d="M108 456 C116 538, 126 616, 146 692 L126 694 C108 616, 100 538, 94 458 Z"/>
+    <path d="M892 456 C884 538, 874 616, 854 692 L874 694 C892 616, 900 538, 906 458 Z"/>
+  </g>
+
+  <!-- 6. BEHIND-CARD SUPPORTING MIDDLE FINGERTIP (Lineless smooth 2D cel!) -->
+  <g>
+    <path d="M566 530 C596 526, 622 544, 628 574 C634 606, 616 644, 586 668 L548 662 Z" fill="#F5C1B4"/>
+    <path d="M572 536 C596 534, 614 548, 618 574 C622 596, 610 622, 590 640 L558 632 Z" fill="#FDE7DF"/>
+    <path d="M570 532 C586 528, 602 536, 606 552 C594 558, 578 554, 570 544 Z" fill="#07080C"/>
+  </g>
+
+  <!-- 7. EXCLUSIVE KAGERA VERTICAL COLLECTOR CARD (Centerpiece splitting the fierce gaze!) -->
+  <g transform="rotate(-1.8 500 420)">
+    <rect x="418" y="132" width="166" height="474" rx="16" fill="#07080C" opacity="0.62"/>
+    <rect x="424" y="128" width="152" height="466" rx="14" fill="#0E111C" stroke="#F6F1E8" stroke-width="3.2"/>
+
+    <g clip-path="url(#kcbCardClip)">
+      <path d="M424 128 H576 L424 378 Z" fill="#171C2D" opacity="0.72"/>
+      <path d="M440 146 H560 L566 152 V570 L560 576 H440 L434 570 V152 Z"
+            fill="none" stroke="#FFE48E" stroke-width="1.6" opacity="0.68"/>
+      <line x1="500" y1="156" x2="500" y2="202" stroke="#E8334E" stroke-width="2.2"/>
+      <line x1="500" y1="520" x2="500" y2="566" stroke="#E8334E" stroke-width="2.2"/>
+
+      <!-- HIDDEN CREDIT #1: Cryptic Japanese Katakana カゲラ (Ka-Ge-Ra) disguised as minimal geometric rail ticks! -->
+      <g fill="none" stroke="#FFE48E" stroke-width="1.3" stroke-linecap="square" opacity="0.25">
+        <!-- カ (Ka) -->
+        <path d="M443 214 H453 L451 226 M448 210 L444 226"/>
+        <!-- ゲ (Ge) -->
+        <path d="M444 236 L442 244 M444 239 H454 M449 239 L446 249 M453 233 L455 236 M456 233 L458 236"/>
+        <!-- ラ (Ra) -->
+        <path d="M444 261 H452 M443 266 H453 L447 274"/>
+      </g>
+      <!-- Matching minimal balance ticks on opposite rail -->
+      <g stroke="#FFE48E" stroke-width="1.2" opacity="0.22">
+        <line x1="549" y1="456" x2="557" y2="456"/>
+        <line x1="552" y1="466" x2="557" y2="466"/>
+        <line x1="549" y1="476" x2="557" y2="476"/>
+      </g>
+
+      <!-- SIGNATURE KAGERA COLLECTOR-DIAMOND CREST -->
+      <g transform="translate(500 364)">
+        <path d="M0 -68 L48 0 L0 68 L-48 0 Z" fill="none" stroke="#F6F1E8" stroke-width="2.1" opacity="0.9"/>
+        <path d="M0 -52 L36 0 L0 52 L-36 0 Z" fill="#E8334E"/>
+        <path d="M0 -52 L36 0 L0 52 Z" fill="#96182C" opacity="0.46"/>
+        <!-- HIDDEN CREDIT #2: Abstract negative-space "K" facet woven seamlessly inside the diamond! -->
+        <path d="M-9 -18 V18 M10 -16 L-5 0 L11 17" fill="none" stroke="#96182C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.34"/>
+        <path d="M0 -24 Q4 -4 18 0 Q4 4 0 24 Q-4 4 -18 0 Q-4 -4 0 -24 Z" fill="#FFF9DC"/>
+      </g>
+
+      <!-- HIDDEN CREDIT #3: Stealth tone-on-tone micro-credit in lower dark card field -->
+      <text x="500" y="502" text-anchor="middle" font-family="monospace" font-size="9.5" letter-spacing="4" fill="#171C2C" opacity="0.88">© K·G·R // 01</text>
+    </g>
+  </g>
+
+  <!-- 8. LINELESS, RAZOR-SMOOTH 2D ANIME CEL-SHADED FOREGROUND HAND -->
+  <!-- Sculpted purely by clean angular anime cel planes + minimal crisp crevice ink accents (ZERO chunky balloon outlines!) -->
+  <g>
+    <!-- Soft cast shadow of index finger on card -->
+    <path d="M424 532 C448 534, 466 552, 470 584 L474 594 L424 594 Z" fill="#07080C" opacity="0.36"/>
+
+    <!-- Unified sleek wrist, slender index finger & palm silhouette -->
+    <path d="
+      M364 1000
+      C374 904, 394 816, 410 734
+      L416 574
+      C417 542, 432 524, 451 526
+      C469 528, 480 548, 478 578
+      L476 660
+      C496 638, 530 624, 570 628
+      C604 632, 628 654, 628 684
+      C628 702, 620 718, 608 728
+      C634 736, 654 756, 656 784
+      C658 806, 646 826, 626 838
+      C638 852, 640 874, 626 890
+      C616 902, 602 910, 594 916
+      C592 946, 592 974, 596 1000 Z" fill="#F5C1B4"/>
+
+    <!-- Crisp 2D cel highlight along slender index finger & outer wrist -->
+    <path d="
+      M422 574
+      C423 548, 434 534, 449 536
+      C461 538, 468 552, 467 576
+      L462 710
+      C454 768, 442 836, 426 906
+      L404 1000 L382 1000
+      C392 908, 408 818, 420 734 Z" fill="#FDE7DF"/>
+
+    <!-- Sculpted left wrist cel shadow -->
+    <path d="M364 1000 C374 904, 394 816, 410 734 L424 738 C412 822, 400 910, 396 1000 Z" fill="#DF8A88"/>
+
+    <!-- Deep graphic palm & knuckle cel shadow separating index finger from curled fingers -->
+    <path d="
+      M474 664
+      C464 708, 456 756, 458 808
+      C462 860, 488 902, 536 924
+      L588 916
+      C544 900, 514 868, 504 824
+      C496 786, 502 746, 518 712 Z" fill="#DF8A88"/>
+
+    <!-- Sleek angular cel highlight on FOREGROUND THUMB -->
+    <path d="
+      M474 682
+      C490 648, 526 632, 566 636
+      C596 640, 616 656, 616 678
+      C590 688, 548 696, 496 694
+      C482 694, 474 690, 474 682 Z" fill="#FDE7DF"/>
+    <!-- Crisp underside cel shadow carving the thumb cleanly above the ring finger (NO chunky black outline!) -->
+    <path d="
+      M462 714
+      C488 734, 528 742, 572 736
+      C604 732, 624 714, 628 688
+      C612 708, 584 720, 546 722
+      C510 724, 482 716, 466 704 Z" fill="#B1565F" opacity="0.78"/>
+
+    <!-- Sleek angular cel planes for CURLED RING FINGER -->
+    <path d="
+      M532 746 C572 738, 610 742, 636 760 C646 768, 648 782, 640 794
+      C614 806, 572 812, 526 804 C514 794, 516 772, 532 746 Z" fill="#FDE7DF" opacity="0.92"/>
+    <path d="
+      M510 818 C536 838, 578 846, 618 836 C638 830, 650 816, 654 798
+      C636 816, 604 826, 566 826 C540 826, 522 820, 510 812 Z" fill="#B1565F" opacity="0.76"/>
+
+    <!-- Sleek angular cel planes for CURLED PINKY FINGER -->
+    <path d="
+      M524 840 C562 834, 598 838, 620 854 C626 862, 624 872, 614 880
+      C588 890, 552 890, 518 878 C510 868, 512 850, 524 840 Z" fill="#FDE7DF" opacity="0.78"/>
+    <path d="
+      M514 898 C544 912, 582 914, 612 900 C626 894, 634 882, 636 868
+      C620 886, 590 896, 554 896 C534 896, 522 892, 514 888 Z" fill="#B1565F" opacity="0.76"/>
+
+    <!-- Minimal crisp calligraphic ink accents ONLY in deepest anatomical creases (Authentic 2D anime finish!) -->
+    <path d="M476 660 C486 644, 502 634, 524 628" fill="none" stroke="#07080C" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M484 726 C524 738, 572 738, 608 724" fill="none" stroke="#07080C" stroke-width="2.8" stroke-linecap="round" opacity="0.82"/>
+    <path d="M518 824 C554 838, 594 840, 626 828" fill="none" stroke="#07080C" stroke-width="2.6" stroke-linecap="round" opacity="0.76"/>
+    <path d="M446 786 C444 854, 434 924, 420 996" fill="none" stroke="#B1565F" stroke-width="2.8" stroke-linecap="round" opacity="0.58"/>
+
+    <!-- SLEEK MATTE OBSIDIAN MANICURED NAILS -->
+    <path d="M428 534 C438 524, 458 524, 468 536 C468 550, 458 562, 446 562 C434 562, 426 550, 428 534 Z" fill="#07080C"/>
+    <path d="M437 534 C442 530, 448 530, 452 534" fill="none" stroke="#F6F1E8" stroke-width="1.8" stroke-linecap="round" opacity="0.46"/>
+
+    <path d="M462 690 C466 674, 480 664, 496 666 C498 680, 490 696, 474 702 C464 702, 460 696, 462 690 Z" fill="#07080C"/>
+    <path d="M472 676 C477 672, 483 671, 488 673" fill="none" stroke="#F6F1E8" stroke-width="1.6" stroke-linecap="round" opacity="0.44"/>
+
+    <path d="M506 790 C510 778, 520 772, 532 776 C532 790, 524 802, 512 804 C506 802, 504 796, 506 790 Z" fill="#07080C"/>
+    <path d="M504 864 C508 852, 518 846, 530 852 C530 864, 522 876, 510 878 C504 874, 502 870, 504 864 Z" fill="#07080C"/>
+  </g>
+
+  <!-- 9. HIDDEN CREDIT #4: Ultra-Stealth Tone-on-Tone Micro-Credit ONLY in Pitch-Black Upper-Left Hair Shadow -->
+  <!-- Zero exposed "kagera" text anywhere; purely stealth cipher credit invisible at normal distance! -->
+  <g fill="#121520">
+    <text x="34" y="48" font-family="monospace" font-size="12" font-weight="700" letter-spacing="4.8">ORIGINAL // © K·G·R · 26</text>
+  </g>
+  </g>
+  <rect x="5" y="5" width="990" height="990" rx="219" fill="none" stroke="#E8334E" stroke-width="5" opacity="0.34"/>
+</svg>

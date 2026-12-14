@@ -76,6 +76,10 @@ import {
   rollStarQuality,
 } from "../web/engine/gacha";
 import { ART_FINISHES, type ArtFinishId, DEFAULT_ART_FINISH } from "../web/engine/painterlyPost";
+import {
+  computeEffectiveFiveStarPityChance,
+  getEventBannerById,
+} from "../web/data/banners";
 import type { KageraDatabase } from "./db";
 
 export const DEFAULT_PLAYER_ID =
@@ -143,6 +147,8 @@ interface UserRow {
   last_vote_at: number | null;
   votes_count: number;
   wishlist_charm_until: number | null;
+  pity_drops_since_5star: number;
+  active_banner_id: string | null;
 }
 
 interface ActiveMinigameRow {
@@ -274,7 +280,7 @@ export function ensureUserExists(db: KageraDatabase, userId: string, now: number
 
   const row = db
     .prepare(
-      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, last_vote_at, votes_count, wishlist_charm_until
+      `SELECT user_id, last_daily_at, daily_streak, best_daily_streak, monthly_daily_month, monthly_daily_count, monthly_claimed_tiers, last_drop_at, last_grab_at, last_work_at, last_minigame_at, last_vote_at, votes_count, wishlist_charm_until, pity_drops_since_5star, active_banner_id
        FROM users WHERE user_id = ?`
     )
     .get(userId) as UserRow | undefined;
@@ -371,27 +377,83 @@ function pickWeightedDistinctCharacters(
   count: number,
   wishlistedIds: readonly string[],
   charmActive: boolean,
-  randomFn: () => number
+  randomFn: () => number,
+  bannerFeaturedIds: readonly string[] = [],
+  bannerFeaturedRate: number = 0
 ): CharacterDef[] {
   const pool = [...CHARACTERS];
   const wishlistSet = new Set(wishlistedIds);
+  const featuredSet = new Set(bannerFeaturedIds);
   const picked: CharacterDef[] = [];
 
   while (picked.length < count && pool.length > 0) {
-    const weights = pool.map((ch) => (charmActive && wishlistSet.has(ch.id) ? 3 : 1));
+    let candidatePool = pool;
+    if (featuredSet.size > 0 && bannerFeaturedRate > 0) {
+      const featuredRemaining = pool.filter((ch) => featuredSet.has(ch.id));
+      if (featuredRemaining.length > 0 && randomFn() < bannerFeaturedRate) {
+        candidatePool = featuredRemaining;
+      }
+    }
+
+    const weights = candidatePool.map((ch) => (charmActive && wishlistSet.has(ch.id) ? 3 : 1));
     const totalWeight = weights.reduce((sum, w) => sum + w, 0);
     let roll = randomFn() * totalWeight;
-    let chosenIdx = pool.length - 1;
-    for (let i = 0; i < pool.length; i += 1) {
+    let chosenIdx = candidatePool.length - 1;
+    for (let i = 0; i < candidatePool.length; i += 1) {
       roll -= weights[i];
       if (roll <= 0) {
         chosenIdx = i;
         break;
       }
     }
-    picked.push(pool.splice(chosenIdx, 1)[0]);
+    const chosen = candidatePool[chosenIdx];
+    picked.push(chosen);
+    const poolIdx = pool.findIndex((c) => c.id === chosen.id);
+    if (poolIdx >= 0) pool.splice(poolIdx, 1);
   }
   return picked;
+}
+
+function bumpInternalQuestProgress(
+  db: KageraDatabase,
+  userId: string,
+  eventKind: "drop" | "claim" | "work" | "minigame" | "social",
+  delta: number,
+  now: number
+): void {
+  if (delta <= 0) return;
+  const d = new Date(now);
+  const dailyKey = `daily:${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  const utcDay = d.getUTCDay();
+  const monday = new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + (utcDay === 0 ? -6 : 1 - utcDay))
+  );
+  const weeklyKey = `weekly:${monday.getUTCFullYear()}-${String(monday.getUTCMonth() + 1).padStart(2, "0")}-${String(monday.getUTCDate()).padStart(2, "0")}`;
+
+  const specs: Array<{ periodKey: string; questId: string; target: number }> = [];
+  if (eventKind === "drop") {
+    specs.push({ periodKey: dailyKey, questId: "daily_drop_3", target: 3 });
+    specs.push({ periodKey: weeklyKey, questId: "weekly_drop_15", target: 15 });
+  } else if (eventKind === "claim") {
+    specs.push({ periodKey: dailyKey, questId: "daily_claim_2", target: 2 });
+  } else if (eventKind === "work") {
+    specs.push({ periodKey: dailyKey, questId: "daily_work_1", target: 1 });
+  } else if (eventKind === "minigame") {
+    specs.push({ periodKey: dailyKey, questId: "daily_minigame_1", target: 1 });
+  } else if (eventKind === "social") {
+    specs.push({ periodKey: weeklyKey, questId: "weekly_social_5", target: 5 });
+  }
+
+  const stmt = db.prepare(
+    `INSERT INTO user_quest_progress (user_id, period_key, quest_id, progress, claimed, updated_at)
+     VALUES (?, ?, ?, ?, 0, ?)
+     ON CONFLICT(user_id, period_key, quest_id) DO UPDATE SET
+       progress = MIN(?, progress + excluded.progress),
+       updated_at = excluded.updated_at`
+  );
+  for (const s of specs) {
+    stmt.run(userId, s.periodKey, s.questId, Math.min(s.target, delta), now, s.target);
+  }
 }
 
 function mapCardRow(row: CardRow): OwnedCard {
@@ -892,7 +954,15 @@ export function performThreeCardDropTx(
     const wishlistedIds = wishRows.map((r) => r.character_id);
 
     const usedCodes = getUsedCardCodes(db);
-    const picked = pickWeightedDistinctCharacters(3, wishlistedIds, charmActive, randomFn);
+    const activeBanner = getEventBannerById(user.active_banner_id);
+    const picked = pickWeightedDistinctCharacters(
+      3,
+      wishlistedIds,
+      charmActive,
+      randomFn,
+      activeBanner.featuredCharacterIds,
+      activeBanner.featuredRatePerSlot
+    );
     let dropCount = getGlobalDropsIssued(db);
 
     db.prepare(`DELETE FROM active_drop_slots WHERE user_id = ?`).run(userId);
@@ -904,30 +974,58 @@ export function performThreeCardDropTx(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`
     );
 
-    picked.forEach((character, idx) => {
+    const pityCheck = computeEffectiveFiveStarPityChance(user.pity_drops_since_5star ?? 0);
+    const preparedSlots = picked.map((character, idx) => {
       const nextPrint = allocateNextPrintNumber(db, character.id);
       const code = generateUniqueCardCode(usedCodes, dropCount, randomFn, OG_CODE_THRESHOLD);
       usedCodes.add(code);
       dropCount += 1;
-      const stars = rollStarQuality(randomFn);
-      const isNaturalMint = stars === 5 ? 1 : 0;
-
-      insertSlot.run(
-        userId,
+      let stars = rollStarQuality(randomFn);
+      if (stars < 5 && !pityCheck.guaranteed && pityCheck.extraBonusChance > 0) {
+        if (1 - randomFn() < pityCheck.extraBonusChance) {
+          stars = 5;
+        }
+      }
+      return {
         idx,
         code,
-        character.id,
+        characterId: character.id,
         nextPrint,
         stars,
-        isNaturalMint,
-        now + idx
-      );
+      };
     });
+
+    if (
+      pityCheck.guaranteed &&
+      !preparedSlots.some((s) => s.stars === 5) &&
+      preparedSlots.length > 0
+    ) {
+      preparedSlots[0].stars = 5;
+    }
+
+    const rolledFiveStarMint = preparedSlots.some((s) => s.stars === 5);
+    const nextPityCount = rolledFiveStarMint ? 0 : (user.pity_drops_since_5star ?? 0) + 1;
+
+    for (const slot of preparedSlots) {
+      insertSlot.run(
+        userId,
+        slot.idx,
+        slot.code,
+        slot.characterId,
+        slot.nextPrint,
+        slot.stars,
+        slot.stars === 5 ? 1 : 0,
+        now + slot.idx
+      );
+    }
 
     setGlobalDropsIssued(db, dropCount);
     db.prepare(
-      `UPDATE users SET last_drop_at = ?, drops_count = drops_count + 1 WHERE user_id = ?`
-    ).run(now, userId);
+      `UPDATE users
+       SET last_drop_at = ?, drops_count = drops_count + 1, pity_drops_since_5star = ?
+       WHERE user_id = ?`
+    ).run(now, nextPityCount, userId);
+    bumpInternalQuestProgress(db, userId, "drop", 1, now);
 
     return consumedPass;
   });
@@ -1191,6 +1289,7 @@ export function burnCardsTx(
 
     addItemQty(db, userId, "gold", payout.gold);
     addItemQty(db, userId, "ink_essence", payout.inkEssence);
+    bumpInternalQuestProgress(db, userId, "social", targets.length, now);
     for (const [dustSlug, qty] of Object.entries(payout.dust)) {
       if (qty && qty > 0) {
         addItemQty(db, userId, dustSlug as ItemSlug, qty);
@@ -2385,6 +2484,7 @@ export function performWorkTx(
     db.prepare(
       `UPDATE users SET last_work_at = ?, works_count = works_count + 1 WHERE user_id = ?`
     ).run(now, userId);
+    bumpInternalQuestProgress(db, userId, "work", 1, now);
 
     return {
       payout,
@@ -2574,6 +2674,9 @@ export function answerMinigameTx(
            minigames_won = minigames_won + ?
        WHERE user_id = ?`
     ).run(now, correct ? 1 : 0, userId);
+    if (correct) {
+      bumpInternalQuestProgress(db, userId, "minigame", 1, now);
+    }
 
     return {
       correct,
@@ -2768,6 +2871,8 @@ export function collectDueRemindersTx(
           last_vote_at: null,
           votes_count: 0,
           wishlist_charm_until: null,
+          pity_drops_since_5star: 0,
+          active_banner_id: null,
         },
         row.kind
       );

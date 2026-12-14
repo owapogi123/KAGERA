@@ -228,6 +228,40 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS guild_settings (
+      guild_id TEXT PRIMARY KEY,
+      welcome_channel_id TEXT,
+      announcement_channel_id TEXT,
+      logs_channel_id TEXT,
+      auto_role_id TEXT,
+      drop_ping_role_id TEXT,
+      welcome_enabled INTEGER NOT NULL DEFAULT 1 CHECK (welcome_enabled IN (0, 1)),
+      welcome_message TEXT,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS user_albums (
+      user_id TEXT NOT NULL,
+      album_name TEXT NOT NULL DEFAULT 'main',
+      slot_index INTEGER NOT NULL CHECK (slot_index >= 0 AND slot_index <= 8),
+      card_code TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, album_name, slot_index),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_quest_progress (
+      user_id TEXT NOT NULL,
+      period_key TEXT NOT NULL,
+      quest_id TEXT NOT NULL,
+      progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0),
+      claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1)),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, period_key, quest_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
     CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
@@ -291,6 +325,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!userCols.has("votes_count")) {
     db.exec(`ALTER TABLE users ADD COLUMN votes_count INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("pity_drops_since_5star")) {
+    db.exec(`ALTER TABLE users ADD COLUMN pity_drops_since_5star INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.has("active_banner_id")) {
+    db.exec(`ALTER TABLE users ADD COLUMN active_banner_id TEXT`);
   }
 
   const cardCols = new Set(

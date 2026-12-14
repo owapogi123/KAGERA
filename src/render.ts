@@ -1,7 +1,15 @@
-import { type Canvas, type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
+import { type Canvas, type Image, type SKRSContext2D, createCanvas, loadImage } from "@napi-rs/canvas";
+import fs from "node:fs";
+import path from "node:path";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
 import { type CharacterDef, getCharacterById, getCharacterMonogram } from "./web/data/characters";
-import { type AuraId, type FrameId, type MorphPalette, getMorphById } from "./web/data/cosmetics";
+import {
+  type AuraId,
+  type FrameId,
+  type MorphPalette,
+  getFrameById,
+  getMorphById,
+} from "./web/data/cosmetics";
 import {
   type ArtCropConfig,
   CARD_H,
@@ -34,6 +42,34 @@ const CARD_RADIUS = 22;
 const FONT_DISPLAY = '"DejaVu Sans", "Liberation Sans", sans-serif';
 const FONT_SANS = '"DejaVu Sans", "Liberation Sans", sans-serif';
 const FONT_MONO = '"DejaVu Sans Mono", "Liberation Mono", monospace';
+
+const PUBLIC_DIR = path.resolve(process.cwd(), "public");
+const signatureFrameImageCache = new Map<FrameId, Image | null>();
+
+export async function ensureSignatureFrameLoaded(frameId: FrameId): Promise<Image | null> {
+  if (signatureFrameImageCache.has(frameId)) {
+    return signatureFrameImageCache.get(frameId) ?? null;
+  }
+  const meta = getFrameById(frameId);
+  if (!meta.overlayUrl) {
+    signatureFrameImageCache.set(frameId, null);
+    return null;
+  }
+  try {
+    const rel = meta.overlayUrl.replace(/^\/+/, "");
+    const abs = path.resolve(PUBLIC_DIR, rel);
+    if (!abs.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(abs)) {
+      signatureFrameImageCache.set(frameId, null);
+      return null;
+    }
+    const img = await loadImage(fs.readFileSync(abs));
+    signatureFrameImageCache.set(frameId, img);
+    return img;
+  } catch {
+    signatureFrameImageCache.set(frameId, null);
+    return null;
+  }
+}
 
 export interface RenderNodeCardOptions {
   card: OwnedCard;
@@ -712,6 +748,16 @@ function drawMinimalistFrame(
     ctx.moveTo(CARD_W - inset - 6, 108);
     ctx.lineTo(CARD_W - inset - 6, 220);
     ctx.stroke();
+  } else {
+    const sigImg = signatureFrameImageCache.get(frameId);
+    if (sigImg) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
+      ctx.drawImage(sigImg, 0, 0, CARD_W, CARD_H);
+      ctx.restore();
+    }
   }
 
   if (stars >= 4) {
@@ -1291,6 +1337,7 @@ export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
  * Renders a single 600x840 full-bleed collector card PNG Buffer matching the web studio 1:1.
  */
 export async function renderSingleCardPng(options: RenderNodeCardOptions): Promise<Buffer> {
+  await ensureSignatureFrameLoaded(options.card.cosmetics.frame);
   const canvas = renderCardToCanvas(options);
   return await canvas.encode("png");
 }
@@ -1311,6 +1358,10 @@ export async function renderFrameTransitionGif(
   options: RenderFrameTransitionGifOptions
 ): Promise<Buffer> {
   const { fromFrame, toFrame, mode, card } = options;
+  await Promise.all([
+    ensureSignatureFrameLoaded(fromFrame),
+    ensureSignatureFrameLoaded(toFrame),
+  ]);
   const frameCount = Math.max(8, Math.min(24, options.frameCount ?? (mode === "apply" ? 16 : 14)));
   const effectFrameId: FrameId = mode === "remove" ? fromFrame : toFrame;
 
@@ -1415,6 +1466,7 @@ export async function renderFrameTransitionGif(
 export async function renderTripleDropSpreadPng(
   cards: readonly RenderNodeCardOptions[]
 ): Promise<Buffer> {
+  await Promise.all(cards.map((item) => ensureSignatureFrameLoaded(item.card.cosmetics.frame)));
   const count = Math.max(1, cards.length);
   const scale = 0.72; // 432x605 per card -> crisp 1384x768 spread clearly readable in Discord previews
   const drawW = Math.round(CARD_W * scale);

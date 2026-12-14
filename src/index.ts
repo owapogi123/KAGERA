@@ -1,15 +1,45 @@
 import "dotenv/config";
 import {
+  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
+  type GuildMember,
   type Interaction,
   type Message,
   MessageFlags,
+  PermissionFlagsBits,
   REST,
   Routes,
+  type TextBasedChannel,
 } from "discord.js";
 import { getSharedKageraDatabase } from "./server/db";
+import {
+  type AnnouncementPingMode,
+  type AnnouncementStyle,
+  buildJoinLogEmbed,
+  getGuildSettings,
+} from "./server/communityService";
+import {
+  buildMissingPermissionsEmbed,
+  buildSetupServerReportEmbed,
+  buildWelcomeMessagePayload,
+  handleWelcomeConfigUpdate,
+  handleWelcomeStatusCommand,
+  prepareAnnouncementCommand,
+} from "./server/discordCommunityHandlers";
+import {
+  QUEST_CLAIM_BUTTON_PREFIX,
+  handleAlbumCommand,
+  handleBannerCommand,
+  handleQuestClaimButton,
+  handleQuestsCommand,
+} from "./server/discordProgressionHandlers";
+import {
+  checkOrganizerPermissions,
+  normalizeChannelSlug,
+  organizeKageraServer,
+} from "./server/serverOrganizer";
 import {
   configureDiscordNetworkDefaults,
   createDiscordRestAgent,
@@ -220,6 +250,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isButton()) {
+    if (interaction.customId.startsWith(`${QUEST_CLAIM_BUTTON_PREFIX}:`)) {
+      const result = handleQuestClaimButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to claim quest rewards.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${REMINDER_BUTTON_PREFIX}:`)) {
       const result = handleReminderButton(db, interaction.user.id, interaction.customId, {
         channelId: interaction.channelId,
@@ -1005,10 +1051,426 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     });
     return;
   }
+
+  if (cmd === "announce") {
+    if (!interaction.guild) {
+      await interaction.reply({
+        content: "This command can only be used inside a Discord server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const memberPerms = interaction.memberPermissions;
+    if (
+      !memberPerms?.has(PermissionFlagsBits.ManageGuild) &&
+      !memberPerms?.has(PermissionFlagsBits.Administrator)
+    ) {
+      await interaction.reply({
+        content: "You need the **Manage Server** permission to post announcements.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const title = interaction.options.getString("title", true);
+    const messageText = interaction.options.getString("message", true);
+    const style = (interaction.options.getString("style") ?? "announcement") as AnnouncementStyle;
+    const pingMode = (interaction.options.getString("ping") ?? "none") as AnnouncementPingMode;
+    const explicitChannel = interaction.options.getChannel("channel");
+    const explicitRole = interaction.options.getRole("role");
+    const imageUrl = interaction.options.getString("image_url");
+
+    const prepared = prepareAnnouncementCommand(db, {
+      guildId: interaction.guild.id,
+      guildName: interaction.guild.name,
+      title,
+      message: messageText,
+      style,
+      pingMode,
+      customRoleId: explicitRole?.id ?? null,
+      imageUrl,
+      authorTag: interaction.user.displayName ?? interaction.user.username,
+      authorAvatarUrl: interaction.user.displayAvatarURL({ size: 128 }),
+    });
+
+    if (!prepared.ok) {
+      await interaction.reply({
+        embeds: [prepared.errorReply.embed],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    let targetChannel: TextBasedChannel | null = null;
+    if (explicitChannel && "send" in explicitChannel) {
+      targetChannel = explicitChannel as TextBasedChannel;
+    } else if (prepared.settings.announcementChannelId) {
+      const fetched = await interaction.guild.channels
+        .fetch(prepared.settings.announcementChannelId)
+        .catch(() => null);
+      if (fetched && fetched.isTextBased()) {
+        targetChannel = fetched;
+      }
+    }
+    if (!targetChannel) {
+      const autoFound = interaction.guild.channels.cache.find(
+        (c) =>
+          (c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement) &&
+          ["announcements", "announcement"].includes(normalizeChannelSlug(c.name))
+      );
+      if (autoFound && autoFound.isTextBased()) {
+        targetChannel = autoFound;
+      } else if (interaction.channel && interaction.channel.isTextBased()) {
+        targetChannel = interaction.channel;
+      }
+    }
+
+    if (!targetChannel || !("send" in targetChannel)) {
+      await interaction.reply({
+        content:
+          "Could not resolve a target text channel. Pass a `channel` option or run `/welcome set-announcements`.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const sent = await targetChannel.send({
+      content: prepared.payload.content,
+      embeds: [prepared.payload.embed],
+      allowedMentions: prepared.payload.allowedMentions,
+    });
+
+    await interaction.reply({
+      content: `Announcement posted in <#${targetChannel.id}> — [Jump to Message](${sent.url})`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  if (cmd === "welcome") {
+    if (!interaction.guild) {
+      await interaction.reply({
+        content: "This command can only be used inside a Discord server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const memberPerms = interaction.memberPermissions;
+    if (
+      !memberPerms?.has(PermissionFlagsBits.ManageGuild) &&
+      !memberPerms?.has(PermissionFlagsBits.Administrator)
+    ) {
+      await interaction.reply({
+        content: "You need the **Manage Server** permission to configure welcome settings.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const sub = interaction.options.getSubcommand();
+    if (sub === "status") {
+      const reply = handleWelcomeStatusCommand(db, interaction.guild.id);
+      await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (sub === "set-channel") {
+      const ch = interaction.options.getChannel("channel", true);
+      const reply = handleWelcomeConfigUpdate(
+        db,
+        interaction.guild.id,
+        { welcomeChannelId: ch.id, welcomeEnabled: true },
+        `Welcome Channel Set to #${ch.name}`
+      );
+      await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (sub === "set-announcements") {
+      const ch = interaction.options.getChannel("channel", true);
+      const reply = handleWelcomeConfigUpdate(
+        db,
+        interaction.guild.id,
+        { announcementChannelId: ch.id },
+        `Announcements Channel Set to #${ch.name}`
+      );
+      await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (sub === "set-role") {
+      const role = interaction.options.getRole("role");
+      const reply = handleWelcomeConfigUpdate(
+        db,
+        interaction.guild.id,
+        { autoRoleId: role?.id ?? null },
+        role ? `Auto-Role Set to @${role.name}` : "Auto-Role Cleared"
+      );
+      await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (sub === "toggle") {
+      const enabled = interaction.options.getBoolean("enabled", true);
+      const reply = handleWelcomeConfigUpdate(
+        db,
+        interaction.guild.id,
+        { welcomeEnabled: enabled },
+        enabled ? "Auto-Welcome Enabled" : "Auto-Welcome Disabled"
+      );
+      await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (sub === "test") {
+      await interaction.deferReply();
+      const channels = interaction.guild.channels.cache;
+      const rulesCh = channels.find(
+        (c) =>
+          c.type === ChannelType.GuildText &&
+          ["rules-and-info", "rules"].includes(normalizeChannelSlug(c.name))
+      );
+      const arenaCh = channels.find(
+        (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "kagera-1"
+      );
+      const settings = getGuildSettings(db, interaction.guild.id);
+      const autoRole = settings.autoRoleId
+        ? interaction.guild.roles.cache.get(settings.autoRoleId)
+        : undefined;
+
+      const payload = await buildWelcomeMessagePayload(db, {
+        guildId: interaction.guild.id,
+        guildName: interaction.guild.name,
+        userId: interaction.user.id,
+        displayName: interaction.user.displayName ?? interaction.user.username,
+        username: interaction.user.username,
+        avatarUrl: interaction.user.displayAvatarURL({ extension: "png", size: 256 }),
+        memberCount: interaction.guild.memberCount || 1,
+        rulesChannelId: rulesCh?.id ?? null,
+        arenaChannelId: arenaCh?.id ?? null,
+        assignedRoleName: autoRole?.name ?? null,
+      });
+
+      await interaction.editReply({
+        content: payload.content,
+        embeds: [payload.embed],
+        files: payload.attachment ? [toDiscordAttachment(payload.attachment)] : [],
+      });
+      return;
+    }
+  }
+
+  if (cmd === "setup-server") {
+    if (!interaction.guild) {
+      await interaction.reply({
+        content: "This command can only be used inside a Discord server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const memberPerms = interaction.memberPermissions;
+    if (
+      !memberPerms?.has(PermissionFlagsBits.Administrator) &&
+      !memberPerms?.has(PermissionFlagsBits.ManageGuild)
+    ) {
+      await interaction.reply({
+        content: "Only server administrators can run `/setup-server`.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const permCheck = checkOrganizerPermissions(interaction.guild);
+    if (!permCheck.ok) {
+      await interaction.reply({
+        embeds: [buildMissingPermissionsEmbed(permCheck.missing)],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const includeStarterMessages =
+      interaction.options.getBoolean("include_starter_messages") ?? true;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const report = await organizeKageraServer(interaction.guild, db, {
+      includeStarterMessages,
+    });
+    await interaction.editReply({
+      embeds: [buildSetupServerReportEmbed(report)],
+    });
+    return;
+  }
+
+  if (cmd === "album") {
+    const sub = interaction.options.getSubcommand() as "view" | "set" | "remove" | "auto" | "clear";
+    const targetUser = sub === "view" ? interaction.options.getUser("user") ?? interaction.user : interaction.user;
+    const slot = sub === "set" || sub === "remove" ? interaction.options.getInteger("slot", true) : undefined;
+    const code = sub === "set" ? interaction.options.getString("code", true) : undefined;
+
+    await interaction.deferReply();
+    const reply = await handleAlbumCommand(db, userId, {
+      action: sub,
+      slot,
+      code,
+      targetUserId: targetUser.id,
+      ownerDisplayName: targetUser.displayName ?? targetUser.username,
+    });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
+
+  if (cmd === "quests") {
+    const reply = handleQuestsCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "banner") {
+    const select = interaction.options.getString("select");
+    const reply = handleBannerCommand(db, userId, select);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+}
+
+async function handleGuildMemberAdd(member: GuildMember): Promise<void> {
+  if (member.user.bot) return;
+  const db = getSharedKageraDatabase();
+  const settings = getGuildSettings(db, member.guild.id);
+  if (!settings.welcomeEnabled) return;
+
+  // 1. Optional starter auto-role assignment (never blocks welcome banner if missing perms)
+  let assignedRoleName: string | null = null;
+  let autoRoleStatus = "Not configured";
+  if (settings.autoRoleId) {
+    try {
+      const role =
+        member.guild.roles.cache.get(settings.autoRoleId) ??
+        (await member.guild.roles.fetch(settings.autoRoleId).catch(() => null));
+      if (role) {
+        await member.roles.add(role, "KAGERA auto-role on member join");
+        assignedRoleName = role.name;
+        autoRoleStatus = `Granted @${role.name}`;
+      } else {
+        autoRoleStatus = "Configured role not found";
+      }
+    } catch {
+      autoRoleStatus = "Skipped (bot needs Manage Roles above target role)";
+    }
+  }
+
+  // 2. Resolve welcome channel (explicit setting -> auto-detect #welcome)
+  let welcomeChannel: TextBasedChannel | null = null;
+  if (settings.welcomeChannelId) {
+    const fetched = await member.guild.channels
+      .fetch(settings.welcomeChannelId)
+      .catch(() => null);
+    if (fetched && fetched.isTextBased()) {
+      welcomeChannel = fetched;
+    }
+  }
+  if (!welcomeChannel) {
+    const fallback = member.guild.channels.cache.find(
+      (c) =>
+        c.type === ChannelType.GuildText &&
+        ["welcome", "arrivals"].includes(normalizeChannelSlug(c.name))
+    );
+    if (fallback && fallback.isTextBased()) {
+      welcomeChannel = fallback;
+    }
+  }
+
+  let welcomeDelivered = false;
+  if (welcomeChannel && "send" in welcomeChannel) {
+    const channels = member.guild.channels.cache;
+    const rulesCh = channels.find(
+      (c) =>
+        c.type === ChannelType.GuildText &&
+        ["rules-and-info", "rules"].includes(normalizeChannelSlug(c.name))
+    );
+    const arenaCh = channels.find(
+      (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "kagera-1"
+    );
+
+    const payload = await buildWelcomeMessagePayload(db, {
+      guildId: member.guild.id,
+      guildName: member.guild.name,
+      userId: member.id,
+      displayName: member.displayName || member.user.username,
+      username: member.user.username,
+      avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 256 }),
+      memberCount: member.guild.memberCount || 1,
+      rulesChannelId: rulesCh?.id ?? null,
+      arenaChannelId: arenaCh?.id ?? null,
+      assignedRoleName,
+    });
+
+    await welcomeChannel.send({
+      content: payload.content,
+      embeds: [payload.embed],
+      files: payload.attachment ? [toDiscordAttachment(payload.attachment)] : [],
+      allowedMentions: { users: [member.id] },
+    });
+    welcomeDelivered = true;
+  }
+
+  // 3. Optional staff join audit log in #bot-logs
+  if (settings.logsChannelId) {
+    const logsCh = await member.guild.channels.fetch(settings.logsChannelId).catch(() => null);
+    if (logsCh && logsCh.isTextBased() && "send" in logsCh) {
+      await logsCh
+        .send({
+          embeds: [
+            buildJoinLogEmbed({
+              userId: member.id,
+              username: member.user.username,
+              displayName: member.displayName || member.user.username,
+              accountCreatedAtMs: member.user.createdTimestamp,
+              memberCount: member.guild.memberCount || 1,
+              autoRoleStatus,
+              welcomeDelivered,
+              avatarUrl: member.user.displayAvatarURL({ size: 128 }),
+            }),
+          ],
+        })
+        .catch(() => {});
+    }
+  }
 }
 
 async function handleMessageCreate(message: Message): Promise<void> {
   if (message.author.bot || message.webhookId) return;
+
+  // Auto-forum behavior in #suggestions: add upvote/downvote reactions and open a discussion thread
+  if (
+    message.inGuild() &&
+    message.channel.type === ChannelType.GuildText &&
+    normalizeChannelSlug(message.channel.name) === "suggestions" &&
+    message.content.trim().length >= 6 &&
+    !message.content.trim().startsWith("/")
+  ) {
+    await message.react("👍").catch(() => {});
+    await message.react("👎").catch(() => {});
+    const cleanTitle = message.content
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 72);
+    await message
+      .startThread({
+        name: `Idea · ${cleanTitle || message.author.username}`.slice(0, 96),
+        autoArchiveDuration: 4320,
+        reason: "KAGERA Suggestions Discussion Thread",
+      })
+      .catch(() => {});
+  }
+
   const db = getSharedKageraDatabase();
   const parsed = parsePrefixCommandForUser(db, message.author.id, message.content);
   if (!parsed) {
@@ -1136,100 +1598,131 @@ async function main(): Promise<void> {
     agent: restAgent,
   };
 
-  const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-    ],
-    rest: {
-      timeout: restOptions.timeout,
-      retries: restOptions.retries,
-      // @ts-expect-error undici Dispatcher is supported at runtime by @discordjs/rest
-      agent: restOptions.agent,
-    },
-  });
-
   let reminderTimer: NodeJS.Timeout | null = null;
   let pollingReminders = false;
 
-  const dispatchDueReminders = async () => {
-    if (pollingReminders) return;
-    pollingReminders = true;
-    try {
-      const dueList = collectDueRemindersTx(db, Date.now());
-      for (const due of dueList) {
-        const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));
-        let delivered = false;
-        if (due.channelId) {
-          try {
-            const channel = await client.channels.fetch(due.channelId);
-            if (channel && channel.isTextBased() && "send" in channel) {
-              await channel.send({ content: text });
-              delivered = true;
+  const createBotClient = (includeGuildMembersIntent: boolean): Client => {
+    const intents = [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+    ];
+    if (includeGuildMembersIntent) {
+      intents.push(GatewayIntentBits.GuildMembers);
+    }
+
+    const nextClient = new Client({
+      intents,
+      rest: {
+        timeout: restOptions.timeout,
+        retries: restOptions.retries,
+        // @ts-expect-error undici Dispatcher is supported at runtime by @discordjs/rest
+        agent: restOptions.agent,
+      },
+    });
+
+    const dispatchDueReminders = async () => {
+      if (pollingReminders) return;
+      pollingReminders = true;
+      try {
+        const dueList = collectDueRemindersTx(db, Date.now());
+        for (const due of dueList) {
+          const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));
+          let delivered = false;
+          if (due.channelId) {
+            try {
+              const channel = await nextClient.channels.fetch(due.channelId);
+              if (channel && channel.isTextBased() && "send" in channel) {
+                await channel.send({ content: text });
+                delivered = true;
+              }
+            } catch {
+              // Fall back to DM below if channel is inaccessible
             }
-          } catch {
-            // Fall back to DM below if channel is inaccessible
+          }
+          if (!delivered && /^\d{15,22}$/.test(due.userId)) {
+            try {
+              const user = await nextClient.users.fetch(due.userId);
+              await user.send({ content: text });
+            } catch {
+              // User has DMs disabled or is unreachable; skip silently
+            }
           }
         }
-        if (!delivered && /^\d{15,22}$/.test(due.userId)) {
-          try {
-            const user = await client.users.fetch(due.userId);
-            await user.send({ content: text });
-          } catch {
-            // User has DMs disabled or is unreachable; skip silently
+      } catch (err) {
+        console.error("Error dispatching KAGERA cooldown reminders:", err);
+      } finally {
+        pollingReminders = false;
+      }
+    };
+
+    nextClient.once(Events.ClientReady, async (readyClient) => {
+      console.log(
+        `KAGERA Discord bot online as ${readyClient.user.tag} (Auto-Welcome intent: ${
+          includeGuildMembersIntent ? "ACTIVE" : "DISABLED"
+        })`
+      );
+      try {
+        await registerSlashCommands(token, readyClient.application.id, guildId, restOptions);
+      } catch (err) {
+        console.error("Failed to register KAGERA slash commands:", err);
+      }
+      reminderTimer = setInterval(() => {
+        void dispatchDueReminders();
+      }, 10_000);
+      void dispatchDueReminders();
+    });
+
+    nextClient.on(Events.InteractionCreate, async (interaction) => {
+      try {
+        await handleInteraction(interaction);
+      } catch (err) {
+        console.error("Error handling Discord interaction:", err);
+        if (interaction.isRepliable()) {
+          const message = "Something went wrong while processing that command. Please try again.";
+          if (interaction.deferred || interaction.replied) {
+            await interaction
+              .followUp({ content: message, flags: MessageFlags.Ephemeral })
+              .catch(() => {});
+          } else {
+            await interaction
+              .reply({ content: message, flags: MessageFlags.Ephemeral })
+              .catch(() => {});
           }
         }
       }
-    } catch (err) {
-      console.error("Error dispatching KAGERA cooldown reminders:", err);
-    } finally {
-      pollingReminders = false;
+    });
+
+    nextClient.on(Events.MessageCreate, async (message) => {
+      try {
+        await handleMessageCreate(message);
+      } catch (err) {
+        console.error("Error handling Discord prefix message:", err);
+        await message
+          .reply({
+            content: "Something went wrong while processing that command. Please try again.",
+            allowedMentions: { repliedUser: false },
+          })
+          .catch(() => {});
+      }
+    });
+
+    if (includeGuildMembersIntent) {
+      nextClient.on(Events.GuildMemberAdd, async (member) => {
+        try {
+          await handleGuildMemberAdd(member);
+        } catch (err) {
+          console.error("Error handling Discord member join welcome:", err);
+        }
+      });
     }
+
+    return nextClient;
   };
 
-  client.once(Events.ClientReady, async (readyClient) => {
-    console.log(`KAGERA Discord bot online as ${readyClient.user.tag}`);
-    try {
-      await registerSlashCommands(token, readyClient.application.id, guildId, restOptions);
-    } catch (err) {
-      console.error("Failed to register KAGERA slash commands:", err);
-    }
-    reminderTimer = setInterval(() => {
-      void dispatchDueReminders();
-    }, 10_000);
-    void dispatchDueReminders();
-  });
-
-  client.on(Events.InteractionCreate, async (interaction) => {
-    try {
-      await handleInteraction(interaction);
-    } catch (err) {
-      console.error("Error handling Discord interaction:", err);
-      if (interaction.isRepliable()) {
-        const message = "Something went wrong while processing that command. Please try again.";
-        if (interaction.deferred || interaction.replied) {
-          await interaction.followUp({ content: message, flags: MessageFlags.Ephemeral }).catch(() => {});
-        } else {
-          await interaction.reply({ content: message, flags: MessageFlags.Ephemeral }).catch(() => {});
-        }
-      }
-    }
-  });
-
-  client.on(Events.MessageCreate, async (message) => {
-    try {
-      await handleMessageCreate(message);
-    } catch (err) {
-      console.error("Error handling Discord prefix message:", err);
-      await message
-        .reply({
-          content: "Something went wrong while processing that command. Please try again.",
-          allowedMentions: { repliedUser: false },
-        })
-        .catch(() => {});
-    }
-  });
+  const wantsMemberIntent =
+    process.env.DISCORD_ENABLE_MEMBER_INTENT?.trim().toLowerCase() !== "false";
+  let activeClient = createBotClient(wantsMemberIntent);
 
   const shutdown = () => {
     if (reminderTimer) {
@@ -1241,7 +1734,7 @@ async function main(): Promise<void> {
     }
     activeDropContests.clear();
     lastDropMessageEditAt.clear();
-    client.destroy();
+    activeClient.destroy();
     try {
       db.close();
     } catch {
@@ -1253,16 +1746,42 @@ async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  await loginDiscordWithRetry(() => client.login(token), {
-    onRetry: (attempt, maxAttempts, delayMs, err) => {
-      const code = extractErrorCode(err) ?? "TIMEOUT";
+  const onRetry = (attempt: number, maxAttempts: number, delayMs: number, err: unknown) => {
+    const code = extractErrorCode(err) ?? "TIMEOUT";
+    console.warn(
+      `Discord connection attempt ${attempt}/${maxAttempts} failed (${code}). Retrying in ${Math.round(
+        delayMs / 1000
+      )}s...`
+    );
+  };
+
+  try {
+    await loginDiscordWithRetry(() => activeClient.login(token), { onRetry });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errCode = extractErrorCode(err);
+    const isDisallowedIntent =
+      errCode === "DisallowedIntents" ||
+      /disallowed intents|4014/i.test(errMsg);
+
+    if (wantsMemberIntent && isDisallowedIntent) {
       console.warn(
-        `Discord connection attempt ${attempt}/${maxAttempts} failed (${code}). Retrying in ${Math.round(
-          delayMs / 1000
-        )}s...`
+        [
+          "",
+          "[KAGERA] Server Members Intent is not enabled yet in Discord Developer Portal.",
+          "  -> To enable automatic player join welcome cards & auto-roles:",
+          "     Discord Developer Portal -> Your App -> Bot -> Privileged Gateway Intents -> Enable 'Server Members Intent'.",
+          "  -> Continuing startup now with all slash commands (/announce, /setup-server, /welcome test, /drop, etc.)...",
+          "",
+        ].join("\n")
       );
-    },
-  });
+      activeClient.destroy();
+      activeClient = createBotClient(false);
+      await loginDiscordWithRetry(() => activeClient.login(token), { onRetry });
+    } else {
+      throw err;
+    }
+  }
 }
 
 main().catch((err) => {
