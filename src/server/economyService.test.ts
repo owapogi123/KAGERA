@@ -414,7 +414,10 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0);
     claimDailyReward(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS);
     claimVoteRewardTx(db, DEFAULT_PLAYER_ID, t0);
-    purchaseGemPackTx(db, DEFAULT_PLAYER_ID, "gem_pack_collector", t0 + 5);
+    purchaseGemPackTx(db, DEFAULT_PLAYER_ID, "gem_pack_collector", t0 + 5, {
+      provider: "admin_grant",
+      receiptId: "test_receipt_workshop_1",
+    });
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 6);
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_ink_small", t0 + 7);
 
@@ -424,17 +427,15 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
     });
     const cardCode = pull1.pulledCard.code;
 
-    // Buy a physical Frame, a Standard Morph Vial, and a Swap Orb
-    const boughtFrame = purchaseShopItemTx(
-      db,
-      DEFAULT_PLAYER_ID,
-      "craft_frame_glitch_crt",
-      t0 + DAILY_COOLDOWN_MS + 20
-    );
-    assert.ok(boughtFrame.createdInstanceId);
-    const frameInstanceId = boughtFrame.createdInstanceId!;
-    assert.equal(boughtFrame.state.cosmeticInstances.length, 1);
-    assert.equal(boughtFrame.state.cosmeticInstances[0].equippedCardCode, null);
+    // Mint a physical Frame (as yielded by Sumi-e Frame Relic), plus buy Standard Morph Vial and Swap Orb
+    const frameInstanceId = "frm_test_glitch_1";
+    db.prepare(
+      `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+       VALUES (?, ?, 'frame', 'glitch_crt', ?)`
+    ).run(frameInstanceId, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS + 20);
+    const stateWithFrame = getFullState(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS + 20);
+    assert.equal(stateWithFrame.cosmeticInstances.length, 1);
+    assert.equal(stateWithFrame.cosmeticInstances[0].equippedCardCode, null);
 
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_morph_vial_standard", t0 + DAILY_COOLDOWN_MS + 30);
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_swap_orb", t0 + DAILY_COOLDOWN_MS + 40);
@@ -659,14 +660,9 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
       assert.ok(item.costs.every((c) => c.slug === "gems"));
     }
 
+    // Security: zero direct-buy frame bypass entries exist in SHOP_CATALOG (Frames come from Sumi-e Relics only)
     const frameItems = SHOP_CATALOG.filter((i) => i.reward.kind === "frame_instance");
-    assert.ok(frameItems.length >= 4);
-    for (const item of frameItems) {
-      assert.equal(item.section, "frames");
-      assert.equal(item.costs.length, 1);
-      assert.equal(item.costs[0].slug, "gems");
-      assert.ok(item.costs[0].quantity > 0);
-    }
+    assert.equal(frameItems.length, 0);
 
     // Cannot buy Ink, Tickets, or Frames with 0 Gems (even with lots of Gold)
     claimDailyReward(db, userId, t0);
@@ -678,9 +674,10 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
       () => purchaseShopItemTx(db, userId, "buy_ticket_single", t0 + 20),
       (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
     );
+    // Direct frame-buy bypass is strictly blocked with 403 (Frames come from Sumi-e Frame Relics only)
     assert.throws(
       () => purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 25),
-      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 403
     );
 
     // Vote grants +1 Drop Ticket and enforces 12-hour cooldown
@@ -700,12 +697,29 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
     assert.equal(v2.votesCount, 2);
     assert.equal(v2.state.inventory.tickets, 2);
 
-    // Purchase real-money USD Gem pack -> records SQLite order and credits Gems
-    const order = purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 100);
-    assert.equal(typeof order.orderId, "string");
-    assert.ok(order.orderId.startsWith("gem_"));
+    // Unverified Gem checkout is strictly blocked (403 — no fake free-Gem minting)
+    assert.throws(
+      () => purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 99),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 403
+    );
+
+    // Verified payment receipt records SQLite order, credits Gems, and blocks receipt replay (409)
+    const order = purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 100, {
+      provider: "stripe",
+      receiptId: "cs_live_verified_100",
+    });
+    assert.equal(order.orderId, "stripe:cs_live_verified_100");
     assert.equal(order.pack.priceUsdCents, 199);
     assert.equal(order.state.inventory.gems, 100);
+
+    assert.throws(
+      () =>
+        purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 101, {
+          provider: "stripe",
+          receiptId: "cs_live_verified_100",
+        }),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 409
+    );
 
     const orderRow = db
       .prepare(`SELECT pack_id, gems_granted, amount_usd_cents, currency, status FROM gem_orders WHERE id = ?`)
@@ -733,22 +747,15 @@ test("real-money Gem Store, Gem-only Ink & Ticket Exchange, and 12h Vote rewards
     assert.equal(ticketBuy.state.inventory.gems, 35);
     assert.equal(ticketBuy.state.inventory.tickets, 3);
 
-    // Still cannot afford 60-Gem Obsidian Border frame with 35 Gems (even with Gold & 10 Ink)
+    // Even with plenty of Gems, direct craft_frame_* bypass remains strictly blocked
+    purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 130, {
+      provider: "stripe",
+      receiptId: "cs_live_verified_130",
+    });
     assert.throws(
-      () => purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 125),
-      (err: unknown) => err instanceof EconomyError && /Gems/i.test(err.message)
+      () => purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 140),
+      (err: unknown) => err instanceof EconomyError && err.statusCode === 403
     );
-
-    // Top up Gems and buy Minimalist Obsidian Border (60 Gems only — 0 Gold, 0 Ink spent)
-    purchaseGemPackTx(db, userId, "gem_pack_starter", t0 + 130); // 35 + 100 = 135 Gems
-    const goldBeforeFrame = getFullState(db, userId, t0 + 135).inventory.gold;
-    const inkBeforeFrame = getFullState(db, userId, t0 + 135).inventory.ink_essence;
-    const frameBuy = purchaseShopItemTx(db, userId, "craft_frame_glitch_crt", t0 + 140);
-    assert.ok(frameBuy.createdInstanceId);
-    assert.equal(frameBuy.state.inventory.gems, 75);
-    assert.equal(frameBuy.state.inventory.gold, goldBeforeFrame);
-    assert.equal(frameBuy.state.inventory.ink_essence, inkBeforeFrame);
-    assert.equal(frameBuy.state.cosmeticInstances.length, 1);
   } finally {
     db.close();
   }

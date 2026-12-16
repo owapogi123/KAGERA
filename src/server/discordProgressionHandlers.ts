@@ -1,6 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { EVENT_BANNERS, PITY_SOFT_START, getEventBannerById } from "../web/data/banners";
-import { getCharacterById } from "../web/data/characters";
+import { CHARACTERS, getCharacterById } from "../web/data/characters";
 import { ITEM_CATALOG_MAP, type ItemSlug } from "../web/engine/economy";
 import type { KageraDatabase } from "./db";
 import {
@@ -15,6 +15,8 @@ import {
   autoFillAlbumTx,
   claimCompletedQuestsTx,
   clearAlbumTx,
+  dismantleDuplicateFramesTx,
+  getFrameVaultSummary,
   getUserAlbumSlots,
   getUserBannerAndPity,
   getUserQuestsState,
@@ -22,9 +24,12 @@ import {
   setAlbumSlotTx,
   setUserActiveBannerTx,
 } from "./progressionService";
+import { FRAME_RARITY_LABELS } from "../web/engine/frameGacha";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 
 export const QUEST_CLAIM_BUTTON_PREFIX = "kagera_qclaim";
+export const ALBUM_AUTOFILL_BUTTON_PREFIX = "kagera_albauto";
+export const FRAME_DISMANTLE_BUTTON_PREFIX = "kagera_fdismantle";
 
 const COLOR_CRIMSON = 0xd91b24;
 const COLOR_GOLD = 0xf5c84c;
@@ -153,8 +158,17 @@ export function handleBannerCommand(
   let headline = `Active Banner: ${state.banner.name}`;
 
   if (selectBannerId && selectBannerId.trim()) {
+    const rawQuery = selectBannerId.trim().toLowerCase();
+    const matchedBanner =
+      EVENT_BANNERS.find((b) => b.id.toLowerCase() === rawQuery) ??
+      EVENT_BANNERS.find(
+        (b) =>
+          b.id.toLowerCase().includes(rawQuery) ||
+          b.name.toLowerCase().includes(rawQuery) ||
+          b.tagline.toLowerCase().includes(rawQuery)
+      );
     try {
-      state = setUserActiveBannerTx(db, userId, selectBannerId.trim(), now);
+      state = setUserActiveBannerTx(db, userId, matchedBanner?.id ?? selectBannerId.trim(), now);
       headline = `Switched Banner to ${state.banner.name}`;
     } catch (err) {
       return {
@@ -173,7 +187,7 @@ export function handleBannerCommand(
       ? state.banner.featuredCharacterIds
           .map((id) => getCharacterById(id).name)
           .join(", ")
-      : "All 72 archive characters equally weighted.";
+      : `All ${CHARACTERS.length} archive characters equally weighted.`;
 
   const bannerList = EVENT_BANNERS.map((b) => {
     const activeTag = b.id === state.banner.id ? " **[ACTIVE]**" : "";
@@ -311,8 +325,160 @@ export async function handleAlbumCommand(
     .setImage(`attachment://${filename}`)
     .setFooter({ text: "KAGERA COLLECTOR BINDER · Flex in #flex!" });
 
+  const buttons =
+    targetUserId === invokerUserId && fullState.cards.length > 0
+      ? [
+          {
+            customId: `${ALBUM_AUTOFILL_BUTTON_PREFIX}:${invokerUserId}`,
+            label: filledCount === 0 ? "Auto-Fill Top 9 Cards" : "Refresh Top 9 Auto-Fill",
+            disabled: false,
+            style: "primary" as const,
+          },
+        ]
+      : undefined;
+
   return {
     embed,
     attachment: { buffer: pngBuffer, filename },
+    buttons,
   };
+}
+
+export async function handleAlbumAutoFillButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: { ownerDisplayName?: string; allowRemoteAutoFetch?: boolean; now?: number } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 2 || parts[0] !== ALBUM_AUTOFILL_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid album auto-fill button." };
+  }
+  const ownerId = parts[1];
+  if (ownerId !== clickingUserId) {
+    return { ok: false, ephemeralMessage: "Open your own `kalbum` or `/album` to auto-fill your binder." };
+  }
+  const reply = await handleAlbumCommand(db, clickingUserId, {
+    action: "auto",
+    ownerDisplayName: options.ownerDisplayName,
+    allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+    now: options.now,
+  });
+  if (reply.ephemeral) {
+    return {
+      ok: false,
+      ephemeralMessage: reply.embed.toJSON().description ?? "Could not auto-fill album.",
+    };
+  }
+  return { ok: true, reply };
+}
+
+// ---------------------------------------------------------------------------
+// 4. /frames & kframes — Frame Vault Codex + 1-Click Dismantle Spare Dupes
+// ---------------------------------------------------------------------------
+
+export function handleFramesVaultCommand(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now(),
+  statusBanner?: string
+): DiscordCommandReply {
+  const summary = getFrameVaultSummary(db, userId);
+  const ownedEntries = summary.entries.filter((e) => e.totalOwned > 0);
+  const missingEntries = summary.entries.filter((e) => e.totalOwned === 0);
+
+  const ownedLines =
+    ownedEntries.length > 0
+      ? ownedEntries.map((e) => {
+          const eqTag = e.equippedCount > 0 ? ` (${e.equippedCount} equipped)` : "";
+          const spareTag =
+            e.dismantleableIds.length > 0
+              ? ` · **${e.dismantleableIds.length} spare**`
+              : "";
+          return `• **${e.name}** — \`×${e.totalOwned}\` *${FRAME_RARITY_LABELS[e.band]}*${eqTag}${spareTag}`;
+        })
+      : ["*No frames owned yet — invoke Sumi-e Frame Relics in `kshop frames`!*"];
+
+  const missingPreview =
+    missingEntries.length > 0
+      ? `\n**Locked Codex (${missingEntries.length}):** ${missingEntries
+          .slice(0, 8)
+          .map((m) => `\`${m.name}\``)
+          .join(" · ")}${missingEntries.length > 8 ? ` *+${missingEntries.length - 8} more*` : ""}`
+      : "\n**Codex Complete!** You own every single Frame in KAGERA!";
+
+  const salvageNote =
+    summary.totalDismantleableCount > 0
+      ? `\n**Spare Duplicates Ready to Dismantle:** **${summary.totalDismantleableCount}** → **+${summary.totalDismantleGold.toLocaleString()} Gold** · **+${summary.totalDismantleInk.toLocaleString()} Ink**\n*(Always preserves at least 1 copy of every style and never touches equipped frames.)*`
+      : "\n*No spare duplicate frames to dismantle.*";
+
+  const embed = new EmbedBuilder()
+    .setColor(summary.totalDismantleableCount > 0 ? COLOR_GOLD : COLOR_CRIMSON)
+    .setAuthor({ name: "✦ KAGERA // FRAME VAULT & CODEX" })
+    .setTitle(
+      `Frame Codex · ${summary.ownedDistinctCount}/${summary.totalCollectableCount} Unlocked (${summary.totalOwnedInstances} Total)`
+    )
+    .setDescription(
+      [
+        statusBanner ? `✅ ${statusBanner}\n` : null,
+        ...ownedLines,
+        missingPreview,
+        salvageNote,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n")
+    )
+    .setFooter({
+      text: "Equip any owned frame quickly with kuf <frame> (auto-targets your newest card!)",
+    });
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${FRAME_DISMANTLE_BUTTON_PREFIX}:${userId}`,
+        label:
+          summary.totalDismantleableCount > 0
+            ? `Dismantle ${summary.totalDismantleableCount} Spare Dupes (+${summary.totalDismantleGold}G / +${summary.totalDismantleInk} Ink)`
+            : "No Spare Dupes",
+        disabled: summary.totalDismantleableCount === 0,
+        style: summary.totalDismantleableCount > 0 ? "danger" : "secondary",
+      },
+    ],
+  };
+}
+
+export function handleFrameDismantleButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 2 || parts[0] !== FRAME_DISMANTLE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid frame dismantle button." };
+  }
+  const ownerId = parts[1];
+  if (ownerId !== clickingUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Open your own `kframes` or `/frames` to dismantle your spare frames.",
+    };
+  }
+  try {
+    const res = dismantleDuplicateFramesTx(db, clickingUserId, now);
+    const updated = handleFramesVaultCommand(
+      db,
+      clickingUserId,
+      now,
+      `Dismantled **${res.dismantledCount}** spare duplicate frame${res.dismantledCount === 1 ? "" : "s"} for **+${res.goldAwarded.toLocaleString()} Gold** & **+${res.inkAwarded.toLocaleString()} Ink Essence**!`
+    );
+    updated.embed.setColor(COLOR_SUCCESS);
+    return { ok: true, reply: updated };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
 }

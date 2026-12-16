@@ -94,22 +94,30 @@ import {
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 import {
+  claimCompletedQuestsTx,
   getUserBannerAndPity,
+  getUserQuestsState,
   getWishlistersForCharacters,
   recordQuestEventTx,
 } from "./progressionService";
+import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
+  JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
+  RELIC_INVOKE_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  attachShopRelicsShowcaseGif,
   handleAuraCommand,
   handleBuyCommand,
   handleFrameCommand,
   handleGiveCommand,
+  handleInvokeFrameRelicCommand,
+  handleJobBoardAutoFillButton,
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
@@ -121,6 +129,7 @@ import {
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
+  handleRelicInvokeButton,
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
@@ -131,22 +140,47 @@ import {
   handleUseFrameButton,
   handleUseFrameCommand,
   matchFrameOption,
+  parseBuyQueryWithQuantity,
 } from "./discordSocialHandlers";
 import type { LeaderboardCategory } from "./socialService";
+import {
+  ALBUM_AUTOFILL_BUTTON_PREFIX,
+  FRAME_DISMANTLE_BUTTON_PREFIX,
+  handleAlbumAutoFillButton,
+  handleAlbumCommand,
+  handleBannerCommand,
+  handleFrameDismantleButton,
+  handleFramesVaultCommand,
+  handleQuestsCommand,
+} from "./discordProgressionHandlers";
+import {
+  handleLevelsCommand,
+  handleRankCommand,
+} from "./discordLevelHandlers";
 
 export {
+  ALBUM_AUTOFILL_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
+  FRAME_DISMANTLE_BUTTON_PREFIX,
+  JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
   MULTIBURN_BUTTON_PREFIX,
+  RELIC_INVOKE_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  attachShopRelicsShowcaseGif,
+  handleAlbumAutoFillButton,
   handleAuraCommand,
   handleBuyCommand,
   handleFrameCommand,
+  handleFrameDismantleButton,
+  handleFramesVaultCommand,
   handleGiveCommand,
+  handleInvokeFrameRelicCommand,
+  handleJobBoardAutoFillButton,
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
@@ -158,6 +192,7 @@ export {
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
+  handleRelicInvokeButton,
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
@@ -168,6 +203,7 @@ export {
   handleUseFrameButton,
   handleUseFrameCommand,
   matchFrameOption,
+  parseBuyQueryWithQuantity,
 };
 
 export const CLAIM_BUTTON_PREFIX = "kagera_claim";
@@ -179,6 +215,8 @@ export const MINIGAME_BUTTON_PREFIX = "kagera_mg";
 export const HELP_TAB_PREFIX = "kagera_help";
 export const BURN_BUTTON_PREFIX = "kagera_burn";
 export const VOTE_BUTTON_PREFIX = "kagera_vote";
+export const DAILY_HUB_BUTTON_PREFIX = "kagera_hub";
+export const COLLECTION_NAV_PREFIX = "kagera_col";
 
 export type InventoryTab = "wallet" | "materials" | "items" | "cosmetics";
 export type HelpTab = "all" | BotCommandCategoryId;
@@ -639,13 +677,21 @@ export const SLASH_COMMANDS = [
     .setDescription("Claim the limited-time December 2026 KAGERA commemorative card"),
   new SlashCommandBuilder()
     .setName("buy")
-    .setDescription("Buy Frames, Ink & Tickets with Gems or Vials & Boosters from the Shop")
+    .setDescription("Buy Shop items or invoke Frame Relics (supports bulk amounts like 10 or 100)")
     .addStringOption((opt) =>
       opt
         .setName("item")
-        .setDescription("Shop item name or ID (e.g. ink, ticket, drop_pass)")
+        .setDescription("Shop item or Relic (e.g. drop pass, ticket, ink, common, legendary, mythic)")
         .setRequired(true)
         .setMaxLength(64)
+    )
+    .addIntegerOption((opt) =>
+      opt
+        .setName("amount")
+        .setDescription("How many to buy at once (1–500 for shop items, 1–10 for Frame Relics)")
+        .setRequired(false)
+        .setMinValue(1)
+        .setMaxValue(500)
     ),
   new SlashCommandBuilder()
     .setName("upgrade")
@@ -947,13 +993,29 @@ export const SLASH_COMMANDS = [
         .setDescription("Switch your active drop banner")
         .setRequired(false)
         .addChoices(
-          { name: "Standard Archive (All 72 Characters)", value: "standard" },
+          { name: "Standard Archive (All 90 Characters)", value: "standard" },
+          { name: "Sovereign Reliquary (Ghibli, Manga & Manhwa 45% Rate-Up)", value: "sovereign_reliquary" },
           { name: "Cursed Domain: Shibuya (JJK 45% Rate-Up)", value: "cursed_shibuya" },
           { name: "Shadow Monarch Awakening (Solo Leveling & HxH 45%)", value: "shadow_monarch" },
           { name: "Crimson Contracts (Chainsaw Man, Zero Two & More 45%)", value: "crimson_contracts" },
           { name: "Blade & Eclipse (Berserk, AoT, Bleach, One Piece 45%)", value: "blade_and_eclipse" }
         )
     ),
+  new SlashCommandBuilder()
+    .setName("frames")
+    .setDescription("View your Frame Vault Codex and dismantle spare duplicate frames for Gold & Ink"),
+  new SlashCommandBuilder()
+    .setName("rank")
+    .setDescription("View your server Level, XP progress card & Prestige Rank emblem")
+    .addUserOption((opt) =>
+      opt
+        .setName("user")
+        .setDescription("Member to inspect (defaults to yourself)")
+        .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("levels")
+    .setDescription("View all 6 Prestige Rank Tiers (Lv.5 → Lv.50) and the server XP leaderboard"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1541,12 +1603,17 @@ export async function handleViewCommand(
   options: { allowRemoteAutoFetch?: boolean } = {}
 ): Promise<DiscordCommandReply> {
   const cleaned = rawCode.trim();
-  if (!cleaned) {
-    return errorReply("Missing Code", "Provide a card code to view (for example `/view k7m`).");
-  }
+  const lookup = cleaned
+    ? getCardByCode(db, cleaned)
+    : getLatestCardForUser(db, viewerUserId);
 
-  const lookup = getCardByCode(db, cleaned);
   if (!lookup) {
+    if (!cleaned) {
+      return errorReply(
+        "No Cards Yet",
+        "You don't own any claimed cards yet. Run `/drop` first or pass a card code (e.g. `/view k7m`)."
+      );
+    }
     return errorReply(
       "Card Not Found",
       `No card with code \`[${cleaned}]\` exists in the KAGERA vault.`
@@ -1694,10 +1761,23 @@ export async function handleLimitedEventCommand(
   }
 }
 
+const COLLECTION_PAGE_SIZE = 15;
+
+export function buildCollectionNavCustomId(
+  userId: string,
+  page: number,
+  sort: CollectionSortMode,
+  filter: string,
+  slot: "prev" | "next" | "sort" = "sort"
+): string {
+  const safeFilter = encodeURIComponent(filter.trim().slice(0, 28));
+  return `${COLLECTION_NAV_PREFIX}:${userId}:${slot}:${page}:${sort}:${safeFilter}`;
+}
+
 export function handleCollectionCommand(
   db: KageraDatabase,
   userId: string,
-  options: { sort?: CollectionSortMode; filter?: string; now?: number } = {}
+  options: { sort?: CollectionSortMode; filter?: string; page?: number; now?: number } = {}
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
   const sort: CollectionSortMode = options.sort ?? "print";
@@ -1730,6 +1810,21 @@ export function handleCollectionCommand(
   } else if (rawFilter === "untagged") {
     filteredCards = state.cards.filter((c) => !c.tag || c.tag.trim().length === 0);
     filterBadge = " · Untagged";
+  } else if (rawFilter === "mint" || rawFilter === "natural") {
+    filteredCards = state.cards.filter((c) => Boolean(c.isNaturalMint));
+    filterBadge = " · Natural Mint";
+  } else if (rawFilter === "lp" || rawFilter === "lowprint" || rawFilter === "low") {
+    filteredCards = state.cards.filter((c) => c.printNumber <= 9);
+    filterBadge = " · Low-Print";
+  } else if (rawFilter === "og") {
+    filteredCards = state.cards.filter((c) => isOgCode(c.code));
+    filterBadge = " · OG";
+  } else if (rawFilter === "framed" || rawFilter === "frame") {
+    filteredCards = state.cards.filter((c) => Boolean(c.frameInstanceId));
+    filterBadge = " · Framed";
+  } else if (rawFilter === "unframed") {
+    filteredCards = state.cards.filter((c) => !c.frameInstanceId);
+    filterBadge = " · Unframed";
   } else if (starTokenMatch) {
     const starTier = Number(starTokenMatch[1]) as StarTier;
     filteredCards = state.cards.filter((c) => c.stars === starTier);
@@ -1738,6 +1833,17 @@ export function handleCollectionCommand(
     const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
     filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
     filterBadge = ` · #${tagQuery}`;
+  } else if (rawFilter.length > 0) {
+    filteredCards = state.cards.filter((c) => {
+      const ch = getCharacterById(c.characterId);
+      return (
+        ch.name.toLowerCase().includes(rawFilter) ||
+        ch.series.toLowerCase().includes(rawFilter) ||
+        c.code.toLowerCase() === rawFilter ||
+        (c.tag ?? "").toLowerCase().includes(rawFilter)
+      );
+    });
+    filterBadge = ` · "${rawFilter}"`;
   }
 
   if (filteredCards.length === 0) {
@@ -1746,7 +1852,7 @@ export function handleCollectionCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
         .setDescription(
-          `No cards in your collection matched \`${rawFilter}\`. Use \`k!lock <code>\` or \`k!tag <code> <name>\` to organize cards.`
+          `No cards in your collection matched \`${rawFilter}\`. Try \`kc gojo\`, \`kc mint\`, \`kc lp\`, \`kc framed\`, or \`kc 5*\`.`
         ),
     };
   }
@@ -1765,7 +1871,11 @@ export function handleCollectionCommand(
     return b.droppedAt - a.droppedAt;
   });
 
-  const displaySlice = sorted.slice(0, 15);
+  const totalPages = Math.max(1, Math.ceil(sorted.length / COLLECTION_PAGE_SIZE));
+  const safePage = Math.max(1, Math.min(totalPages, Math.floor(options.page ?? 1)));
+  const offset = (safePage - 1) * COLLECTION_PAGE_SIZE;
+  const displaySlice = sorted.slice(offset, offset + COLLECTION_PAGE_SIZE);
+
   const lines = displaySlice.map((card, idx) => {
     const ch = getCharacterById(card.characterId);
     const ogTag = isOgCode(card.code) ? " `OG`" : "";
@@ -1774,18 +1884,54 @@ export function handleCollectionCommand(
     const marketTag = card.isListedOnMarket ? " [Market]" : "";
     const tagBadge = card.tag ? ` \`#${card.tag}\`` : "";
     const printBadge = card.printNumber <= 9 ? `**#${card.printNumber}**` : `#${card.printNumber}`;
+    const num = String(offset + idx + 1).padStart(2, " ");
     if (ch.limitedEdition?.hideStarsAndPrint) {
-      return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
+      return `\`${num}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
     }
-    return `\`${String(idx + 1).padStart(2, " ")}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
+    return `\`${num}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
   });
 
   const sortLabel =
     sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
-  const footerNote =
-    filteredCards.length > displaySlice.length
-      ? `Showing ${displaySlice.length} of ${filteredCards.length} (${sortLabel})`
-      : `${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel})`;
+  const footerNote = `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc gojo, kc mint, kc lp, kc framed`;
+
+  const sortRow: DiscordButtonSpec[] = (["print", "stars", "recent"] as const).map((mode) => ({
+    customId: buildCollectionNavCustomId(userId, 1, mode, rawFilter, "sort"),
+    label: mode === "print" ? "Sort: Print" : mode === "stars" ? "Sort: Stars" : "Sort: Recent",
+    disabled: mode === sort,
+    style: mode === sort ? "primary" : "secondary",
+  }));
+
+  const buttonRows: DiscordButtonSpec[][] = [];
+  if (totalPages > 1) {
+    buttonRows.push([
+      {
+        customId: buildCollectionNavCustomId(userId, Math.max(1, safePage - 1), sort, rawFilter, "prev"),
+        label: "◀ Prev",
+        disabled: safePage <= 1,
+        style: "secondary",
+      },
+      {
+        customId: `${COLLECTION_NAV_PREFIX}:${userId}:noop:${safePage}:${sort}:0`,
+        label: `Page ${safePage} / ${totalPages}`,
+        disabled: true,
+        style: "secondary",
+      },
+      {
+        customId: buildCollectionNavCustomId(
+          userId,
+          Math.min(totalPages, safePage + 1),
+          sort,
+          rawFilter,
+          "next"
+        ),
+        label: "Next ▶",
+        disabled: safePage >= totalPages,
+        style: "secondary",
+      },
+    ]);
+  }
+  buttonRows.push(sortRow);
 
   return {
     embed: new EmbedBuilder()
@@ -1793,7 +1939,51 @@ export function handleCollectionCommand(
       .setTitle(`Collection${filterBadge} · ${filteredCards.length}`)
       .setDescription(lines.join("\n"))
       .setFooter({ text: footerNote }),
+    buttonRows,
   };
+}
+
+export function handleCollectionNavButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length < 5 || parts[0] !== COLLECTION_NAV_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid collection navigation button." };
+  }
+  const ownerId = parts[1];
+  const hasSlot =
+    parts[2] === "prev" || parts[2] === "next" || parts[2] === "sort" || parts[2] === "noop";
+  const slot = hasSlot ? parts[2] : "legacy";
+  const rawPage = hasSlot ? parts[3] : parts[2];
+  const rawSort = hasSlot ? parts[4] : parts[3];
+  const encodedFilter = hasSlot ? parts.slice(5).join(":") : parts.slice(4).join(":");
+
+  if (ownerId !== clickingUserId) {
+    return { ok: false, ephemeralMessage: "Open your own `kc` or `/collection` to browse pages." };
+  }
+  if (slot === "noop" || rawPage === "noop") {
+    return { ok: false, ephemeralMessage: "Current page." };
+  }
+  const page = Number.parseInt(rawPage, 10);
+  const sort: CollectionSortMode =
+    rawSort === "stars" || rawSort === "recent" || rawSort === "print" ? rawSort : "print";
+  let filter = "";
+  try {
+    filter = decodeURIComponent(encodedFilter);
+  } catch {
+    filter = encodedFilter;
+  }
+
+  const reply = handleCollectionCommand(db, clickingUserId, {
+    page: Number.isFinite(page) ? page : 1,
+    sort,
+    filter,
+    now,
+  });
+  return { ok: true, reply };
 }
 
 export function buildBurnButtonCustomId(
@@ -2141,12 +2331,21 @@ export function handleInventoryCommand(
 
 export function handleInventoryTabButton(
   db: KageraDatabase,
+  actorUserId: string,
   customId: string,
   now: number = Date.now()
-): DiscordCommandReply | null {
+): DiscordInteractiveButtonResult {
   const parsed = parseInventoryCustomId(customId);
-  if (!parsed) return null;
-  return handleInventoryCommand(db, parsed.userId, now, parsed.tab);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid inventory tab." };
+  }
+  if (parsed.userId !== actorUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the player who opened this Inventory can switch its tabs.",
+    };
+  }
+  return { ok: true, reply: handleInventoryCommand(db, parsed.userId, now, parsed.tab) };
 }
 
 export function handleDailyCommand(
@@ -2701,27 +2900,194 @@ export function handlePrefixCommand(
   };
 }
 
+export type DailyHubAction = "daily" | "work" | "quests" | "minigame" | "drop";
+
 export function handleCooldownCommand(
   db: KageraDatabase,
   userId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  statusBanner?: string
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
   const prefix = getEffectiveUserPrefix(db, userId);
+  const quests = getUserQuestsState(db, userId, now);
+  const claimableQuests = quests.filter((q) => q.completed && !q.claimed).length;
+
+  const isReady = (kind: ReminderKind) => {
+    const meta = REMINDER_CATALOG_MAP[kind];
+    const lastAt = getLastAtForReminder(state, kind);
+    return lastAt === null || now - lastAt >= meta.cooldownMs;
+  };
+
+  const dailyReady = isReady("daily");
+  const workReady = isReady("work");
+  const mgReady = isReady("minigame");
+  const dropReady = isReady("drop");
+
   const lines = [
     formatCooldownStatusLine(state, "grab", now),
     formatCooldownStatusLine(state, "drop", now),
+    formatCooldownStatusLine(state, "daily", now),
+    formatCooldownStatusLine(state, "work", now),
+    formatCooldownStatusLine(state, "minigame", now),
+    `**Quests** — ${claimableQuests > 0 ? `**${claimableQuests} Reward${claimableQuests > 1 ? "s" : ""} Ready!**` : "In Progress"}`,
   ];
 
   const embed = new EmbedBuilder()
-    .setColor(EMBED_COLOR_PRIMARY)
+    .setColor(dailyReady || workReady || claimableQuests > 0 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
+    .setAuthor({ name: "✦ KAGERA // DAILY HUB & COOLDOWNS" })
     .setTitle("Cooldowns")
-    .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}`)
+    .setDescription(
+      [
+        statusBanner ? `✅ ${statusBanner}\n` : null,
+        `${formatOwnerDisplay(userId)}`,
+        "",
+        ...lines,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n")
+    )
     .setFooter({
-      text: `Use ${prefix}rm to toggle cooldown reminders.`,
+      text: `Click any button below to act instantly · Use ${prefix}rm to toggle cooldown reminders.`,
     });
 
-  return { embed };
+  const buttons: DiscordButtonSpec[] = [
+    {
+      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:daily`,
+      label: dailyReady ? "Claim Daily" : "Daily",
+      disabled: !dailyReady,
+      style: dailyReady ? "success" : "secondary",
+    },
+    {
+      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:work`,
+      label: workReady ? "Work Shift" : "Work",
+      disabled: !workReady,
+      style: workReady ? "success" : "secondary",
+    },
+    {
+      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:quests`,
+      label: claimableQuests > 0 ? `Quests (${claimableQuests})` : "Quests",
+      disabled: claimableQuests === 0,
+      style: claimableQuests > 0 ? "success" : "secondary",
+    },
+    {
+      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:minigame`,
+      label: mgReady ? "Minigame" : "Trivia",
+      disabled: !mgReady,
+      style: mgReady ? "primary" : "secondary",
+    },
+    {
+      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:drop`,
+      label: dropReady ? "Drop 3 Cards" : "Drop",
+      disabled: !dropReady,
+      style: dropReady ? "primary" : "secondary",
+    },
+  ];
+
+  return { embed, buttons };
+}
+
+export async function handleDailyHubButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: { now?: number; randomFn?: () => number; allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordInteractiveButtonResult & { mode?: "update_hub" | "new_reply" }> {
+  const now = options.now ?? Date.now();
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== DAILY_HUB_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Daily Hub button." };
+  }
+  const [, ownerId, actionRaw] = parts;
+  if (ownerId !== clickingUserId) {
+    return { ok: false, ephemeralMessage: "Run your own `kcd` or `/cooldown` to use quick actions." };
+  }
+  const action = actionRaw as DailyHubAction;
+
+  if (action === "daily") {
+    try {
+      const res = claimDailyReward(db, clickingUserId, now);
+      return {
+        ok: true,
+        mode: "update_hub",
+        reply: handleCooldownCommand(
+          db,
+          clickingUserId,
+          now,
+          `Daily claimed (**Day ${res.state.dailyStreak}**): **+${res.streakPayout.total.gold.toLocaleString()} Gold**!`
+        ),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        ephemeralMessage: err instanceof EconomyError ? err.message : "Daily is on cooldown.",
+      };
+    }
+  }
+
+  if (action === "work") {
+    try {
+      const res = performWorkTx(db, clickingUserId, now);
+      return {
+        ok: true,
+        mode: "update_hub",
+        reply: handleCooldownCommand(
+          db,
+          clickingUserId,
+          now,
+          `Work shift complete: **+${res.payout.gold.toLocaleString()} Gold**${res.payout.inkEssence > 0 ? ` · **+${res.payout.inkEssence} Ink**` : ""}!`
+        ),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        ephemeralMessage: err instanceof EconomyError ? err.message : "Work is on cooldown.",
+      };
+    }
+  }
+
+  if (action === "quests") {
+    const res = claimCompletedQuestsTx(db, clickingUserId, now);
+    if (res.claimedQuests.length === 0) {
+      return { ok: false, ephemeralMessage: "No completed quests ready to claim yet." };
+    }
+    const rewardBits = (Object.entries(res.totalRewards) as [ItemSlug, number][])
+      .filter(([, q]) => q > 0)
+      .map(([slug, q]) => `+${q.toLocaleString()} ${ITEM_CATALOG_MAP[slug].shortName}`)
+      .join(" · ");
+    return {
+      ok: true,
+      mode: "update_hub",
+      reply: handleCooldownCommand(
+        db,
+        clickingUserId,
+        now,
+        `Claimed **${res.claimedQuests.length}** quest${res.claimedQuests.length > 1 ? "s" : ""}: **${rewardBits}**!`
+      ),
+    };
+  }
+
+  if (action === "minigame") {
+    const reply = handleMinigameCommand(db, clickingUserId, { now, randomFn: options.randomFn });
+    if (reply.ephemeral) {
+      return { ok: false, ephemeralMessage: reply.embed.toJSON().description ?? "Minigame on cooldown." };
+    }
+    return { ok: true, mode: "new_reply", reply };
+  }
+
+  if (action === "drop") {
+    const reply = await handleDropCommand(db, clickingUserId, {
+      now,
+      randomFn: options.randomFn,
+      allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+    });
+    if (reply.ephemeral) {
+      return { ok: false, ephemeralMessage: reply.embed.toJSON().description ?? "Drop on cooldown." };
+    }
+    return { ok: true, mode: "new_reply", reply };
+  }
+
+  return { ok: false, ephemeralMessage: "Unknown Daily Hub action." };
 }
 
 export function handleUserInfoCommand(
@@ -3547,6 +3913,12 @@ export type ParsedPrefixCommand =
   | { command: "sell"; code: string; price: string }
   | { command: "mbuy"; target: string }
   | { command: "mcancel"; target: string }
+  | { command: "album"; args: string }
+  | { command: "banner"; select: string }
+  | { command: "quests" }
+  | { command: "frames_vault" }
+  | { command: "rank"; targetUserId: string | null }
+  | { command: "levels" }
   | { command: "help"; query: string };
 
 const HELP_TAB_BUTTONS: readonly { id: HelpTab; label: string }[] = [
@@ -3675,12 +4047,23 @@ export function handleHelpCommand(
 
 export function handleHelpTabButton(
   db: KageraDatabase,
+  actorUserId: string,
   customId: string
-): DiscordCommandReply | null {
+): DiscordInteractiveButtonResult {
   const parts = customId.split(":");
-  if (parts.length !== 3 || parts[0] !== HELP_TAB_PREFIX) return null;
-  const [, userId, rawTab] = parts;
-  if (!userId) return null;
+  if (parts.length !== 3 || parts[0] !== HELP_TAB_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid help category." };
+  }
+  const [, ownerId, rawTab] = parts;
+  if (!ownerId) {
+    return { ok: false, ephemeralMessage: "Invalid help category." };
+  }
+  if (ownerId !== actorUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the player who opened this Help menu can switch its tabs.",
+    };
+  }
   if (
     rawTab !== "all" &&
     rawTab !== "cards" &&
@@ -3689,9 +4072,9 @@ export function handleHelpTabButton(
     rawTab !== "social" &&
     rawTab !== "utility"
   ) {
-    return null;
+    return { ok: false, ephemeralMessage: "Invalid help category." };
   }
-  return handleHelpCommand(db, userId, rawTab);
+  return { ok: true, reply: handleHelpCommand(db, ownerId, rawTab) };
 }
 
 function parseLeaderboardCategoryArg(raw: string): LeaderboardCategory {
@@ -3736,26 +4119,16 @@ export function parsePrefixCommand(
     case "coll":
     case "collection": {
       let sort: CollectionSortMode = "print";
-      let filter = "";
+      const filterTokens: string[] = [];
       for (const tok of tokens) {
         const lower = tok.toLowerCase();
         if (lower === "stars" || lower === "recent" || lower === "print") {
           sort = lower;
-        } else if (
-          lower === "locked" ||
-          lower === "lock" ||
-          lower === "unlocked" ||
-          lower === "unlock" ||
-          lower === "tagged" ||
-          lower === "untagged" ||
-          /^[1-5](?:\*|★)?$/.test(lower) ||
-          lower.startsWith("tag:") ||
-          lower.startsWith("#")
-        ) {
-          filter = lower;
+        } else {
+          filterTokens.push(tok);
         }
       }
-      return { command: "collection", sort, filter };
+      return { command: "collection", sort, filter: filterTokens.join(" ").slice(0, 40) };
     }
     case "v":
     case "view":
@@ -3773,13 +4146,13 @@ export function parsePrefixCommand(
       };
     case "lock":
     case "lk":
-      return { command: "lock", code: firstArg.slice(0, 16), locked: true };
+      return { command: "lock", code: rest.slice(0, 120), locked: true };
     case "unlock":
     case "ulk":
-      return { command: "lock", code: firstArg.slice(0, 16), locked: false };
+      return { command: "lock", code: rest.slice(0, 120), locked: false };
     case "tag":
     case "t":
-      return { command: "tag", code: firstArg.slice(0, 16), tag: afterFirstArg.slice(0, 24) };
+      return { command: "tag", code: firstArg.slice(0, 24), tag: afterFirstArg.slice(0, 120) };
     case "i":
     case "inv":
     case "bag":
@@ -3896,7 +4269,12 @@ export function parsePrefixCommand(
     case "upgrade":
     case "up":
     case "polish":
-      return { command: "upgrade", code: firstArg.slice(0, 16) };
+      return { command: "upgrade", code: rest.slice(0, 48) };
+    case "frames":
+    case "frvault":
+    case "framevault":
+    case "codex":
+      return { command: "frames_vault" };
     case "frame":
     case "fr":
       return { command: "frame", code: firstArg.slice(0, 16), query: afterFirstArg.slice(0, 48) };
@@ -3931,6 +4309,31 @@ export function parsePrefixCommand(
     case "mcancel":
     case "unlist":
       return { command: "mcancel", target: firstArg.slice(0, 32) };
+    case "album":
+    case "alb":
+    case "al":
+    case "binder":
+      return { command: "album", args: rest.slice(0, 64) };
+    case "banner":
+    case "banners":
+    case "bn":
+    case "pity":
+      return { command: "banner", select: rest.slice(0, 48) };
+    case "quests":
+    case "quest":
+    case "q":
+      return { command: "quests" };
+    case "r":
+    case "rank":
+    case "level":
+    case "lvl":
+    case "xp":
+      return { command: "rank", targetUserId: parseDiscordUserIdArg(firstArg) };
+    case "levels":
+    case "lvls":
+    case "xplb":
+    case "tiers":
+      return { command: "levels" };
     case "h":
     case "help":
     case "commands":
@@ -3969,7 +4372,10 @@ export async function handlePrefixMessage(
     randomFn?: () => number;
     allowRemoteAutoFetch?: boolean;
     channelId?: string | null;
+    guildId?: string | null;
+    guildName?: string;
     targetDisplayName?: string;
+    targetUsername?: string;
     targetAvatarUrl?: string | null;
   } = {}
 ): Promise<DiscordCommandReply | null> {
@@ -4060,9 +4466,23 @@ export async function handlePrefixMessage(
     case "trade":
       return handleTradeCommand(db, userId, parsed.args, null, options.now, options.channelId);
     case "shop":
-      return handleShopCommand(db, userId, parsed.section, options.now);
-    case "buy":
+      return attachShopRelicsShowcaseGif(
+        handleShopCommand(db, userId, parsed.section, options.now),
+        parsed.section
+      );
+    case "buy": {
+      const parsedBuy = parseBuyQueryWithQuantity(parsed.query);
+      if (getFrameRelicById(parsedBuy.itemQuery)) {
+        return handleInvokeFrameRelicCommand(
+          db,
+          userId,
+          parsedBuy.itemQuery,
+          options.now,
+          parsedBuy.quantity
+        );
+      }
       return handleBuyCommand(db, userId, parsed.query, options.now);
+    }
     case "upgrade":
       return handleUpgradeCommand(db, userId, parsed.code, options.now);
     case "frame":
@@ -4091,6 +4511,102 @@ export async function handlePrefixMessage(
       return handleMarketBuyCommand(db, userId, parsed.target, options.now);
     case "mcancel":
       return handleMarketCancelCommand(db, userId, parsed.target, options.now);
+    case "album": {
+      const toks = parsed.args.trim().split(/\s+/).filter(Boolean);
+      const sub = (toks[0] ?? "").toLowerCase();
+      if (!sub) {
+        return handleAlbumCommand(db, userId, {
+          action: "view",
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      if (sub === "auto" || sub === "autofill" || sub === "fill") {
+        return handleAlbumCommand(db, userId, {
+          action: "auto",
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      if (sub === "clear" || sub === "reset") {
+        return handleAlbumCommand(db, userId, {
+          action: "clear",
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      if (sub === "set" || sub === "add" || sub === "put") {
+        const slot = Number.parseInt(toks[1] ?? "", 10);
+        const code = toks[2] ?? "";
+        return handleAlbumCommand(db, userId, {
+          action: "set",
+          slot: Number.isFinite(slot) ? slot : 1,
+          code,
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      if (sub === "remove" || sub === "rm" || sub === "del" || sub === "delete") {
+        const slot = Number.parseInt(toks[1] ?? "", 10);
+        return handleAlbumCommand(db, userId, {
+          action: "remove",
+          slot: Number.isFinite(slot) ? slot : 1,
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      // Shorthand: `kalbum 1 abc` -> set slot 1 to card abc
+      if (/^[1-9]$/.test(sub) && toks[1]) {
+        return handleAlbumCommand(db, userId, {
+          action: "set",
+          slot: Number.parseInt(sub, 10),
+          code: toks[1],
+          ownerDisplayName: options.targetDisplayName,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+          now: options.now,
+        });
+      }
+      // View another user's album: `kalbum @user`
+      const mentionTarget = parseDiscordUserIdArg(toks[0]);
+      return handleAlbumCommand(db, userId, {
+        action: "view",
+        targetUserId: mentionTarget ?? undefined,
+        ownerDisplayName: options.targetDisplayName,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        now: options.now,
+      });
+    }
+    case "banner": {
+      const cleaned = parsed.select.trim().replace(/^(?:set|select|switch|use)\s+/i, "").trim();
+      return handleBannerCommand(db, userId, cleaned || null, options.now);
+    }
+    case "quests":
+      return handleQuestsCommand(db, userId, options.now);
+    case "frames_vault":
+      return handleFramesVaultCommand(db, userId, options.now);
+    case "rank": {
+      const targetId = parsed.targetUserId ?? userId;
+      return handleRankCommand(db, {
+        guildId: options.guildId ?? "global",
+        guildName: options.guildName ?? "Kagera",
+        userId: targetId,
+        displayName: options.targetDisplayName ?? `Collector ${targetId.slice(-4)}`,
+        username: options.targetUsername ?? options.targetDisplayName ?? targetId,
+        avatarUrl: options.targetAvatarUrl ?? null,
+        allowRemoteAvatar: options.allowRemoteAutoFetch,
+      });
+    }
+    case "levels":
+      return handleLevelsCommand(db, {
+        guildId: options.guildId ?? "global",
+        guildName: options.guildName ?? "Kagera",
+        viewerUserId: userId,
+      });
     case "help":
       return handleHelpCommand(db, userId, parsed.query);
   }

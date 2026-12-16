@@ -67,6 +67,10 @@ export function validateProxyTargetUrl(
     return { ok: false, error: "Embedded credentials are not allowed in image URLs." };
   }
 
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+    return { ok: false, error: "Non-standard ports are not allowed in image URLs." };
+  }
+
   if (!isAllowedAnimeImageHost(parsed.hostname)) {
     return { ok: false, error: "Image host is not in the verified anime art CDN allowlist." };
   }

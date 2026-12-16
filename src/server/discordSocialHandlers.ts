@@ -1,5 +1,5 @@
 import { EmbedBuilder } from "discord.js";
-import { renderFrameTransitionGif } from "../render";
+import { renderFrameTransitionGif, renderSingleCardPng } from "../render";
 import { getCharacterById } from "../web/data/characters";
 import {
   AURAS,
@@ -45,10 +45,27 @@ import {
   getCardByCode,
   getEffectiveRosterConfig,
   getFullState,
+  getLatestCardForUser,
   purchaseShopItemTx,
   upgradeCardStarTx,
+  upgradeCardToMaxTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import {
+  FRAME_RARITY_LABELS,
+  type FrameRelicId,
+  getFrameRarityBand,
+  getFrameRelicById,
+} from "../web/engine/frameGacha";
+import {
+  renderFrameRelicsShopShowcaseGif,
+  renderRelicInvocationRevealGif,
+} from "./frameGachaRenderer";
+import {
+  getAllDynamicRelicOdds,
+  getLimitedFrameSupplyStatus,
+  invokeFrameRelicTx,
+} from "./progressionService";
 import {
   type LeaderboardCategory,
   type TradeOfferedItems,
@@ -82,6 +99,8 @@ export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
+export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
+export const JOBBOARD_AUTOFILL_BUTTON_PREFIX = "kagera_jbauto";
 export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
 
 export type ShopSectionTab = "gems" | "gem_shop" | "frames" | "consumables" | "boosters";
@@ -141,14 +160,108 @@ export function handleLockCommand(
   locked: boolean,
   now: number = Date.now()
 ): DiscordCommandReply {
-  if (!rawCode.trim()) {
-    return errReply(
-      "Missing Code",
-      `Specify a card code (for example \`k!${locked ? "lock" : "unlock"} k7m\`).`
-    );
+  const trimmed = rawCode.trim();
+  // Zero-code shorthand: `klock` / `kunlock` auto-targets your most recently grabbed card!
+  if (!trimmed) {
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply(
+        "No Cards Found",
+        "You don't own any cards yet. Run `k!d` to drop cards first!"
+      );
+    }
+    const { card } = setCardLockTx(db, userId, latest.card.code, locked, now);
+    const ch = getCharacterById(card.characterId);
+    return {
+      embed: new EmbedBuilder()
+        .setColor(locked ? EMBED_COLOR_GOLD : EMBED_COLOR_SUCCESS)
+        .setTitle(locked ? "Latest Card Locked" : "Latest Card Unlocked")
+        .setDescription(
+          `${locked ? "Locked" : "Unlocked"} **${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}.`
+        ),
+    };
   }
+
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+  const firstLower = tokens[0].toLowerCase();
+  const starMatch = tokens.length === 1 ? /^([1-5])(?:\*|★)?$/.exec(firstLower) : null;
+  const isBulkFilter =
+    tokens.length === 1 &&
+    (Boolean(starMatch) ||
+      ["lp", "lowprint", "low", "mint", "natural", "framed", "frame", "og"].includes(firstLower));
+
+  if (isBulkFilter) {
+    const state = getFullState(db, userId, now);
+    let matches: OwnedCard[] = [];
+    let filterLabel = firstLower;
+    if (starMatch) {
+      const starTier = Number(starMatch[1]) as StarTier;
+      matches = state.cards.filter((c) => c.stars === starTier);
+      filterLabel = `${starTier}★`;
+    } else if (firstLower === "lp" || firstLower === "lowprint" || firstLower === "low") {
+      matches = state.cards.filter((c) => c.printNumber <= 9);
+      filterLabel = "Low-Print (#1–#9)";
+    } else if (firstLower === "mint" || firstLower === "natural") {
+      matches = state.cards.filter((c) => Boolean(c.isNaturalMint));
+      filterLabel = "5★ Natural Mint";
+    } else if (firstLower === "framed" || firstLower === "frame") {
+      matches = state.cards.filter((c) => Boolean(c.frameInstanceId));
+      filterLabel = "Framed";
+    } else if (firstLower === "og") {
+      matches = state.cards.filter((c) => isOgCode(c.code));
+      filterLabel = "OG 3-Char";
+    }
+
+    const toChange = matches.filter((c) => Boolean(c.isLocked) !== locked);
+    if (toChange.length === 0) {
+      return errReply(
+        locked ? "Nothing to Lock" : "Nothing to Unlock",
+        matches.length === 0
+          ? `No cards in your vault matched filter **${filterLabel}**.`
+          : `All **${matches.length}** **${filterLabel}** card(s) are already ${locked ? "locked" : "unlocked"}.`
+      );
+    }
+
+    for (const c of toChange) {
+      setCardLockTx(db, userId, c.code, locked, now);
+    }
+    return {
+      embed: new EmbedBuilder()
+        .setColor(locked ? EMBED_COLOR_GOLD : EMBED_COLOR_SUCCESS)
+        .setTitle(locked ? `Bulk Locked (${toChange.length})` : `Bulk Unlocked (${toChange.length})`)
+        .setDescription(
+          `${locked ? "Locked" : "Unlocked"} **${toChange.length}** **${filterLabel}** card${toChange.length === 1 ? "" : "s"} in one shot!`
+        ),
+    };
+  }
+
+  // Multiple card codes at once: `klock c1 c2 c3`
+  if (tokens.length > 1) {
+    const updated: string[] = [];
+    const failed: string[] = [];
+    for (const tok of tokens.slice(0, 25)) {
+      try {
+        const { card } = setCardLockTx(db, userId, tok, locked, now);
+        updated.push(`\`[${card.code}]\``);
+      } catch {
+        failed.push(`\`[${tok}]\``);
+      }
+    }
+    if (updated.length === 0) {
+      return errReply("Cannot Update Lock", `None of those codes were found in your collection.`);
+    }
+    return {
+      embed: new EmbedBuilder()
+        .setColor(locked ? EMBED_COLOR_GOLD : EMBED_COLOR_SUCCESS)
+        .setTitle(locked ? `Locked ${updated.length} Cards` : `Unlocked ${updated.length} Cards`)
+        .setDescription(
+          `${locked ? "Locked" : "Unlocked"} ${updated.join(", ")}.${failed.length > 0 ? `\nNot found: ${failed.join(", ")}` : ""}`
+        ),
+    };
+  }
+
   try {
-    const { card } = setCardLockTx(db, userId, rawCode, locked, now);
+    const { card } = setCardLockTx(db, userId, trimmed, locked, now);
     const ch = getCharacterById(card.characterId);
     return {
       embed: new EmbedBuilder()
@@ -174,8 +287,52 @@ export function handleTagCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   if (!rawCode.trim()) {
-    return errReply("Missing Code", "Specify a card code and tag (e.g. `k!tag k7m fav` or `k!tag k7m clear`).");
+    return errReply(
+      "Missing Code",
+      "Specify a card code and tag (`k!tag k7m fav`) or bulk tag (`k!tag fav c1 c2 c3`)."
+    );
   }
+
+  // Bulk tag syntax: `k!tag fav c1 c2 c3` (when first token is NOT an owned card code and rest contains multiple codes)
+  const restTokens = rawTag.trim().split(/[\s,]+/).filter(Boolean);
+  const firstLookup = getCardByCode(db, rawCode.trim());
+  const firstIsOwnedCard = Boolean(firstLookup && firstLookup.ownerId === userId);
+  if (!firstIsOwnedCard && restTokens.length >= 1) {
+    const ownedTargets = restTokens.filter((tok) => {
+      const found = getCardByCode(db, tok);
+      return Boolean(found && found.ownerId === userId);
+    });
+    if (ownedTargets.length >= 1) {
+      const tagValue = rawCode.trim().replace(/^#/, "");
+      const taggedCodes: string[] = [];
+      let normalizedTag: string | null = null;
+      try {
+        for (const code of ownedTargets.slice(0, 25)) {
+          const res = setCardTagTx(db, userId, code, tagValue || null, now);
+          taggedCodes.push(`\`[${res.card.code}]\``);
+          normalizedTag = res.tag;
+        }
+      } catch (err) {
+        if (err instanceof EconomyError) return errReply("Cannot Update Tag", err.message);
+        throw err;
+      }
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle(
+            normalizedTag
+              ? `Bulk Tagged ${taggedCodes.length} Card${taggedCodes.length === 1 ? "" : "s"}`
+              : `Cleared Tags (${taggedCodes.length})`
+          )
+          .setDescription(
+            normalizedTag
+              ? `Tagged ${taggedCodes.join(", ")} with \`#${normalizedTag}\`.`
+              : `Cleared tags from ${taggedCodes.join(", ")}.`
+          ),
+      };
+    }
+  }
+
   try {
     const { card, tag } = setCardTagTx(db, userId, rawCode, rawTag || null, now);
     const ch = getCharacterById(card.characterId);
@@ -277,7 +434,41 @@ export function handleJobBoardCommand(
       }
     );
 
-  return { embed };
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${JOBBOARD_AUTOFILL_BUTTON_PREFIX}:${userId}`,
+        label: "Auto-Fill Best 5 Workers",
+        disabled: false,
+        style: "primary",
+      },
+    ],
+  };
+}
+
+export function handleJobBoardAutoFillButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 2 || parts[0] !== JOBBOARD_AUTOFILL_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Job Board button." };
+  }
+  const ownerId = parts[1];
+  if (ownerId !== clickingUserId) {
+    return { ok: false, ephemeralMessage: "Open your own `kjb` or `/jobboard` to auto-fill your workers." };
+  }
+  const reply = handleJobBoardCommand(db, clickingUserId, "auto", now);
+  if (reply.ephemeral) {
+    return {
+      ok: false,
+      ephemeralMessage: reply.embed.toJSON().description ?? "Could not auto-fill Job Board.",
+    };
+  }
+  return { ok: true, reply };
 }
 
 // ---------------------------------------------------------------------------
@@ -821,15 +1012,18 @@ export function handleShopCommand(
       const badge = pack.bonusLabel ? ` (${pack.bonusLabel})` : "";
       return `• **${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel} USD\`${badge}`;
     });
-    const checkoutHint = storeUrl
-      ? `Checkout (USD): ${storeUrl}`
-      : "Buy Gems (USD) in the **KAGERA Web Shop → Gem Store**.";
+    const earnLines = [
+      "• **Monthly Streaks (`k!daily`)** & **Duplicate Frame Dismantle (`k!frames`)** earn real in-game currency.",
+      storeUrl
+        ? `• **Verified Checkout (USD):** ${storeUrl}`
+        : "• Direct web checkout is offline — Gems are currently earned through events & verified grants only.",
+    ];
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
-      .setTitle("Shop · Gem Store (USD)")
+      .setTitle("Shop · Gem Store")
       .setDescription(
-        `${balanceLine}\n\n${packLines.join("\n")}\n\n${checkoutHint}\nFrames & Ink are Gems-only. Tickets come from \`k!vote\` or Gems.`
+        `${balanceLine}\n\n${packLines.join("\n")}\n\n${earnLines.join("\n")}\nFrames are invoked via **Sumi-e Relics** (\`k!shop frames\`). Tickets come from \`k!vote\` or Gems.`
       );
 
     return {
@@ -838,24 +1032,124 @@ export function handleShopCommand(
     };
   }
 
+  if (section === "frames") {
+    const relicOdds = getAllDynamicRelicOdds(db, userId);
+    const relicLines = relicOdds.map((summary) => {
+      const r = summary.relic;
+      const costText =
+        r.cost.slug === "gold"
+          ? `${r.cost.quantity.toLocaleString("en-US")} Gold`
+          : `${r.cost.quantity.toLocaleString("en-US")} Gems`;
+
+      const oddsParts: string[] = [];
+      if (summary.bandChancePct.standard > 0.05) {
+        oddsParts.push(`Common **${summary.bandChancePct.standard.toFixed(1)}%**`);
+      }
+      if (summary.bandChancePct.refined > 0.05) {
+        oddsParts.push(`Refined **${summary.bandChancePct.refined.toFixed(1)}%**`);
+      }
+      if (summary.bandChancePct.signature > 0.05) {
+        oddsParts.push(`Signature **${summary.bandChancePct.signature.toFixed(1)}%**`);
+      }
+      if (summary.bandChancePct.crown_mythic > 0.05) {
+        oddsParts.push(`Crown Mythic **${summary.bandChancePct.crown_mythic.toFixed(1)}%**`);
+      }
+      if (summary.bandChancePct.sovereign_1of1 > 0.01) {
+        oddsParts.push(`1/1 Limited **${summary.bandChancePct.sovereign_1of1.toFixed(2)}%**`);
+      }
+
+      const cmdAlias = r.id.replace("relic_", "");
+      return [
+        `**${r.tierLabel} · ${r.name}** — \`${costText}\` (\`k!buy ${cmdAlias}\`)`,
+        `└ ${oddsParts.join(" · ")}`,
+      ].join("\n");
+    });
+
+    const limitedSupply = getLimitedFrameSupplyStatus(db);
+    const limitedLine =
+      limitedSupply.remaining > 0
+        ? `✦ **Sovereign 1/1 Limiteds:** **${limitedSupply.remaining}/${limitedSupply.total}** unclaimed globally *(Mythic Relic only — 1 copy each, gone forever once pulled!)*`
+        : `✦ **Sovereign 1/1 Limiteds:** **0/${limitedSupply.total}** remaining *(All 6 global 1/1 editions have been claimed!)*`;
+
+    const scarcityNote = relicOdds[2]?.scarcityNote ?? "Dynamic odds scale live with circulation.";
+    const embed = new EmbedBuilder()
+      .setColor(0xd91b24)
+      .setAuthor({ name: "✦ KAGERA // CELESTIAL FRAME RELICS" })
+      .setTitle("Shop · Celestial Frame Relics (Dynamic Gacha)")
+      .setDescription(
+        [
+          balanceLine,
+          "",
+          "Invoke a **Celestial Relic** — the Archive rolls a random frame from that tier's pool using **live dynamic scarcity odds** (no cherry-picking!).",
+          "",
+          ...relicLines,
+          "",
+          limitedLine,
+          `*${scarcityNote}*`,
+        ].join("\n")
+      )
+      .setImage("attachment://kagera-relics-shop.gif")
+      .setFooter({ text: "Click an Invoke button below or type k!buy common / legendary / mythic" });
+
+    const invokeRow: DiscordButtonSpec[] = [
+      {
+        customId: `${RELIC_INVOKE_BUTTON_PREFIX}:${userId}:relic_common`,
+        label: "Invoke Common (450g)",
+        disabled: false,
+        style: "secondary",
+      },
+      {
+        customId: `${RELIC_INVOKE_BUTTON_PREFIX}:${userId}:relic_legendary`,
+        label: "Invoke Legendary (150 Gems)",
+        disabled: false,
+        style: "primary",
+      },
+      {
+        customId: `${RELIC_INVOKE_BUTTON_PREFIX}:${userId}:relic_mythic`,
+        label: "Invoke Mythic (290 Gems)",
+        disabled: false,
+        style: "danger",
+      },
+    ];
+
+    return {
+      embed,
+      buttonRows: [buildShopTabButtons(userId, section), invokeRow],
+    };
+  }
+
   const items = SHOP_CATALOG.filter((item) => item.section === section);
   const sectionLabel =
     section === "gem_shop"
       ? "Ink & Tickets (Gems)"
-      : section === "frames"
-        ? "Frames (Gems)"
-        : section === "consumables"
-          ? "Vials & Orbs"
-          : "Boosters";
+      : section === "consumables"
+        ? "Vials & Orbs"
+        : "Boosters";
 
-  const lines = items.map(
-    (item) => `• **${item.name}** — \`${formatShopCosts(item)}\` (\`k!buy ${item.id}\`)`
-  );
+  const SHOP_SHORT_BUY_LABEL: Readonly<Record<string, string>> = {
+    buy_ink_small: "ink",
+    buy_ink_bundle: "ink bundle",
+    buy_ticket_single: "ticket",
+    buy_ticket_bundle: "ticket bundle",
+    buy_morph_vial_standard: "standard vial",
+    buy_morph_vial_mystic: "mystic vial",
+    buy_aura_scroll: "aura scroll",
+    buy_swap_orb: "swap orb",
+    buy_drop_pass: "drop pass",
+    buy_wishlist_charm: "wishlist charm",
+  };
+
+  const lines = items.map((item) => {
+    const cmd = SHOP_SHORT_BUY_LABEL[item.id] ?? item.id;
+    return `• **${item.name}** — \`${formatShopCosts(item)}\` (\`k!buy ${cmd}\`)`;
+  });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
     .setTitle(`Shop · ${sectionLabel}`)
-    .setDescription(`${balanceLine}\n\n${lines.join("\n")}`);
+    .setDescription(
+      `${balanceLine}\n\n${lines.join("\n")}\n\n*Bulk buy supported: \`k!buy <item> <amount>\` or \`k!buy <item> max\`*`
+    );
 
   return {
     embed,
@@ -863,14 +1157,291 @@ export function handleShopCommand(
   };
 }
 
-export function handleShopTabButton(
+export async function attachShopRelicsShowcaseGif(
+  reply: DiscordCommandReply,
+  section: ShopSectionTab
+): Promise<DiscordCommandReply> {
+  if (section !== "frames") return reply;
+  const gifBuf = await renderFrameRelicsShopShowcaseGif();
+  return {
+    ...reply,
+    attachment: {
+      buffer: gifBuf,
+      filename: "kagera-relics-shop.gif",
+    },
+  };
+}
+
+const MAX_RELIC_BATCH_INVOKE = 10;
+
+const BAND_RANK: Record<string, number> = {
+  standard: 1,
+  refined: 2,
+  signature: 3,
+  crown_mythic: 4,
+  sovereign_1of1: 5,
+};
+
+export interface ParsedBuyQuery {
+  itemQuery: string;
+  quantity: number | "max";
+}
+
+function parseQtyToken(token: string): number | "max" | null {
+  const lower = token.trim().toLowerCase();
+  if (lower === "max" || lower === "all") return "max";
+  const match = /^x?(\d+)x?$/i.exec(lower);
+  if (!match) return null;
+  const n = Number.parseInt(match[1], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Parses universal bulk purchase syntax across all shop items & Frame Relics:
+ * - "drop pass 100", "ticket 50", "drop_pass x25", "ink 10x"
+ * - "100 drop pass", "50x ticket", "x10 aura scroll"
+ * - "drop pass max", "ticket all", "common 5"
+ */
+export function parseBuyQueryWithQuantity(
+  rawQuery: string,
+  explicitAmount?: number | null
+): ParsedBuyQuery {
+  const trimmed = rawQuery.trim();
+  if (explicitAmount !== undefined && explicitAmount !== null) {
+    return { itemQuery: trimmed, quantity: Math.floor(explicitAmount) };
+  }
+  if (!trimmed) return { itemQuery: "", quantity: 1 };
+
+  // If the full string directly matches a catalog ID/name, Gem Pack, or Relic, keep qty = 1
+  if (getFrameRelicById(trimmed) || matchGemPack(trimmed) || matchShopItemExactOrAlias(trimmed)) {
+    return { itemQuery: trimmed, quantity: 1 };
+  }
+
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    // Trailing quantity: "drop pass 100", "ticket 100", "common 5", "drop pass max"
+    const tailQty = parseQtyToken(tokens[tokens.length - 1]);
+    if (tailQty !== null) {
+      return {
+        itemQuery: tokens.slice(0, -1).join(" "),
+        quantity: tailQty,
+      };
+    }
+    // Leading quantity: "100 drop pass", "100x ticket", "max drop pass"
+    const headQty = parseQtyToken(tokens[0]);
+    if (headQty !== null) {
+      return {
+        itemQuery: tokens.slice(1).join(" "),
+        quantity: headQty,
+      };
+    }
+  }
+
+  return { itemQuery: trimmed, quantity: 1 };
+}
+
+function formatTotalShopCosts(item: ShopItemDef, qty: number): string {
+  return item.costs
+    .map((c) => `${(c.quantity * qty).toLocaleString()} ${ITEM_CATALOG_MAP[c.slug].shortName}`)
+    .join(" + ");
+}
+
+function computeMaxAffordableShopQty(
   db: KageraDatabase,
+  userId: string,
+  item: ShopItemDef,
+  now: number
+): number {
+  const state = getFullState(db, userId, now);
+  let maxQty = 500;
+  for (const cost of item.costs) {
+    const have = state.inventory[cost.slug] ?? 0;
+    const afford = cost.quantity > 0 ? Math.floor(have / cost.quantity) : 0;
+    if (afford < maxQty) maxQty = afford;
+  }
+  return Math.max(0, maxQty);
+}
+
+export async function handleInvokeFrameRelicCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawRelicId: FrameRelicId | string,
+  now: number = Date.now(),
+  explicitAmount?: number | "max" | null
+): Promise<DiscordCommandReply> {
+  const parsed =
+    explicitAmount === "max"
+      ? { itemQuery: String(rawRelicId).trim(), quantity: "max" as const }
+      : parseBuyQueryWithQuantity(String(rawRelicId), explicitAmount);
+  const relic = getFrameRelicById(parsed.itemQuery);
+  if (!relic) {
+    return errReply("Relic Not Found", `No Frame Relic matched \`${parsed.itemQuery || "(blank)"}\`.`);
+  }
+
+  let count: number;
+  if (parsed.quantity === "max") {
+    const state = getFullState(db, userId, now);
+    const have = state.inventory[relic.cost.slug] ?? 0;
+    const affordable = Math.floor(have / relic.cost.quantity);
+    if (affordable < 1) {
+      return errReply(
+        "Relic Invocation Failed",
+        `Not enough ${ITEM_CATALOG_MAP[relic.cost.slug].name} (need ${relic.cost.quantity.toLocaleString()}, have ${have.toLocaleString()}).`
+      );
+    }
+    count = Math.min(MAX_RELIC_BATCH_INVOKE, affordable);
+  } else {
+    count = parsed.quantity;
+  }
+
+  if (!Number.isFinite(count) || count < 1) {
+    return errReply("Invalid Amount", "Invocation amount must be at least 1.");
+  }
+  if (count > MAX_RELIC_BATCH_INVOKE) {
+    return errReply(
+      "Amount Too Large",
+      `You can invoke up to **${MAX_RELIC_BATCH_INVOKE}×** Relics in one batch so live dynamic scarcity odds stay transparent.`
+    );
+  }
+
+  // Upfront balance check so multi-invoke fails cleanly without partial deduction
+  const preState = getFullState(db, userId, now);
+  const totalCost = relic.cost.quantity * count;
+  const haveCost = preState.inventory[relic.cost.slug] ?? 0;
+  if (haveCost < totalCost) {
+    return errReply(
+      "Relic Invocation Failed",
+      `Not enough ${ITEM_CATALOG_MAP[relic.cost.slug].name} for **${count}× ${relic.name}** (need **${totalCost.toLocaleString()}**, have **${haveCost.toLocaleString()}**).`
+    );
+  }
+
+  try {
+    const results = [];
+    for (let i = 0; i < count; i++) {
+      results.push(invokeFrameRelicTx(db, userId, relic.id, { now: now + i }));
+    }
+    const last = results[results.length - 1];
+    // Highlight the rarest frame pulled in the batch for the animated Reveal GIF!
+    const highlight = results.reduce((best, cur) =>
+      (BAND_RANK[cur.rolled.band] ?? 0) > (BAND_RANK[best.rolled.band] ?? 0) ? cur : best
+    );
+
+    const gifBuf = await renderRelicInvocationRevealGif({
+      relic: highlight.relic,
+      frameId: highlight.rolled.frameId,
+      band: highlight.rolled.band,
+      chancePct: highlight.rolled.chancePct,
+    });
+    const filename = `kagera-relic-${highlight.rollId}.gif`;
+    const color =
+      highlight.rolled.band === "crown_mythic"
+        ? EMBED_COLOR_GOLD
+        : highlight.rolled.band === "signature"
+          ? 0xa855f7
+          : highlight.rolled.band === "refined"
+            ? 0x60a5fa
+            : EMBED_COLOR_PRIMARY;
+
+    if (count === 1) {
+      const res = highlight;
+      const embed = new EmbedBuilder()
+        .setColor(color)
+        .setAuthor({ name: `✦ KAGERA // ${res.relic.tierLabel} RELIC INVOKED` })
+        .setTitle(`${res.frameName} Unlocked!`)
+        .setDescription(
+          [
+            `${formatOwner(userId)} invoked **${res.relic.name}** and pulled a **${FRAME_RARITY_LABELS[res.rolled.band]}** frame!`,
+            "",
+            `• **Frame:** **${res.frameName}** (\`${res.createdInstanceId}\`)`,
+            `• **Dynamic Pull Odds:** \`${res.rolled.chancePct.toFixed(2)}%\``,
+            `• **Remaining Balance:** **${res.state.inventory.gold.toLocaleString()} Gold** · **${res.state.inventory.gems.toLocaleString()} Gems**`,
+            "",
+            `Equip it onto any card with \`/useframe code:<code> frame:${res.rolled.frameId.replace("sig_", "")}\` or trade it in \`#trades\`!`,
+          ].join("\n")
+        )
+        .setImage(`attachment://${filename}`)
+        .setFooter({ text: res.updatedOdds.scarcityNote });
+
+      return {
+        embed,
+        attachment: { buffer: gifBuf, filename },
+      };
+    }
+
+    const rollLines = results.map(
+      (r, idx) =>
+        `\`${idx + 1}.\` **${r.frameName}** — *${FRAME_RARITY_LABELS[r.rolled.band]}* (\`${r.rolled.chancePct.toFixed(2)}%\` · \`${r.createdInstanceId}\`)`
+    );
+    const embed = new EmbedBuilder()
+      .setColor(color)
+      .setAuthor({ name: `✦ KAGERA // ${count}× ${relic.tierLabel} RELICS INVOKED` })
+      .setTitle(`Pulled ${count} Frames · Highlight: ${highlight.frameName}`)
+      .setDescription(
+        [
+          `${formatOwner(userId)} invoked **${count}× ${relic.name}** for \`${totalCost.toLocaleString()} ${ITEM_CATALOG_MAP[relic.cost.slug].shortName}\`:`,
+          "",
+          ...rollLines,
+          "",
+          `• **Remaining Balance:** **${last.state.inventory.gold.toLocaleString()} Gold** · **${last.state.inventory.gems.toLocaleString()} Gems**`,
+        ].join("\n")
+      )
+      .setImage(`attachment://${filename}`)
+      .setFooter({ text: last.updatedOdds.scarcityNote });
+
+    return {
+      embed,
+      attachment: { buffer: gifBuf, filename },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Relic Invocation Failed", err.message);
+    throw err;
+  }
+}
+
+export async function handleRelicInvokeButton(
+  db: KageraDatabase,
+  clickingUserId: string,
   customId: string,
   now: number = Date.now()
-): DiscordCommandReply | null {
+): Promise<DiscordInteractiveButtonResult> {
   const parts = customId.split(":");
-  if (parts.length !== 3 || parts[0] !== SHOP_TAB_PREFIX) return null;
-  const [, userId, rawTab] = parts;
+  if (parts.length !== 3 || parts[0] !== RELIC_INVOKE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid frame relic button." };
+  }
+  const [, ownerId, relicId] = parts;
+  if (ownerId !== clickingUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Open your own `kshop` or `/shop frames` to invoke a Celestial Relic.",
+    };
+  }
+  const reply = await handleInvokeFrameRelicCommand(db, clickingUserId, relicId, now);
+  if (reply.ephemeral) {
+    return {
+      ok: false,
+      ephemeralMessage: reply.embed.toJSON().description ?? "Could not invoke relic.",
+    };
+  }
+  return { ok: true, reply };
+}
+
+export function handleShopTabButton(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== SHOP_TAB_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid shop section." };
+  }
+  const [, ownerId, rawTab] = parts;
+  if (ownerId !== actorUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the player who opened this Shop menu can switch its tabs.",
+    };
+  }
   if (
     rawTab !== "gems" &&
     rawTab !== "gem_shop" &&
@@ -878,29 +1449,76 @@ export function handleShopTabButton(
     rawTab !== "consumables" &&
     rawTab !== "boosters"
   ) {
-    return null;
+    return { ok: false, ephemeralMessage: "Invalid shop section." };
   }
-  return handleShopCommand(db, userId, rawTab, now);
+  return { ok: true, reply: handleShopCommand(db, ownerId, rawTab, now) };
 }
 
-function matchShopItem(rawQuery: string): ShopItemDef | null {
-  const q = rawQuery.trim().toLowerCase();
+const SHOP_ITEM_EXACT_ALIASES: Readonly<Record<string, string>> = {
+  ink: "buy_ink_small",
+  "ink essence": "buy_ink_small",
+  essence: "buy_ink_small",
+  ticket: "buy_ticket_single",
+  tickets: "buy_ticket_single",
+  "drop ticket": "buy_ticket_single",
+  "drop tickets": "buy_ticket_single",
+  pass: "buy_drop_pass",
+  passes: "buy_drop_pass",
+  droppass: "buy_drop_pass",
+  "drop pass": "buy_drop_pass",
+  "drop passes": "buy_drop_pass",
+  drop_pass: "buy_drop_pass",
+  charm: "buy_wishlist_charm",
+  charms: "buy_wishlist_charm",
+  "wishlist charm": "buy_wishlist_charm",
+  "wishlist charms": "buy_wishlist_charm",
+  wishlist_charm: "buy_wishlist_charm",
+  vial: "buy_morph_vial_standard",
+  vials: "buy_morph_vial_standard",
+  "morph vial": "buy_morph_vial_standard",
+  "standard vial": "buy_morph_vial_standard",
+  "standard morph vial": "buy_morph_vial_standard",
+  mystic: "buy_morph_vial_mystic",
+  "mystic vial": "buy_morph_vial_mystic",
+  "mystic morph vial": "buy_morph_vial_mystic",
+  aura: "buy_aura_scroll",
+  scroll: "buy_aura_scroll",
+  scrolls: "buy_aura_scroll",
+  "aura scroll": "buy_aura_scroll",
+  "aura scrolls": "buy_aura_scroll",
+  orb: "buy_swap_orb",
+  orbs: "buy_swap_orb",
+  swap: "buy_swap_orb",
+  "swap orb": "buy_swap_orb",
+  "swap orbs": "buy_swap_orb",
+};
+
+function matchShopItemExactOrAlias(rawQuery: string): ShopItemDef | null {
+  const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
   if (!q) return null;
   const exact = SHOP_CATALOG.find(
     (item) => item.id.toLowerCase() === q || item.name.toLowerCase() === q
   );
   if (exact) return exact;
-  if (q === "ink" || q === "ink essence" || q === "essence") {
-    return SHOP_CATALOG.find((item) => item.id === "buy_ink_small") ?? null;
+  const aliasId = SHOP_ITEM_EXACT_ALIASES[q];
+  if (aliasId) {
+    return SHOP_CATALOG.find((item) => item.id === aliasId) ?? null;
   }
-  if (q === "ticket" || q === "tickets" || q === "drop ticket") {
-    return SHOP_CATALOG.find((item) => item.id === "buy_ticket_single") ?? null;
-  }
+  return null;
+}
+
+function matchShopItem(rawQuery: string): ShopItemDef | null {
+  const direct = matchShopItemExactOrAlias(rawQuery);
+  if (direct) return direct;
+  const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!q) return null;
+  const underscored = q.replace(/\s+/g, "_");
   return (
     SHOP_CATALOG.find(
       (item) =>
         item.name.toLowerCase().includes(q) ||
-        item.id.toLowerCase().includes(q)
+        item.id.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(underscored)
     ) ?? null
   );
 }
@@ -909,42 +1527,152 @@ export function handleBuyCommand(
   db: KageraDatabase,
   userId: string,
   rawQuery: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  explicitAmount?: number | null
 ): DiscordCommandReply {
-  const gemPack = matchGemPack(rawQuery);
+  const parsed = parseBuyQueryWithQuantity(rawQuery, explicitAmount);
+  const relic = getFrameRelicById(parsed.itemQuery);
+  if (relic) {
+    let count: number;
+    if (parsed.quantity === "max") {
+      const state = getFullState(db, userId, now);
+      const affordable = Math.floor((state.inventory[relic.cost.slug] ?? 0) / relic.cost.quantity);
+      if (affordable < 1) {
+        return errReply(
+          "Relic Invocation Failed",
+          `Not enough ${ITEM_CATALOG_MAP[relic.cost.slug].name} for **${relic.name}**.`
+        );
+      }
+      count = Math.min(MAX_RELIC_BATCH_INVOKE, affordable);
+    } else {
+      count = parsed.quantity;
+    }
+    if (!Number.isFinite(count) || count < 1) {
+      return errReply("Invalid Amount", "Invocation amount must be at least 1.");
+    }
+    if (count > MAX_RELIC_BATCH_INVOKE) {
+      return errReply("Amount Too Large", `Invoke up to **${MAX_RELIC_BATCH_INVOKE}×** Relics at once.`);
+    }
+    try {
+      const results = [];
+      for (let i = 0; i < count; i++) {
+        results.push(invokeFrameRelicTx(db, userId, relic.id, { now: now + i }));
+      }
+      const last = results[results.length - 1];
+      if (count === 1) {
+        const res = results[0];
+        return {
+          embed: new EmbedBuilder()
+            .setColor(res.rolled.band === "crown_mythic" ? EMBED_COLOR_GOLD : EMBED_COLOR_SUCCESS)
+            .setTitle(`${res.relic.tierLabel} Relic · ${res.frameName}`)
+            .setDescription(
+              [
+                `Invoked **${res.relic.name}** and pulled **${res.frameName}** (**${FRAME_RARITY_LABELS[res.rolled.band]}** · \`${res.rolled.chancePct.toFixed(2)}%\` dynamic odds)!`,
+                `Instance \`${res.createdInstanceId}\` added to your Cosmetics inventory.`,
+                `Balance: **${res.state.inventory.gold.toLocaleString()} Gold** · **${res.state.inventory.gems.toLocaleString()} Gems**`,
+              ].join("\n")
+            ),
+        };
+      }
+      const rollLines = results.map(
+        (r, idx) =>
+          `\`${idx + 1}.\` **${r.frameName}** (*${FRAME_RARITY_LABELS[r.rolled.band]}* · \`${r.rolled.chancePct.toFixed(2)}%\`)`
+      );
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_GOLD)
+          .setTitle(`Invoked ${count}× ${relic.name}`)
+          .setDescription(
+            [
+              ...rollLines,
+              "",
+              `Balance: **${last.state.inventory.gold.toLocaleString()} Gold** · **${last.state.inventory.gems.toLocaleString()} Gems**`,
+            ].join("\n")
+          ),
+      };
+    } catch (err) {
+      if (err instanceof EconomyError) return errReply("Relic Invocation Failed", err.message);
+      throw err;
+    }
+  }
+
+  const gemPack = matchGemPack(parsed.itemQuery);
   if (gemPack) {
     const storeUrl = process.env.KAGERA_STORE_URL?.trim();
     const checkoutNote = storeUrl
-      ? `Complete real-money checkout (${gemPack.priceUsdLabel} USD) at: ${storeUrl}`
-      : `Complete real-money checkout (**${gemPack.priceUsdLabel} USD**) inside the **KAGERA Web Shop → Gem Store**.`;
+      ? `Complete verified checkout (**${gemPack.priceUsdLabel} USD**) at: ${storeUrl}`
+      : `Direct web Gem checkout is currently offline. Earn rewards via \`k!daily\`, \`k!quests\`, \`k!frames\` duplicate dismantle, or official server events.`;
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_GOLD)
-        .setTitle(`Gem Checkout · ${gemPack.name}`)
+        .setTitle(`Gem Store · ${gemPack.name}`)
         .setDescription(
-          `**${gemPack.gems.toLocaleString()} Gems** costs **${gemPack.priceUsdLabel} USD**.\n\n${checkoutNote}`
+          `**${gemPack.gems.toLocaleString()} Gems** (${gemPack.priceUsdLabel} USD).\n\n${checkoutNote}`
         ),
     };
   }
 
-  const matched = matchShopItem(rawQuery);
-  if (!matched) {
+  // Hard anti-bypass guard: reject any attempt to directly buy a Frame instead of invoking Sumi-e Relics
+  // (Always check legitimate SHOP_CATALOG items first so e.g. `k!buy ink` resolves to Ink Essence, not `exp_ink_vortex`!)
+  if (parsed.itemQuery.toLowerCase().startsWith("craft_frame_")) {
     return errReply(
-      "Item Not Found",
-      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`.`
+      "Relics Required for Frames",
+      `Collector Frames cannot be bought directly.\nInvoke **Sumi-e Celestial Frame Relics** in \`k!shop frames\` (\`k!buy common\`, \`k!buy legendary\`, or \`k!buy mythic\`).`
     );
   }
+
+  const matched = matchShopItem(parsed.itemQuery);
+  if (!matched) {
+    if (Boolean(matchFrameOption(parsed.itemQuery, FRAMES.filter((f) => f.id !== "common_silver")))) {
+      return errReply(
+        "Relics Required for Frames",
+        `Collector Frames cannot be bought directly.\nInvoke **Sumi-e Celestial Frame Relics** in \`k!shop frames\` (\`k!buy common\`, \`k!buy legendary\`, or \`k!buy mythic\`).`
+      );
+    }
+    return errReply(
+      "Item Not Found",
+      `No shop item matched \`${rawQuery.trim() || "(blank)"}\`.\nTip: You can specify amounts like \`k!buy drop pass 10\`, \`k!buy ticket 100\`, or \`k!buy drop pass max\`.`
+    );
+  }
+
+  let quantity: number;
+  if (parsed.quantity === "max") {
+    quantity = computeMaxAffordableShopQty(db, userId, matched, now);
+    if (quantity < 1) {
+      return errReply(
+        "Cannot Purchase Item",
+        `You don't have enough currency to buy even 1× **${matched.name}** (\`${formatShopCosts(matched)}\`).`
+      );
+    }
+  } else {
+    quantity = parsed.quantity;
+  }
+
   try {
-    const { state, createdInstanceId } = purchaseShopItemTx(db, userId, matched.id, now);
-    const extra = createdInstanceId
-      ? `\nInstance \`${createdInstanceId}\` added.`
-      : "";
+    const { state, createdInstanceId, createdInstanceIds } = purchaseShopItemTx(
+      db,
+      userId,
+      matched.id,
+      now,
+      quantity
+    );
+    const qtyLabel = quantity > 1 ? `**${quantity.toLocaleString()}× ${matched.name}**` : `**${matched.name}**`;
+    const receivedNote =
+      matched.reward.kind === "stackable" && quantity > 1
+        ? ` (+${(matched.reward.quantity * quantity).toLocaleString()} ${ITEM_CATALOG_MAP[matched.reward.slug].shortName})`
+        : "";
+    const extra =
+      createdInstanceIds.length > 1
+        ? `\nCreated **${createdInstanceIds.length}** frame instances (\`${createdInstanceIds.slice(0, 4).join("`, `")}${createdInstanceIds.length > 4 ? "`, ..." : "`"}).`
+        : createdInstanceId
+          ? `\nInstance \`${createdInstanceId}\` added.`
+          : "";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("Purchase Complete")
+        .setTitle(quantity > 1 ? `Bulk Purchase Complete (${quantity.toLocaleString()}×)` : "Purchase Complete")
         .setDescription(
-          `Bought **${matched.name}** for \`${formatShopCosts(matched)}\`.${extra}\nBalance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`
+          `Bought ${qtyLabel}${receivedNote} for \`${formatTotalShopCosts(matched, quantity)}\`.${extra}\nBalance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`
         ),
     };
   } catch (err) {
@@ -959,14 +1687,71 @@ export function handleUpgradeCommand(
   rawCode: string,
   now: number = Date.now()
 ): DiscordCommandReply {
-  const cleaned = rawCode.trim();
-  if (!cleaned) {
-    return errReply("Missing Code", "Specify a card code (e.g. `k!upgrade k7m`).");
+  const tokens = rawCode.trim().split(/\s+/).filter(Boolean);
+  let targetCode = "";
+  let toMax = false;
+
+  if (tokens.length === 0) {
+    // Zero-code shorthand: `kup` targets latest card!
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply("No Cards Found", "You don't own any cards yet. Run `k!d` first!");
+    }
+    targetCode = latest.card.code;
+  } else if (tokens.length === 1 && ["max", "all", "5", "5*"].includes(tokens[0].toLowerCase())) {
+    // `kup max` polishes latest card to max affordable stars!
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply("No Cards Found", "You don't own any cards yet. Run `k!d` first!");
+    }
+    targetCode = latest.card.code;
+    toMax = true;
+  } else {
+    targetCode = tokens[0];
+    if (tokens[1] && ["max", "all", "5", "5*"].includes(tokens[1].toLowerCase())) {
+      toMax = true;
+    }
   }
-  const existing = getCardByCode(db, cleaned);
+
+  const existing = getCardByCode(db, targetCode);
   if (!existing || existing.ownerId !== userId) {
-    return errReply("Card Not Found", `Card [${cleaned}] was not found in your collection.`);
+    return errReply("Card Not Found", `Card [${targetCode}] was not found in your collection.`);
   }
+
+  if (toMax) {
+    try {
+      const res = upgradeCardToMaxTx(db, userId, existing.card.code, now);
+      const ch = getCharacterById(res.card.characterId);
+      const dustLine = (Object.entries(res.dustSpent) as [DustSlug, number][])
+        .filter(([, qty]) => qty > 0)
+        .map(([slug, qty]) => `${qty}× ${ITEM_CATALOG_MAP[slug].shortName}`)
+        .join(" · ");
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_GOLD)
+          .setTitle(res.toStars === 5 ? "Card Max-Polished (5★)" : `Card Polished (${res.stepsCompleted}×)`)
+          .setDescription(
+            `Polished **${ch.name}** \`[${res.card.code}]\` from **${res.fromStars}★** → **${res.toStars}★** in **${res.stepsCompleted}** step${res.stepsCompleted === 1 ? "" : "s"}!`
+          )
+          .addFields(
+            {
+              name: "Total Spent",
+              value: `${res.totalGold.toLocaleString()} Gold${dustLine ? ` · ${dustLine}` : ""}${res.totalInk > 0 ? ` · ${res.totalInk} Ink` : ""}`,
+              inline: false,
+            },
+            {
+              name: "Balance",
+              value: `**${res.state.inventory.gold.toLocaleString()} Gold** · **${res.state.inventory.ink_essence.toLocaleString()} Ink**`,
+              inline: false,
+            }
+          ),
+      };
+    } catch (err) {
+      if (err instanceof EconomyError) return errReply("Cannot Polish Card", err.message);
+      throw err;
+    }
+  }
+
   const cost = getStarUpgradeCost(existing.card.stars);
   if (!cost) {
     return errReply("Already Max Stars", `Card [${existing.card.code}] is already 5★.`);
@@ -993,7 +1778,8 @@ export function handleUpgradeCommand(
             value: `**${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.ink_essence.toLocaleString()} Ink**`,
             inline: false,
           }
-        ),
+        )
+        .setFooter({ text: "Tip: Use kup <code> max (or kup max) to polish straight to 5★!" }),
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Cannot Polish Card", err.message);
@@ -1034,6 +1820,114 @@ function getFrameShortKeyword(frameId: FrameId): string {
       return "obsidian";
     case "pixel_shrine":
       return "shrine";
+    case "col_twilight_pagoda":
+      return "pagoda";
+    case "col_twilight_urushi":
+      return "urushi";
+    case "col_nocturne_sapphire":
+      return "reliquary";
+    case "col_nocturne_bloodmoon":
+      return "bloodmoon";
+    case "col_seraph_amethyst":
+      return "amethyst";
+    case "col_seraph_valkyrie":
+      return "valkyrie";
+    case "col_seraph_twinwing":
+      return "twinwing";
+    case "col_baroque_monarch":
+      return "monarch";
+    case "lim_midnight_clockwork_rose":
+      return "midnightrose";
+    case "lim_crimson_cathedral_shatter":
+      return "cathedral";
+    case "lim_eclipse_duality_sovereign":
+      return "duality";
+    case "lim_prism_horizon_rift":
+      return "prismrift";
+    case "lim_void_canvas_vortex":
+      return "voidcanvas";
+    case "lim_kitsune_iridescent_shrine":
+      return "kitsuneshrine";
+    case "exp_celestial_weaver":
+      return "celestial";
+    case "exp_golden_eclipse_eye":
+      return "goldeye";
+    case "exp_nightmoth_pyre":
+      return "nightmoth";
+    case "exp_raven_sakura":
+      return "ravensakura";
+    case "exp_void_cathedral_1of1":
+      return "voidaltar";
+    case "exp_monarch_nebula_1of1":
+      return "nebulabutterfly";
+    case "exp_eclipse_katana_1of1":
+      return "eclipsekatana";
+    case "exp_hannya_ravens_1of1":
+      return "hannya";
+    case "myth_bloodmoon_wisteria":
+      return "wisteria";
+    case "myth_qilin_gilded_mist":
+      return "gildedqilin";
+    case "myth_qilin_obsidian_gold":
+      return "obsidianqilin";
+    case "myth_qilin_azure_spirit":
+      return "azureqilin";
+    case "myth_obsidian_lotus":
+      return "obsidianlotus";
+    case "myth_opera_dragon":
+      return "operadragon";
+    case "myth_sumie_brush":
+      return "sumiebrush";
+    case "myth_yinyang_siren":
+      return "yinyang";
+    case "cls_sterling_filigree":
+      return "sterling";
+    case "cls_aged_bronze_rivet":
+      return "bronze";
+    case "cls_ivory_porcelain":
+      return "ivory";
+    case "cls_slate_stone":
+      return "basalt";
+    case "cls_crimson_lacquer":
+      return "lacquer";
+    case "cls_cobalt_enamel":
+      return "enamel";
+    case "leg_magenta_hellfire":
+      return "hellfire";
+    case "leg_void_briar":
+      return "voidbriar";
+    case "leg_sakura_plume":
+      return "sakuraplume";
+    case "leg_jade_phoenix":
+      return "jadephoenix";
+    case "leg_gilded_fenrir":
+      return "gildedwolf";
+    case "leg_ink_lotus":
+      return "inklotus";
+    case "leg_indigo_pavilion":
+      return "pavilion";
+    case "leg_frostfire_ring":
+      return "frostfire";
+    case "leg_prism_glitch":
+      return "prismglitch";
+    case "leg_valkyrie_laurel":
+      return "crystalwing";
+    case "leg_opal_tide":
+      return "opaltide";
+    case "leg_amethyst_lotus":
+      return "starlotus";
+    case "leg_lilac_crescent":
+      return "lilaccrescent";
+    case "leg_seraph_tiara":
+      return "angeltiara";
+    case "leg_frost_seraph":
+      return "frostseraph";
+    case "leg_diamond_sovereign":
+      return "diamondcrown";
+    case "leg_glacial_mandala":
+      return "glacialhalo";
+    case "leg_lumina_butterflies":
+      return "luminafly";
     case "common_silver":
     default:
       return "borderless";
@@ -1047,9 +1941,12 @@ export function matchFrameOption(
   const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
   if (!q) return null;
 
-  // 1. Exact ID or exact display name match
+  // 1. Exact ID, exact display name, or exact short keyword match
   const exact = pool.find(
-    (f) => f.id.toLowerCase() === q || f.name.toLowerCase() === q
+    (f) =>
+      f.id.toLowerCase() === q ||
+      f.name.toLowerCase() === q ||
+      getFrameShortKeyword(f.id) === q
   );
   if (exact) return exact;
 
@@ -1102,22 +1999,88 @@ export function matchFrameOption(
 }
 
 function formatFrameCatalogSummary(): string {
-  return FRAMES.filter((f) => f.id !== "common_silver")
-    .map((f) => `• **${f.name}** (\`${getFrameShortKeyword(f.id)}\`) — ${f.tagline}`)
-    .join("\n");
+  const basics = FRAMES.filter(
+    (f) =>
+      f.id !== "common_silver" &&
+      !f.isSignature &&
+      !f.id.startsWith("col_") &&
+      !f.id.startsWith("lim_") &&
+      !f.id.startsWith("exp_") &&
+      !f.id.startsWith("myth_") &&
+      !f.id.startsWith("leg_")
+  );
+  const sigs = FRAMES.filter((f) => f.isSignature);
+  const legs = FRAMES.filter((f) => f.id.startsWith("leg_"));
+  const myths = FRAMES.filter((f) => (f.id.startsWith("col_") || f.id.startsWith("exp_") || f.id.startsWith("myth_")) && !f.maxGlobalSupply);
+  const lims = FRAMES.filter((f) => typeof f.maxGlobalSupply === "number");
+  const fmt = (arr: readonly FrameOption[]) =>
+    arr.map((f) => `\`${getFrameShortKeyword(f.id)}\``).join(" · ");
+  return [
+    `**Classic 2D/3D Frames (${basics.length}):** ${fmt(basics)}`,
+    `**Character Signatures (${sigs.length}):** ${fmt(sigs)}`,
+    `**Legendary 2D/3D Collection (${legs.length}):** ${fmt(legs)}`,
+    `**Crown Mythic Masterworks (${myths.length}):** ${fmt(myths)}`,
+    `**Sovereign 1/1 Limiteds (${lims.length}):** ${fmt(lims)}`,
+  ].join("\n");
 }
 
-function formatShopCostForFrame(frameId: FrameId): string | null {
-  const shopItem = SHOP_CATALOG.find(
-    (item) => item.reward.kind === "frame_instance" && item.reward.presetId === frameId
+function formatRelicSourceForFrame(frameId: FrameId): string {
+  const band = getFrameRarityBand(frameId);
+  switch (band) {
+    case "sovereign_1of1":
+      return "**1/1 Sovereign Limited** · **Sovereign Eclipse** (`k!buy mythic`) — Strictly 1 copy globally!";
+    case "crown_mythic":
+      return "Crown Mythic · **Sovereign Eclipse** (`k!buy mythic`) or **Higanbana Mirror** (`k!buy legendary`)";
+    case "signature":
+      return "Signature · **Higanbana Mirror** (`k!buy legendary`) or **Sovereign Eclipse** (`k!buy mythic`)";
+    case "refined":
+      return "Refined · **Astral Orrery** (`k!buy common`) or **Higanbana Mirror** (`k!buy legendary`)";
+    case "standard":
+    default:
+      return "Common · **Astral Orrery** (`k!buy common`)";
+  }
+}
+
+async function renderCardFramePreviewPngAttachment(
+  db: KageraDatabase,
+  card: OwnedCard,
+  ownerId: string,
+  wishlistCount: number,
+  isOwnerWishlisted: boolean,
+  toFrame: FrameId,
+  options: { allowRemoteAutoFetch?: boolean } = {}
+): Promise<{ buffer: Buffer; filename: string }> {
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, ownerId);
+  const resolved = await resolveAndLoadServerCardArtwork(
+    db,
+    card.characterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    card.customPortraitUrl,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
   );
-  if (!shopItem) return null;
-  return shopItem.costs
-    .map((c) => {
-      const meta = ITEM_CATALOG_MAP[c.slug];
-      return `**${c.quantity.toLocaleString()} ${meta?.name ?? c.slug}**`;
-    })
-    .join(" + ");
+
+  const previewCard: OwnedCard = {
+    ...card,
+    cosmetics: {
+      ...card.cosmetics,
+      frame: toFrame,
+    },
+  };
+
+  const buffer = await renderSingleCardPng({
+    card: previewCard,
+    wishlistCount,
+    isWishlisted: isOwnerWishlisted,
+    artwork: resolved.artwork,
+    crop: resolved.crop,
+    timeSec: 1.1,
+  });
+
+  return {
+    buffer,
+    filename: `kagera-frame-preview-${card.code}-${toFrame}.png`,
+  };
 }
 
 async function renderCardFrameTransitionAttachment(
@@ -1197,7 +2160,8 @@ export async function handleFrameCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
-  const code = rawCode.trim();
+  let code = rawCode.trim();
+  let effectiveFrameQuery = rawFrameQuery.trim();
   if (!code) {
     return {
       ephemeral: true,
@@ -1205,10 +2169,19 @@ export async function handleFrameCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("Frame Preview")
         .setDescription(
-          `\`${prefix}frame <code> <frame name>\`\n\n**Frames:**\n${formatFrameCatalogSummary()}`
+          `\`${prefix}frame [code] <frame name>\` *(omit code to preview on your newest card!)*\n\n**Frames:**\n${formatFrameCatalogSummary()}`
         ),
     };
   }
+  // Zero-code shorthand: `kframe toji` -> if `code` is NOT an owned card code and matches a frame, auto-target latest card!
+  if (!effectiveFrameQuery && !getCardByCode(db, code) && matchFrameOption(code)) {
+    const latest = getLatestCardForUser(db, userId);
+    if (latest) {
+      effectiveFrameQuery = code;
+      code = latest.card.code;
+    }
+  }
+  rawFrameQuery = effectiveFrameQuery;
 
   const existing = getCardByCode(db, code);
   if (!existing) {
@@ -1256,16 +2229,13 @@ export async function handleFrameCommand(
     }
   }
 
-  const attachment = await renderCardFrameTransitionAttachment(
+  const attachment = await renderCardFramePreviewPngAttachment(
     db,
     existing.card,
     existing.ownerId,
     existing.wishlistCount,
     existing.isOwnerWishlisted,
-    existing.card.cosmetics.frame,
     matchedFrame.id,
-    "preview",
-    "preview",
     { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
   );
 
@@ -1281,11 +2251,16 @@ export async function handleFrameCommand(
     statusLine = `Preview on ${formatOwner(existing.ownerId)}'s card.`;
   } else if (ownedCount > 0) {
     statusLine = `Owned (${ownedCount}) · \`${prefix}uf ${existing.card.code} ${shortKw}\``;
+  } else if (typeof matchedFrame.maxGlobalSupply === "number") {
+    const limStatus = getLimitedFrameSupplyStatus(db).entries.find((e) => e.frameId === matchedFrame!.id);
+    if (limStatus && limStatus.mintedCount >= limStatus.maxGlobalSupply) {
+      const holder = limStatus.ownerUserId ? `<@${limStatus.ownerUserId}>` : "another collector";
+      statusLine = `**1/1 LIMITED · CLAIMED FOREVER** by ${holder} (0/1 remaining)`;
+    } else {
+      statusLine = `**1/1 LIMITED · 1/1 AVAILABLE** · Exclusive to **Sovereign Eclipse** (\`${prefix}shop frames\`)`;
+    }
   } else {
-    const costText = formatShopCostForFrame(matchedFrame.id);
-    statusLine = costText
-      ? `Not owned · ${costText} (\`${prefix}buy ${shortKw}\`)`
-      : `Not owned · Gems-only (\`${prefix}shop frames\`)`;
+    statusLine = `Not owned · ${formatRelicSourceForFrame(matchedFrame.id)} · \`${prefix}shop frames\``;
   }
 
   const cardLine = ch.limitedEdition?.hideStarsAndPrint
@@ -1317,13 +2292,32 @@ export async function handleUseFrameCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
-  const code = rawCode.trim();
+  let code = rawCode.trim();
+  let effectiveQuery = rawFrameQuery.trim();
   if (!code) {
-    return errReply(
-      "Missing Code",
-      `Use \`${prefix}uf <code> [frame name | remove]\` to apply or remove a frame with confirmation.\nTip: preview any frame first with \`${prefix}frame <code> <frame name>\`.`
-    );
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply(
+        "Missing Code",
+        `Use \`${prefix}uf [code] [frame name | remove]\` to apply or remove a frame with confirmation.`
+      );
+    }
+    code = latest.card.code;
+  } else if (!effectiveQuery) {
+    // Zero-code shorthand: `kuf toji` or `kuf remove` -> auto-target newest card when token isn't an owned card code!
+    const directCard = getCardByCode(db, code);
+    if (!directCard || directCard.ownerId !== userId) {
+      const lower = code.toLowerCase();
+      if (lower === "remove" || lower === "unbind" || lower === "clear" || matchFrameOption(code)) {
+        const latest = getLatestCardForUser(db, userId);
+        if (latest) {
+          effectiveQuery = code;
+          code = latest.card.code;
+        }
+      }
+    }
   }
+  rawFrameQuery = effectiveQuery;
 
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
@@ -1625,20 +2619,69 @@ export function handleMorphCommand(
   rawMorphQuery: string,
   now: number = Date.now()
 ): DiscordCommandReply {
-  const code = rawCode.trim();
-  const query = rawMorphQuery.trim().toLowerCase();
+  let code = rawCode.trim();
+  let query = rawMorphQuery.trim().toLowerCase();
+
+  // If called with no arguments (or "list"), show organized Morph Catalog + current vial inventory
+  if (!code || (code.toLowerCase() === "list" && !query)) {
+    const state = getFullState(db, userId, now);
+    const stdVials = state.inventory.morph_vial_standard;
+    const mysticVials = state.inventory.morph_vial_mystic;
+    const lines = MORPHS.map((m) => {
+      const tier =
+        m.id === "default_silver"
+          ? "Free Reset"
+          : m.id === "pastel_sakura" || m.id === "gameboy_classic"
+            ? "1× Mystic Vial (`k!buy mystic vial`)"
+            : "1× Standard Vial (`k!buy standard vial`)";
+      return `• **${m.name}** — ${tier}`;
+    });
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("Cosmetics · Color Morphs")
+        .setDescription(
+          [
+            `Owned: **${stdVials}× Standard Vials** · **${mysticVials}× Mystic Vials**`,
+            "",
+            ...lines,
+            "",
+            "Apply: `k!morph [code] <preset>` (omit code to target your latest card) · Reset: `k!morph [code] clear`",
+          ].join("\n")
+        ),
+    };
+  }
+
+  // Allow `k!morph crimson` or `k!morph clear` targeting latest owned card automatically
+  if (code && !query) {
+    const directCard = getCardByCode(db, code);
+    if (!directCard || directCard.ownerId !== userId) {
+      const latest = getLatestCardForUser(db, userId);
+      if (latest) {
+        query = code.toLowerCase();
+        code = latest.card.code;
+      }
+    }
+  }
+
   if (!code || !query) {
     const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
-    return errReply("Morph Usage", `Use \`k!morph <code> <preset>\`.\nMorphs: ${names}`);
+    return errReply("Morph Usage", `Use \`k!morph [code] <preset | clear>\`.\nMorphs: ${names}`);
   }
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
     return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
   }
 
-  const matched = MORPHS.find(
-    (m) => m.id.toLowerCase() === query || m.name.toLowerCase().includes(query) || m.id.toLowerCase().includes(query)
-  );
+  const matched =
+    query === "clear" || query === "reset" || query === "remove" || query === "default"
+      ? MORPHS.find((m) => m.id === "default_silver")
+      : MORPHS.find(
+          (m) =>
+            m.id.toLowerCase() === query ||
+            m.name.toLowerCase().includes(query) ||
+            m.id.toLowerCase().includes(query)
+        );
   if (!matched) {
     const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
     return errReply("Morph Not Found", `No morph matched \`${query}\`. Available: ${names}`);
@@ -1655,7 +2698,7 @@ export function handleMorphCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("Morph Applied")
+        .setTitle(matched.id === "default_silver" ? "Morph Reset" : "Morph Applied")
         .setDescription(`Applied **${matched.name}** to \`[${existing.card.code}]\`.`),
     };
   } catch (err) {
@@ -1671,12 +2714,48 @@ export function handleAuraCommand(
   rawAuraQuery: string,
   now: number = Date.now()
 ): DiscordCommandReply {
-  const code = rawCode.trim();
-  const query = rawAuraQuery.trim().toLowerCase();
-  if (!code) {
-    const names = AURAS.filter((a) => a.id !== "none").map((a) => `\`${a.name}\``).join(", ");
-    return errReply("Aura Usage", `Use \`k!aura <code> <aura | remove>\`.\nAuras: ${names}`);
+  let code = rawCode.trim();
+  let query = rawAuraQuery.trim().toLowerCase();
+
+  // If called with no arguments (or "list"), show organized Aura Catalog + scrolls/orbs inventory
+  if (!code || (code.toLowerCase() === "list" && !query)) {
+    const state = getFullState(db, userId, now);
+    const scrolls = state.inventory.aura_scroll;
+    const orbs = state.inventory.swap_orb;
+    const storedAuras = state.cosmeticInstances.filter(
+      (inst) => inst.type === "aura" && inst.equippedCardCode === null
+    ).length;
+    const lines = AURAS.filter((a) => a.id !== "none").map(
+      (a) => `• **${a.name}** — ${a.tagline}`
+    );
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("Cosmetics · Living Auras & Glows")
+        .setDescription(
+          [
+            `Owned: **${scrolls}× Aura Scrolls** · **${orbs}× Swap Orbs** · **${storedAuras} Stored Auras**`,
+            "",
+            ...lines,
+            "",
+            "Apply: `k!aura [code] <aura>` (1× Aura Scroll or stored aura) · Remove: `k!aura [code] remove` (1× Swap Orb)",
+          ].join("\n")
+        ),
+    };
   }
+
+  // Allow `k!aura holographic` or `k!aura remove` targeting latest owned card automatically
+  if (code && !query) {
+    const directCard = getCardByCode(db, code);
+    if (!directCard || directCard.ownerId !== userId) {
+      const latest = getLatestCardForUser(db, userId);
+      if (latest) {
+        query = code.toLowerCase();
+        code = latest.card.code;
+      }
+    }
+  }
+
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
     return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
@@ -1784,6 +2863,8 @@ export function handleMultiBurnCommand(
   const isDupesMode =
     tokens.length === 1 &&
     ["dupes", "dupe", "duplicates", "low", "quick"].includes(tokens[0].toLowerCase());
+  const starBurnMatch =
+    tokens.length === 1 ? /^([1-3])(?:\*|★)$/.exec(tokens[0].toLowerCase()) : null;
 
   const state = getFullState(db, userId, now);
   let targetCards = state.cards.filter((c) =>
@@ -1797,6 +2878,22 @@ export function handleMultiBurnCommand(
       return errReply(
         "No Eligible 1★–2★ Duplicates",
         "You have no unequipped, unlocked 1★ or 2★ duplicate cards to melt. Your best copy of every character is always protected!"
+      );
+    }
+  } else if (starBurnMatch) {
+    const tier = Number(starBurnMatch[1]) as StarTier;
+    targetCards = state.cards.filter(
+      (c) =>
+        c.stars === tier &&
+        !c.isLocked &&
+        !c.isListedOnMarket &&
+        !c.frameInstanceId &&
+        !c.auraInstanceId
+    );
+    if (targetCards.length === 0) {
+      return errReply(
+        `No Eligible ${tier}★ Cards`,
+        `You have no unlocked, unequipped ${tier}★ cards to burn.`
       );
     }
   } else {
@@ -2012,15 +3109,26 @@ export function handleLeaderboardCommand(
 
 export function handleLeaderboardTabButton(
   db: KageraDatabase,
+  actorUserId: string,
   customId: string,
   now: number = Date.now()
-): DiscordCommandReply | null {
+): DiscordInteractiveButtonResult {
   const parts = customId.split(":");
-  if (parts.length !== 3 || parts[0] !== LEADERBOARD_TAB_PREFIX) return null;
-  const [, userId, rawCat] = parts;
+  if (parts.length !== 3 || parts[0] !== LEADERBOARD_TAB_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid leaderboard category." };
+  }
+  const [, ownerId, rawCat] = parts;
+  if (ownerId !== actorUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the player who opened this Leaderboard can switch its tabs.",
+    };
+  }
   const valid: LeaderboardCategory[] = ["effort", "mints", "gold", "streak", "cards"];
-  if (!valid.includes(rawCat as LeaderboardCategory)) return null;
-  return handleLeaderboardCommand(db, userId, rawCat as LeaderboardCategory, now);
+  if (!valid.includes(rawCat as LeaderboardCategory)) {
+    return { ok: false, ephemeralMessage: "Invalid leaderboard category." };
+  }
+  return { ok: true, reply: handleLeaderboardCommand(db, ownerId, rawCat as LeaderboardCategory, now) };
 }
 
 // ---------------------------------------------------------------------------

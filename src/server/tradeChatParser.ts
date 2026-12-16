@@ -286,9 +286,9 @@ function parseSingleSegment(
     return null;
   }
 
-  // 5. Card code check FIRST (so a card code like "52g" or "35t" takes priority over 52 gold / 35 tickets)
+  // 5. Card code check FIRST (so a card code like "52g", "35t", or "f-y" takes priority over 52 gold / 35 tickets)
   const bareCodeCandidate = stripCodeBrackets(seg);
-  if (/^[a-z0-9]{2,12}$/i.test(bareCodeCandidate)) {
+  if (/^[a-z0-9-]{2,16}$/i.test(bareCodeCandidate)) {
     const owned = findCodeInSet(ctx.ownedCardCodes, bareCodeCandidate);
     if (owned) {
       return { actions: [{ kind: "add_card", code: owned }] };

@@ -28,6 +28,7 @@ test("validateProxyTargetUrl blocks SSRF, loopback, metadata, non-http, and untr
     "https://evil.example.com/spoof.png",
     "https://user:pass@cdn.myanimelist.net/img.jpg",
     "https://myanimelist.net.evil.com/img.jpg",
+    "https://cdn.myanimelist.net:8443/img.jpg",
   ];
 
   for (const u of blockedUrls) {

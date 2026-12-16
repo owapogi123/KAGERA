@@ -1,4 +1,6 @@
 import { EmbedBuilder } from "discord.js";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { KageraDatabase } from "./db";
 import {
   type AnnouncementPingMode,
@@ -52,16 +54,42 @@ export function formatGuildSettingsSummary(settings: GuildSettings): string {
   ].join("\n");
 }
 
+export interface WelcomeRuntimeStatus {
+  memberIntentActive?: boolean;
+  systemChannelId?: string | null;
+  systemJoinMessagesEnabled?: boolean;
+}
+
 export function handleWelcomeStatusCommand(
   db: KageraDatabase,
-  guildId: string
+  guildId: string,
+  runtimeStatus?: WelcomeRuntimeStatus
 ): CommunityCommandReply {
   const settings = getGuildSettings(db, guildId);
+  const lines = [formatGuildSettingsSummary(settings)];
+
+  if (runtimeStatus) {
+    const modeLabel = runtimeStatus.memberIntentActive
+      ? "**Direct** (`Server Members Intent` active)"
+      : "**Fallback** (intercepts Discord join notices & forwards to `#welcome`)";
+    lines.push(`• **Join Trigger Mode:** ${modeLabel}`);
+
+    if (
+      runtimeStatus.systemJoinMessagesEnabled &&
+      runtimeStatus.systemChannelId &&
+      runtimeStatus.systemChannelId !== settings.welcomeChannelId
+    ) {
+      lines.push(
+        `• **Discord System Joins:** Active in <#${runtimeStatus.systemChannelId}> *(KAGERA auto-deletes them after posting to \`#welcome\`; turn off in Server Settings → Overview → System Messages once Server Members Intent is enabled)*`
+      );
+    }
+  }
+
   const embed = new EmbedBuilder()
     .setColor(COLOR_BONE)
     .setAuthor({ name: "✦ KAGERA // SERVER COMMUNITY CONFIG" })
     .setTitle("Welcome & Announcement Settings")
-    .setDescription(formatGuildSettingsSummary(settings))
+    .setDescription(lines.join("\n"))
     .setFooter({
       text: "Use /welcome test to preview the banner · /announce to broadcast news",
     });
@@ -97,9 +125,25 @@ export interface WelcomeTestOptions {
   memberCount: number;
   rulesChannelId?: string | null;
   arenaChannelId?: string | null;
+  announcementsChannelId?: string | null;
+  generalChannelId?: string | null;
   assignedRoleName?: string | null;
   allowRemoteAvatar?: boolean;
   now?: number;
+}
+
+const WELCOME_POSTER_PATH = path.resolve(process.cwd(), "public", "brand", "kagera-welcome-poster.jpg");
+let cachedWelcomePosterBuf: Buffer | null | undefined;
+
+async function loadBundledWelcomePoster(): Promise<Buffer | null> {
+  if (cachedWelcomePosterBuf !== undefined) return cachedWelcomePosterBuf;
+  try {
+    const buf = await fs.readFile(WELCOME_POSTER_PATH);
+    cachedWelcomePosterBuf = buf.byteLength > 0 ? buf : null;
+  } catch {
+    cachedWelcomePosterBuf = null;
+  }
+  return cachedWelcomePosterBuf;
 }
 
 export async function buildWelcomeMessagePayload(
@@ -107,15 +151,18 @@ export async function buildWelcomeMessagePayload(
   options: WelcomeTestOptions
 ): Promise<CommunityCommandReply> {
   const settings = getGuildSettings(db, options.guildId);
-  const filename = "kagera-welcome.png";
-  const buffer = await renderWelcomeCardPng({
-    displayName: options.displayName,
-    username: options.username,
-    guildName: options.guildName,
-    memberCount: options.memberCount,
-    avatarUrl: options.avatarUrl,
-    allowRemoteAvatar: options.allowRemoteAvatar,
-  });
+  const posterBuf = await loadBundledWelcomePoster();
+  const filename = posterBuf ? "kagera-welcome-poster.jpg" : "kagera-welcome.png";
+  const buffer =
+    posterBuf ??
+    (await renderWelcomeCardPng({
+      displayName: options.displayName,
+      username: options.username,
+      guildName: options.guildName,
+      memberCount: options.memberCount,
+      avatarUrl: options.avatarUrl,
+      allowRemoteAvatar: options.allowRemoteAvatar,
+    }));
 
   const { content, embed } = buildWelcomeEmbed({
     userId: options.userId,
@@ -124,7 +171,8 @@ export async function buildWelcomeMessagePayload(
     memberCount: options.memberCount,
     rulesChannelId: options.rulesChannelId,
     arenaChannelId: options.arenaChannelId,
-    announcementsChannelId: settings.announcementChannelId,
+    announcementsChannelId: settings.announcementChannelId ?? options.announcementsChannelId,
+    generalChannelId: options.generalChannelId,
     assignedRoleName: options.assignedRoleName,
     customWelcomeMessage: settings.welcomeMessage,
     bannerFilename: filename,

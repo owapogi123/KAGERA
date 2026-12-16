@@ -31,6 +31,7 @@ import {
   DAILY_COOLDOWN_MS,
   type DailyStipendPayout,
   DROP_COOLDOWN_MS,
+  type DustSlug,
   GEM_STORE_PACKS_MAP,
   type GemStorePackDef,
   GRAB_COOLDOWN_MS,
@@ -1199,6 +1200,33 @@ export function activateWishlistCharmTx(
   return { state: getFullState(db, userId, now), activeUntil };
 }
 
+export function isCardInOpenTrade(db: KageraDatabase, cardCode: string): boolean {
+  const clean = cardCode.trim().toLowerCase();
+  if (!clean) return false;
+  const openTrades = db
+    .prepare(
+      `SELECT initiator_cards_json, partner_cards_json
+       FROM trades WHERE status = 'open'`
+    )
+    .all() as { initiator_cards_json: string; partner_cards_json: string }[];
+
+  for (const row of openTrades) {
+    try {
+      const a = JSON.parse(row.initiator_cards_json) as unknown;
+      if (Array.isArray(a) && a.some((c) => typeof c === "string" && c.toLowerCase() === clean)) {
+        return true;
+      }
+      const b = JSON.parse(row.partner_cards_json) as unknown;
+      if (Array.isArray(b) && b.some((c) => typeof c === "string" && c.toLowerCase() === clean)) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed legacy JSON
+    }
+  }
+  return false;
+}
+
 export function burnCardsTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
@@ -1263,6 +1291,12 @@ export function burnCardsTx(
         throw new EconomyError(
           400,
           `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing before burning.`
+        );
+      }
+      if (isCardInOpenTrade(db, row.code)) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] is currently offered in an open trade. Cancel or remove it from the trade before burning.`
         );
       }
       if (row.frame_instance_id || row.aura_instance_id) {
@@ -1359,15 +1393,159 @@ export function upgradeCardStarTx(
   return { state, card };
 }
 
+export interface MaxUpgradeCardResult {
+  state: GachaState;
+  card: OwnedCard;
+  fromStars: StarTier;
+  toStars: StarTier;
+  stepsCompleted: number;
+  totalGold: number;
+  totalInk: number;
+  dustSpent: Partial<Record<DustSlug, number>>;
+}
+
+export function upgradeCardToMaxTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  cardCode: string,
+  now: number = Date.now()
+): MaxUpgradeCardResult {
+  const code = cardCode.trim();
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const row = db
+      .prepare(`SELECT code, character_id, stars FROM cards WHERE LOWER(code) = LOWER(?) AND owner_id = ?`)
+      .get(code, userId) as { code: string; character_id: string; stars: number } | undefined;
+
+    if (!row) {
+      throw new EconomyError(404, `Card [${code}] not found.`);
+    }
+    if (getCharacterById(row.character_id).limitedEdition?.hideStarsAndPrint) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is a Limited Edition card without star tiers and cannot be polished.`
+      );
+    }
+
+    const fromStars = row.stars as StarTier;
+    let currentStars = fromStars;
+    if (!getStarUpgradeCost(currentStars)) {
+      throw new EconomyError(400, `Card [${row.code}] is already at 5★ maximum quality.`);
+    }
+
+    let stepsCompleted = 0;
+    let totalGold = 0;
+    let totalInk = 0;
+    const dustSpent: Partial<Record<DustSlug, number>> = {};
+
+    while (currentStars < 5) {
+      const cost = getStarUpgradeCost(currentStars);
+      if (!cost) break;
+      const haveGold = getItemQty(db, userId, "gold");
+      const haveDust = getItemQty(db, userId, cost.dustSlug);
+      const haveInk = cost.inkEssence > 0 ? getItemQty(db, userId, "ink_essence") : 0;
+
+      if (haveGold < cost.gold || haveDust < cost.dustQty || haveInk < cost.inkEssence) {
+        if (stepsCompleted === 0) {
+          // Throw the exact helpful shortage message from the first missing material
+          if (haveGold < cost.gold) {
+            throw new EconomyError(400, `Not enough Gold (need ${cost.gold.toLocaleString()}, have ${haveGold.toLocaleString()}).`);
+          }
+          if (haveDust < cost.dustQty) {
+            throw new EconomyError(
+              400,
+              `Not enough ${cost.fromStars}★ Star Dust (need ${cost.dustQty}, have ${haveDust}).`
+            );
+          }
+          throw new EconomyError(400, `Not enough Ink Essence (need ${cost.inkEssence}, have ${haveInk}).`);
+        }
+        break;
+      }
+
+      consumeItemQty(db, userId, "gold", cost.gold, "Gold");
+      consumeItemQty(db, userId, cost.dustSlug, cost.dustQty, `${cost.fromStars}★ Star Dust`);
+      if (cost.inkEssence > 0) {
+        consumeItemQty(db, userId, "ink_essence", cost.inkEssence, "Ink / Essence");
+      }
+
+      totalGold += cost.gold;
+      totalInk += cost.inkEssence;
+      dustSpent[cost.dustSlug] = (dustSpent[cost.dustSlug] ?? 0) + cost.dustQty;
+      currentStars = cost.toStars;
+      stepsCompleted += 1;
+    }
+
+    db.prepare(`UPDATE cards SET stars = ? WHERE code = ? AND owner_id = ?`).run(
+      currentStars,
+      row.code,
+      userId
+    );
+
+    return {
+      actualCode: row.code,
+      fromStars,
+      toStars: currentStars,
+      stepsCompleted,
+      totalGold,
+      totalInk,
+      dustSpent,
+    };
+  });
+
+  const res = tx();
+  const state = getFullState(db, userId, now);
+  const card = state.cards.find((c) => c.code === res.actualCode)!;
+  return {
+    state,
+    card,
+    fromStars: res.fromStars,
+    toStars: res.toStars,
+    stepsCompleted: res.stepsCompleted,
+    totalGold: res.totalGold,
+    totalInk: res.totalInk,
+    dustSpent: res.dustSpent,
+  };
+}
+
+export const MAX_BULK_SHOP_PURCHASE_QTY = 500;
+
 export function purchaseShopItemTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   shopItemId: string,
-  now: number = Date.now()
-): { state: GachaState; createdInstanceId: string | null } {
+  now: number = Date.now(),
+  quantity: number = 1
+): {
+  state: GachaState;
+  createdInstanceId: string | null;
+  createdInstanceIds: string[];
+  quantity: number;
+} {
+  if (shopItemId.trim().toLowerCase().startsWith("craft_frame_")) {
+    throw new EconomyError(
+      403,
+      "Direct frame buying is disabled. Invoke Sumi-e Frame Relics via `k!shop frames` (`k!buy common` / `legendary` / `mythic`)."
+    );
+  }
   const item = SHOP_CATALOG_MAP[shopItemId];
   if (!item) {
     throw new EconomyError(404, "Shop item not found.");
+  }
+  if (item.reward.kind === "frame_instance") {
+    throw new EconomyError(
+      403,
+      "Direct frame buying is disabled. Invoke Sumi-e Frame Relics via `k!shop frames`."
+    );
+  }
+  const safeQty = Math.floor(quantity);
+  if (!Number.isFinite(quantity) || safeQty < 1) {
+    throw new EconomyError(400, "Purchase amount must be at least 1.");
+  }
+  if (safeQty > MAX_BULK_SHOP_PURCHASE_QTY) {
+    throw new EconomyError(
+      400,
+      `You can buy at most ${MAX_BULK_SHOP_PURCHASE_QTY.toLocaleString()}× in a single transaction.`
+    );
   }
 
   const tx = db.transaction(() => {
@@ -1375,47 +1553,81 @@ export function purchaseShopItemTx(
 
     for (const cost of item.costs) {
       const label = ITEM_CATALOG_MAP[cost.slug]?.name ?? cost.slug;
-      consumeItemQty(db, userId, cost.slug, cost.quantity, label);
+      consumeItemQty(db, userId, cost.slug, cost.quantity * safeQty, label);
     }
 
     if (item.reward.kind === "frame_instance") {
-      const instanceId = `frm_${crypto.randomBytes(6).toString("hex")}`;
-      db.prepare(
+      const insertCosmetic = db.prepare(
         `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
          VALUES (?, ?, 'frame', ?, ?)`
-      ).run(instanceId, userId, item.reward.presetId, now);
-      return instanceId;
+      );
+      const created: string[] = [];
+      for (let i = 0; i < safeQty; i++) {
+        const instanceId = `frm_${crypto.randomBytes(6).toString("hex")}`;
+        insertCosmetic.run(instanceId, userId, item.reward.presetId, now);
+        created.push(instanceId);
+      }
+      return created;
     }
 
-    addItemQty(db, userId, item.reward.slug, item.reward.quantity);
-    return null;
+    addItemQty(db, userId, item.reward.slug, item.reward.quantity * safeQty);
+    return [] as string[];
   });
 
-  const createdInstanceId = tx();
-  return { state: getFullState(db, userId, now), createdInstanceId };
+  const createdInstanceIds = tx();
+  return {
+    state: getFullState(db, userId, now),
+    createdInstanceId: createdInstanceIds[0] ?? null,
+    createdInstanceIds,
+    quantity: safeQty,
+  };
+}
+
+export interface VerifiedPaymentReceipt {
+  provider: "stripe" | "paypal" | "tebex" | "admin_grant";
+  receiptId: string;
 }
 
 export function purchaseGemPackTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   packId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  verifiedReceipt?: VerifiedPaymentReceipt
 ): { state: GachaState; pack: GemStorePackDef; orderId: string } {
+  if (
+    !verifiedReceipt ||
+    !verifiedReceipt.provider ||
+    typeof verifiedReceipt.receiptId !== "string" ||
+    !/^[a-zA-Z0-9._-]{6,120}$/.test(verifiedReceipt.receiptId.trim())
+  ) {
+    throw new EconomyError(
+      403,
+      "Unverified Gem checkout is disabled. Gems can only be granted through a verified payment provider receipt or earned in-game."
+    );
+  }
   const pack = GEM_STORE_PACKS_MAP[packId.trim()];
   if (!pack) {
     throw new EconomyError(404, "Gem pack not found.");
   }
 
+  const normalizedOrderId = `${verifiedReceipt.provider}:${verifiedReceipt.receiptId.trim()}`;
+
   const tx = db.transaction(() => {
     ensureUserExists(db, userId, now);
-    const orderId = `gem_${crypto.randomBytes(6).toString("hex")}`;
+    const existing = db
+      .prepare(`SELECT id FROM gem_orders WHERE id = ?`)
+      .get(normalizedOrderId);
+    if (existing) {
+      throw new EconomyError(409, "This payment receipt has already been redeemed.");
+    }
     db.prepare(
       `INSERT INTO gem_orders (id, user_id, pack_id, gems_granted, amount_usd_cents, currency, status, created_at)
        VALUES (?, ?, ?, ?, ?, 'USD', 'completed', ?)`
-    ).run(orderId, userId, pack.id, pack.gems, pack.priceUsdCents, now);
+    ).run(normalizedOrderId, userId, pack.id, pack.gems, pack.priceUsdCents, now);
 
     addItemQty(db, userId, "gems", pack.gems);
-    return orderId;
+    return normalizedOrderId;
   });
 
   const orderId = tx();

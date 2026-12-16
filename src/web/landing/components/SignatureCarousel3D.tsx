@@ -513,7 +513,7 @@ export function SignatureCarousel3D() {
               <div className="chamfer-lg relative overflow-hidden border-[2px] border-[#EFECE4] bg-[#0B0B0D]">
                 <div className="flex items-center justify-between border-b border-[#EFECE4]/20 px-5 py-3">
                   <span className="font-mono text-[10px] font-bold tracking-[0.26em] text-[#EFECE4] uppercase">
-                    OFFICIAL COMMERCIAL // 1920×1080 · 60FPS · PHONK/TRAP MIX
+                    OFFICIAL 3D COMMERCIAL // 1920×1080 · 60FPS · STUDIO MASTER
                   </span>
                   <button
                     type="button"
@@ -526,7 +526,7 @@ export function SignatureCarousel3D() {
                 </div>
                 <div className="aspect-video w-full bg-black">
                   <video
-                    src="/promo/kagera-promo-1080p60.mp4"
+                    src="/brand/kagera-3d-promo-discord.mp4"
                     controls
                     autoPlay
                     playsInline

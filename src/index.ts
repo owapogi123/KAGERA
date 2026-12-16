@@ -4,21 +4,27 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  type Guild,
   type GuildMember,
   type Interaction,
   type Message,
   MessageFlags,
+  MessageType,
   PermissionFlagsBits,
   REST,
   Routes,
+  SystemChannelFlagsBitField,
   type TextBasedChannel,
+  type User,
 } from "discord.js";
 import { getSharedKageraDatabase } from "./server/db";
 import {
   type AnnouncementPingMode,
   type AnnouncementStyle,
   buildJoinLogEmbed,
+  createJoinWelcomeDeduplicator,
   getGuildSettings,
+  shouldSuppressSystemJoinMessage,
 } from "./server/communityService";
 import {
   buildMissingPermissionsEmbed,
@@ -36,6 +42,19 @@ import {
   handleQuestsCommand,
 } from "./server/discordProgressionHandlers";
 import {
+  buildLevelUpAnnouncementPayload,
+  ensureGuildLevelRoles,
+  handleLevelsCommand,
+  handleRankCommand,
+  syncMemberMilestoneRole,
+} from "./server/discordLevelHandlers";
+import {
+  VOICE_XP_INTERVAL_MS,
+  awardChatXpTx,
+  awardVoiceXpTx,
+  getGuildLevelRoleMap,
+} from "./server/levelService";
+import {
   checkOrganizerPermissions,
   normalizeChannelSlug,
   organizeKageraServer,
@@ -50,17 +69,23 @@ import {
   resolveDiscordNetworkConfig,
 } from "./server/discordNetwork";
 import {
+  ALBUM_AUTOFILL_BUTTON_PREFIX,
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
+  COLLECTION_NAV_PREFIX,
   type CollectionSortMode,
+  DAILY_HUB_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
+  FRAME_DISMANTLE_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
+  JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   LOOKUP_SELECT_PREFIX,
   MINIGAME_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
+  RELIC_INVOKE_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
   type ReminderTarget,
   SHOP_TAB_PREFIX,
@@ -70,10 +95,12 @@ import {
   USEFRAME_BUTTON_PREFIX,
   VOTE_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
+  attachShopRelicsShowcaseGif,
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildReplyComponents,
   getEffectiveUserPrefix,
+  handleAlbumAutoFillButton,
   handleAuraCommand,
   handleBurnButton,
   handleBurnCommand,
@@ -81,15 +108,21 @@ import {
   handleCharInfoCommand,
   handleClaimButton,
   handleCollectionCommand,
+  handleCollectionNavButton,
   handleCooldownCommand,
   handleDailyCommand,
+  handleDailyHubButton,
   handleDropCommand,
   handleFrameCommand,
+  handleFrameDismantleButton,
+  handleFramesVaultCommand,
   handleGiveCommand,
   handleHelpCommand,
   handleHelpTabButton,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleInvokeFrameRelicCommand,
+  handleJobBoardAutoFillButton,
   handleJobBoardCommand,
   handleLeaderboardCommand,
   handleLeaderboardTabButton,
@@ -108,6 +141,7 @@ import {
   handleMultiBurnCommand,
   handlePrefixCommand,
   handlePrefixMessage,
+  handleRelicInvokeButton,
   handleReminderButton,
   handleRemindersCommand,
   handleResolveDropContest,
@@ -131,10 +165,12 @@ import {
   handleWorkCommand,
   handleWorkerInfoCommand,
   matchCharactersForWishlist,
+  parseBuyQueryWithQuantity,
   parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
 import { type LeaderboardCategory, setTradeMessageRef } from "./server/socialService";
+import { getFrameRelicById } from "./web/engine/frameGacha";
 import { CHARACTERS } from "./web/data/characters";
 import {
   collectDueRemindersTx,
@@ -145,6 +181,37 @@ import {
 const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
 const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
 const lastDropMessageEditAt = new Map<string, number>();
+
+// Per-user sliding-window anti-spam throttle (prevents macro flooding & race-condition abuse)
+const userActionRateBuckets = new Map<string, number[]>();
+const RATE_LIMIT_CLEANUP_INTERVAL = setInterval(() => {
+  const cutoff = Date.now() - 15_000;
+  for (const [key, stamps] of userActionRateBuckets) {
+    const fresh = stamps.filter((t) => t > cutoff);
+    if (fresh.length === 0) userActionRateBuckets.delete(key);
+    else userActionRateBuckets.set(key, fresh);
+  }
+}, 30_000);
+RATE_LIMIT_CLEANUP_INTERVAL.unref();
+
+function isUserRateLimited(
+  userId: string,
+  bucket: "prefix" | "component",
+  maxActions: number,
+  windowMs: number
+): boolean {
+  const key = `${bucket}:${userId}`;
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const fresh = (userActionRateBuckets.get(key) ?? []).filter((t) => t > cutoff);
+  if (fresh.length >= maxActions) {
+    userActionRateBuckets.set(key, fresh);
+    return true;
+  }
+  fresh.push(now);
+  userActionRateBuckets.set(key, fresh);
+  return false;
+}
 
 async function registerSlashCommands(
   token: string,
@@ -250,6 +317,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isButton()) {
+    if (
+      !interaction.customId.startsWith(`${CLAIM_BUTTON_PREFIX}:`) &&
+      isUserRateLimited(interaction.user.id, "component", 15, 10_000)
+    ) {
+      await interaction.reply({
+        content: "You're clicking too fast. Wait a few seconds and try again.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${QUEST_CLAIM_BUTTON_PREFIX}:`)) {
       const result = handleQuestClaimButton(db, interaction.user.id, interaction.customId);
       if (!result.ok || !result.reply) {
@@ -367,19 +445,48 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${RELIC_INVOKE_BUTTON_PREFIX}:`)) {
+      await interaction.deferReply();
+      const result = await handleRelicInvokeButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.editReply({
+          content: result.ephemeralMessage ?? "Unable to invoke frame relic.",
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${SHOP_TAB_PREFIX}:`)) {
-      const shopReply = handleShopTabButton(db, interaction.customId);
-      if (!shopReply) {
+      const shopResult = handleShopTabButton(db, interaction.user.id, interaction.customId);
+      if (!shopResult.ok || !shopResult.reply) {
         await interaction.reply({
-          content: "Invalid shop section.",
+          content: shopResult.ephemeralMessage ?? "Invalid shop section.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
-      await interaction.update({
-        embeds: [shopReply.embed],
-        components: buildReplyComponents(shopReply),
-      });
+      const tab = (interaction.customId.split(":")[2] ?? "gems") as ShopSectionTab;
+      if (tab === "frames") {
+        await interaction.deferUpdate();
+        const withGif = await attachShopRelicsShowcaseGif(shopResult.reply, tab);
+        await interaction.editReply({
+          embeds: [withGif.embed],
+          files: withGif.attachment ? [toDiscordAttachment(withGif.attachment)] : [],
+          components: buildReplyComponents(withGif),
+        });
+      } else {
+        await interaction.update({
+          embeds: [shopResult.reply.embed],
+          files: [],
+          attachments: [],
+          components: buildReplyComponents(shopResult.reply),
+        });
+      }
       return;
     }
 
@@ -400,49 +507,159 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     }
 
     if (interaction.customId.startsWith(`${LEADERBOARD_TAB_PREFIX}:`)) {
-      const lbReply = handleLeaderboardTabButton(db, interaction.customId);
-      if (!lbReply) {
+      const lbResult = handleLeaderboardTabButton(db, interaction.user.id, interaction.customId);
+      if (!lbResult.ok || !lbResult.reply) {
         await interaction.reply({
-          content: "Invalid leaderboard category.",
+          content: lbResult.ephemeralMessage ?? "Invalid leaderboard category.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
       await interaction.update({
-        embeds: [lbReply.embed],
-        components: buildReplyComponents(lbReply),
+        embeds: [lbResult.reply.embed],
+        components: buildReplyComponents(lbResult.reply),
       });
       return;
     }
 
     if (interaction.customId.startsWith(`${HELP_TAB_PREFIX}:`)) {
-      const helpReply = handleHelpTabButton(db, interaction.customId);
-      if (!helpReply) {
+      const helpResult = handleHelpTabButton(db, interaction.user.id, interaction.customId);
+      if (!helpResult.ok || !helpResult.reply) {
         await interaction.reply({
-          content: "Invalid help category.",
+          content: helpResult.ephemeralMessage ?? "Invalid help category.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
       await interaction.update({
-        embeds: [helpReply.embed],
-        components: buildReplyComponents(helpReply),
+        embeds: [helpResult.reply.embed],
+        components: buildReplyComponents(helpResult.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${DAILY_HUB_BUTTON_PREFIX}:`)) {
+      const action = interaction.customId.split(":")[2];
+      if (action === "drop") {
+        await interaction.deferReply();
+        const result = await handleDailyHubButton(db, interaction.user.id, interaction.customId);
+        if (!result.ok || !result.reply) {
+          await interaction.editReply({
+            content: result.ephemeralMessage ?? "Drop is currently on cooldown.",
+          });
+          return;
+        }
+        await interaction.editReply({
+          content: result.reply.content,
+          embeds: [result.reply.embed],
+          files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+          components: buildReplyComponents(result.reply),
+        });
+        return;
+      }
+
+      const result = await handleDailyHubButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Action is currently on cooldown.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (result.mode === "new_reply") {
+        await interaction.reply({
+          embeds: [result.reply.embed],
+          components: buildReplyComponents(result.reply),
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${COLLECTION_NAV_PREFIX}:`)) {
+      const result = handleCollectionNavButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to switch collection page.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${JOBBOARD_AUTOFILL_BUTTON_PREFIX}:`)) {
+      const result = handleJobBoardAutoFillButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to auto-fill Job Board.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${ALBUM_AUTOFILL_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleAlbumAutoFillButton(db, interaction.user.id, interaction.customId, {
+        ownerDisplayName: interaction.user.displayName ?? interaction.user.username,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to auto-fill album.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${FRAME_DISMANTLE_BUTTON_PREFIX}:`)) {
+      const result = handleFrameDismantleButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "No spare duplicate frames to dismantle.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
       });
       return;
     }
 
     if (interaction.customId.startsWith(`${INVENTORY_TAB_PREFIX}:`)) {
-      const invReply = handleInventoryTabButton(db, interaction.customId);
-      if (!invReply) {
+      const invResult = handleInventoryTabButton(db, interaction.user.id, interaction.customId);
+      if (!invResult.ok || !invResult.reply) {
         await interaction.reply({
-          content: "Invalid inventory tab.",
+          content: invResult.ephemeralMessage ?? "Invalid inventory tab.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
       await interaction.update({
-        embeds: [invReply.embed],
-        components: buildReplyComponents(invReply),
+        embeds: [invResult.reply.embed],
+        components: buildReplyComponents(invResult.reply),
       });
       return;
     }
@@ -598,6 +815,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     await interaction.reply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -644,6 +862,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     await interaction.editReply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
     });
     return;
   }
@@ -682,6 +901,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleCooldownCommand(db, userId);
     await interaction.reply({
       embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -835,6 +1055,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleJobBoardCommand(db, userId, args);
     await interaction.reply({
       embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -919,6 +1140,19 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       rawSection === "boosters"
         ? rawSection
         : "gems";
+    if (section === "frames") {
+      await interaction.deferReply();
+      const reply = await attachShopRelicsShowcaseGif(
+        handleShopCommand(db, userId, section),
+        section
+      );
+      await interaction.editReply({
+        embeds: [reply.embed],
+        files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+        components: buildReplyComponents(reply),
+      });
+      return;
+    }
     const reply = handleShopCommand(db, userId, section);
     await interaction.reply({
       embeds: [reply.embed],
@@ -940,7 +1174,24 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "buy") {
     const item = interaction.options.getString("item", true);
-    const reply = handleBuyCommand(db, userId, item);
+    const amount = interaction.options.getInteger("amount");
+    const parsedBuy = parseBuyQueryWithQuantity(item, amount);
+    if (getFrameRelicById(parsedBuy.itemQuery)) {
+      await interaction.deferReply();
+      const reply = await handleInvokeFrameRelicCommand(
+        db,
+        userId,
+        parsedBuy.itemQuery,
+        Date.now(),
+        parsedBuy.quantity
+      );
+      await interaction.editReply({
+        embeds: [reply.embed],
+        files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      });
+      return;
+    }
+    const reply = handleBuyCommand(db, userId, item, Date.now(), amount);
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
@@ -1169,7 +1420,19 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
     const sub = interaction.options.getSubcommand();
     if (sub === "status") {
-      const reply = handleWelcomeStatusCommand(db, interaction.guild.id);
+      const memberIntentActive = interaction.client.options.intents.has(
+        GatewayIntentBits.GuildMembers
+      );
+      const systemJoinMessagesEnabled =
+        Boolean(interaction.guild.systemChannelId) &&
+        !interaction.guild.systemChannelFlags.has(
+          SystemChannelFlagsBitField.Flags.SuppressJoinNotifications
+        );
+      const reply = handleWelcomeStatusCommand(db, interaction.guild.id, {
+        memberIntentActive,
+        systemChannelId: interaction.guild.systemChannelId,
+        systemJoinMessagesEnabled,
+      });
       await interaction.reply({ embeds: [reply.embed], flags: MessageFlags.Ephemeral });
       return;
     }
@@ -1228,6 +1491,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       const arenaCh = channels.find(
         (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "kagera-1"
       );
+      const announcementsCh = channels.find(
+        (c) =>
+          c.type === ChannelType.GuildText &&
+          ["announcements", "announcement", "news"].includes(normalizeChannelSlug(c.name))
+      );
+      const generalCh = channels.find(
+        (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "general"
+      );
       const settings = getGuildSettings(db, interaction.guild.id);
       const autoRole = settings.autoRoleId
         ? interaction.guild.roles.cache.get(settings.autoRoleId)
@@ -1243,6 +1514,8 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         memberCount: interaction.guild.memberCount || 1,
         rulesChannelId: rulesCh?.id ?? null,
         arenaChannelId: arenaCh?.id ?? null,
+        announcementsChannelId: announcementsCh?.id ?? null,
+        generalChannelId: generalCh?.id ?? null,
         assignedRoleName: autoRole?.name ?? null,
       });
 
@@ -1314,6 +1587,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     await interaction.editReply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "frames") {
+    const reply = handleFramesVaultCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
@@ -1337,58 +1621,167 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     });
     return;
   }
+
+  if (cmd === "rank") {
+    await interaction.deferReply();
+    const targetUser = interaction.options.getUser("user") ?? interaction.user;
+    const guildIdVal = interaction.guildId ?? "global";
+    const guildNameVal = interaction.guild?.name ?? "Kagera";
+    const targetMember = interaction.guild
+      ? interaction.guild.members.cache.get(targetUser.id) ??
+        (await interaction.guild.members.fetch(targetUser.id).catch(() => null))
+      : null;
+
+    const reply = await handleRankCommand(db, {
+      guildId: guildIdVal,
+      guildName: guildNameVal,
+      userId: targetUser.id,
+      displayName: targetMember?.displayName ?? targetUser.displayName ?? targetUser.username,
+      username: targetUser.username,
+      avatarUrl: targetUser.displayAvatarURL({ extension: "png", size: 256 }),
+    });
+
+    if (targetMember) {
+      const profileLevel = Number(
+        (
+          db
+            .prepare(`SELECT level FROM guild_member_xp WHERE guild_id = ? AND user_id = ?`)
+            .get(guildIdVal, targetUser.id) as { level?: number } | undefined
+        )?.level ?? 0
+      );
+      if (profileLevel >= 5) {
+        await syncMemberMilestoneRole(db, targetMember, profileLevel).catch(() => {});
+      }
+    }
+
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
+
+  if (cmd === "levels") {
+    await interaction.deferReply();
+    const reply = await handleLevelsCommand(db, {
+      guildId: interaction.guildId ?? "global",
+      guildName: interaction.guild?.name ?? "Kagera",
+      viewerUserId: userId,
+    });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
 }
 
-async function handleGuildMemberAdd(member: GuildMember): Promise<void> {
-  if (member.user.bot) return;
+const welcomeJoinDeduplicator = createJoinWelcomeDeduplicator(60_000);
+
+interface MemberJoinWelcomeResult {
+  welcomeChannelId: string | null;
+  welcomeDelivered: boolean;
+  deduplicated: boolean;
+}
+
+async function resolveGuildWelcomeChannel(
+  guild: Guild,
+  configuredChannelId: string | null
+): Promise<TextBasedChannel | null> {
+  if (configuredChannelId) {
+    const fetched = await guild.channels.fetch(configuredChannelId).catch(() => null);
+    if (fetched && fetched.isTextBased()) {
+      return fetched;
+    }
+  }
+
+  const findWelcomeSlug = (channels: Iterable<{ type: ChannelType; name: string; isTextBased: () => boolean }>) => {
+    for (const ch of channels) {
+      if (
+        ch.type === ChannelType.GuildText &&
+        ["welcome", "arrivals", "joins"].includes(normalizeChannelSlug(ch.name)) &&
+        ch.isTextBased()
+      ) {
+        return ch as unknown as TextBasedChannel;
+      }
+    }
+    return null;
+  };
+
+  const cached = findWelcomeSlug(guild.channels.cache.values());
+  if (cached) return cached;
+
+  const fetchedAll = await guild.channels.fetch().catch(() => null);
+  if (fetchedAll) {
+    const nonNull = [...fetchedAll.values()].filter(
+      (c): c is NonNullable<typeof c> => c !== null
+    );
+    return findWelcomeSlug(nonNull);
+  }
+
+  return null;
+}
+
+async function handleMemberJoinWelcome(params: {
+  guild: Guild;
+  user: User;
+  member?: GuildMember | null;
+}): Promise<MemberJoinWelcomeResult> {
+  const { guild, user } = params;
+  if (user.bot) {
+    return { welcomeChannelId: null, welcomeDelivered: false, deduplicated: false };
+  }
+
   const db = getSharedKageraDatabase();
-  const settings = getGuildSettings(db, member.guild.id);
-  if (!settings.welcomeEnabled) return;
+  const settings = getGuildSettings(db, guild.id);
+  if (!settings.welcomeEnabled) {
+    return { welcomeChannelId: null, welcomeDelivered: false, deduplicated: false };
+  }
+
+  // Resolve target #welcome channel (never defaults to #general)
+  const welcomeChannel = await resolveGuildWelcomeChannel(guild, settings.welcomeChannelId);
+  const welcomeChannelId = welcomeChannel?.id ?? null;
+
+  // Deduplicate so GuildMemberAdd + MessageType.UserJoin never double-welcome the same join
+  if (!welcomeJoinDeduplicator.tryClaim(guild.id, user.id)) {
+    return { welcomeChannelId, welcomeDelivered: false, deduplicated: true };
+  }
+
+  const member =
+    params.member ??
+    guild.members.cache.get(user.id) ??
+    (await guild.members.fetch(user.id).catch(() => null));
 
   // 1. Optional starter auto-role assignment (never blocks welcome banner if missing perms)
   let assignedRoleName: string | null = null;
   let autoRoleStatus = "Not configured";
   if (settings.autoRoleId) {
-    try {
-      const role =
-        member.guild.roles.cache.get(settings.autoRoleId) ??
-        (await member.guild.roles.fetch(settings.autoRoleId).catch(() => null));
-      if (role) {
-        await member.roles.add(role, "KAGERA auto-role on member join");
-        assignedRoleName = role.name;
-        autoRoleStatus = `Granted @${role.name}`;
-      } else {
-        autoRoleStatus = "Configured role not found";
+    if (!member) {
+      autoRoleStatus = "Skipped (member record unavailable)";
+    } else {
+      try {
+        const role =
+          guild.roles.cache.get(settings.autoRoleId) ??
+          (await guild.roles.fetch(settings.autoRoleId).catch(() => null));
+        if (role) {
+          await member.roles.add(role, "KAGERA auto-role on member join");
+          assignedRoleName = role.name;
+          autoRoleStatus = `Granted @${role.name}`;
+        } else {
+          autoRoleStatus = "Configured role not found";
+        }
+      } catch {
+        autoRoleStatus = "Skipped (bot needs Manage Roles above target role)";
       }
-    } catch {
-      autoRoleStatus = "Skipped (bot needs Manage Roles above target role)";
-    }
-  }
-
-  // 2. Resolve welcome channel (explicit setting -> auto-detect #welcome)
-  let welcomeChannel: TextBasedChannel | null = null;
-  if (settings.welcomeChannelId) {
-    const fetched = await member.guild.channels
-      .fetch(settings.welcomeChannelId)
-      .catch(() => null);
-    if (fetched && fetched.isTextBased()) {
-      welcomeChannel = fetched;
-    }
-  }
-  if (!welcomeChannel) {
-    const fallback = member.guild.channels.cache.find(
-      (c) =>
-        c.type === ChannelType.GuildText &&
-        ["welcome", "arrivals"].includes(normalizeChannelSlug(c.name))
-    );
-    if (fallback && fallback.isTextBased()) {
-      welcomeChannel = fallback;
     }
   }
 
   let welcomeDelivered = false;
   if (welcomeChannel && "send" in welcomeChannel) {
-    const channels = member.guild.channels.cache;
+    if (guild.channels.cache.size === 0) {
+      await guild.channels.fetch().catch(() => null);
+    }
+    const channels = guild.channels.cache;
     const rulesCh = channels.find(
       (c) =>
         c.type === ChannelType.GuildText &&
@@ -1397,54 +1790,109 @@ async function handleGuildMemberAdd(member: GuildMember): Promise<void> {
     const arenaCh = channels.find(
       (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "kagera-1"
     );
+    const announcementsCh = channels.find(
+      (c) =>
+        c.type === ChannelType.GuildText &&
+        ["announcements", "announcement", "news"].includes(normalizeChannelSlug(c.name))
+    );
+    const generalCh = channels.find(
+      (c) => c.type === ChannelType.GuildText && normalizeChannelSlug(c.name) === "general"
+    );
 
     const payload = await buildWelcomeMessagePayload(db, {
-      guildId: member.guild.id,
-      guildName: member.guild.name,
-      userId: member.id,
-      displayName: member.displayName || member.user.username,
-      username: member.user.username,
-      avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 256 }),
-      memberCount: member.guild.memberCount || 1,
+      guildId: guild.id,
+      guildName: guild.name,
+      userId: user.id,
+      displayName: member?.displayName || user.displayName || user.username,
+      username: user.username,
+      avatarUrl: user.displayAvatarURL({ extension: "png", size: 256 }),
+      memberCount: guild.memberCount || 1,
       rulesChannelId: rulesCh?.id ?? null,
       arenaChannelId: arenaCh?.id ?? null,
+      announcementsChannelId: announcementsCh?.id ?? null,
+      generalChannelId: generalCh?.id ?? null,
       assignedRoleName,
     });
 
-    await welcomeChannel.send({
-      content: payload.content,
-      embeds: [payload.embed],
-      files: payload.attachment ? [toDiscordAttachment(payload.attachment)] : [],
-      allowedMentions: { users: [member.id] },
-    });
-    welcomeDelivered = true;
+    try {
+      await welcomeChannel.send({
+        content: payload.content,
+        embeds: [payload.embed],
+        files: payload.attachment ? [toDiscordAttachment(payload.attachment)] : [],
+        allowedMentions: { users: [user.id] },
+      });
+      welcomeDelivered = true;
+    } catch (err) {
+      welcomeJoinDeduplicator.release(guild.id, user.id);
+      throw err;
+    }
+  } else {
+    welcomeJoinDeduplicator.release(guild.id, user.id);
   }
 
   // 3. Optional staff join audit log in #bot-logs
   if (settings.logsChannelId) {
-    const logsCh = await member.guild.channels.fetch(settings.logsChannelId).catch(() => null);
+    const logsCh = await guild.channels.fetch(settings.logsChannelId).catch(() => null);
     if (logsCh && logsCh.isTextBased() && "send" in logsCh) {
       await logsCh
         .send({
           embeds: [
             buildJoinLogEmbed({
-              userId: member.id,
-              username: member.user.username,
-              displayName: member.displayName || member.user.username,
-              accountCreatedAtMs: member.user.createdTimestamp,
-              memberCount: member.guild.memberCount || 1,
+              userId: user.id,
+              username: user.username,
+              displayName: member?.displayName || user.displayName || user.username,
+              accountCreatedAtMs: user.createdTimestamp,
+              memberCount: guild.memberCount || 1,
               autoRoleStatus,
               welcomeDelivered,
-              avatarUrl: member.user.displayAvatarURL({ size: 128 }),
+              avatarUrl: user.displayAvatarURL({ size: 128 }),
             }),
           ],
         })
         .catch(() => {});
     }
   }
+
+  return { welcomeChannelId, welcomeDelivered, deduplicated: false };
+}
+
+async function handleGuildMemberAdd(member: GuildMember): Promise<void> {
+  await handleMemberJoinWelcome({
+    guild: member.guild,
+    user: member.user,
+    member,
+  });
 }
 
 async function handleMessageCreate(message: Message): Promise<void> {
+  // Intercept Discord's native join messages (e.g. posted in #general):
+  // 1) Automatically deliver the KAGERA welcome notification in #welcome mentioning the player
+  //    (even when Server Members Intent is disabled in Discord Developer Portal).
+  // 2) Delete the default system join message if it was posted outside #welcome (such as #general).
+  if (message.type === MessageType.UserJoin) {
+    if (message.inGuild() && !message.author.bot) {
+      try {
+        const result = await handleMemberJoinWelcome({
+          guild: message.guild,
+          user: message.author,
+          member: message.member,
+        });
+        if (
+          shouldSuppressSystemJoinMessage({
+            messageChannelId: message.channelId,
+            welcomeChannelId: result.welcomeChannelId,
+            welcomeHandled: result.welcomeDelivered || result.deduplicated,
+          })
+        ) {
+          await message.delete().catch(() => {});
+        }
+      } catch (err) {
+        console.error("Error handling Discord system join message welcome:", err);
+      }
+    }
+    return;
+  }
+
   if (message.author.bot || message.webhookId) return;
 
   // Auto-forum behavior in #suggestions: add upvote/downvote reactions and open a discussion thread
@@ -1472,7 +1920,61 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
 
   const db = getSharedKageraDatabase();
+
+  // Award Chat XP for active guild messages (60s anti-spam cooldown per member)
+  if (message.inGuild()) {
+    try {
+      const xpRes = awardChatXpTx(db, message.guildId, message.author.id, {
+        content: message.content,
+      });
+      if (xpRes.awarded && xpRes.leveledUp) {
+        let assignedRoleId: string | null = null;
+        if (message.member) {
+          await syncMemberMilestoneRole(db, message.member, xpRes.newLevel).catch(() => {});
+          if (xpRes.newlyUnlockedMilestone) {
+            assignedRoleId =
+              getGuildLevelRoleMap(db, message.guildId).get(xpRes.newlyUnlockedMilestone.level) ??
+              null;
+          }
+        }
+        const levelUpPayload = await buildLevelUpAnnouncementPayload({
+          userId: message.author.id,
+          displayName:
+            message.member?.displayName ?? message.author.displayName ?? message.author.username,
+          username: message.author.username,
+          previousLevel: xpRes.previousLevel,
+          newLevel: xpRes.newLevel,
+          unlockedMilestone: xpRes.newlyUnlockedMilestone,
+          assignedRoleId,
+          source: "chat",
+          avatarUrl: message.author.displayAvatarURL({ extension: "png", size: 256 }),
+        });
+        if ("send" in message.channel) {
+          await message.channel
+            .send({
+              content: levelUpPayload.content,
+              embeds: [levelUpPayload.embed],
+              files: [toDiscordAttachment(levelUpPayload.attachment)],
+              allowedMentions: { users: [message.author.id] },
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error("Error awarding KAGERA chat XP:", err);
+    }
+  }
+
   const parsed = parsePrefixCommandForUser(db, message.author.id, message.content);
+  if (parsed && isUserRateLimited(message.author.id, "prefix", 10, 10_000)) {
+    await message
+      .reply({
+        content: "Slow down — too many commands in a few seconds.",
+        allowedMentions: { repliedUser: false },
+      })
+      .catch(() => {});
+    return;
+  }
   if (!parsed) {
     // Karuta-style live trade chat: allow active trade participants to type card codes or inventory items directly
     const liveTrade = handleLiveTradeChatMessage(
@@ -1529,7 +2031,12 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
 
   if (
-    (parsed.command === "drop" || parsed.command === "view") &&
+    (parsed.command === "drop" ||
+      parsed.command === "view" ||
+      parsed.command === "album" ||
+      parsed.command === "shop" ||
+      parsed.command === "rank" ||
+      parsed.command === "levels") &&
     "sendTyping" in message.channel &&
     typeof message.channel.sendTyping === "function"
   ) {
@@ -1539,8 +2046,9 @@ async function handleMessageCreate(message: Message): Promise<void> {
   recordReminderChannel(db, message.author.id, message.channelId);
 
   let targetDisplayName: string | undefined;
+  let targetUsername: string | undefined;
   let targetAvatarUrl: string | null | undefined;
-  if (parsed.command === "userinfo") {
+  if (parsed.command === "userinfo" || parsed.command === "rank") {
     const targetId = parsed.targetUserId ?? message.author.id;
     let resolvedUser =
       targetId === message.author.id
@@ -1550,14 +2058,25 @@ async function handleMessageCreate(message: Message): Promise<void> {
       resolvedUser = await message.client.users.fetch(targetId).catch(() => undefined);
     }
     if (resolvedUser) {
-      targetDisplayName = resolvedUser.displayName ?? resolvedUser.username;
-      targetAvatarUrl = resolvedUser.displayAvatarURL({ size: 256 });
+      const targetMember = message.inGuild()
+        ? message.guild.members.cache.get(resolvedUser.id)
+        : undefined;
+      targetDisplayName = targetMember?.displayName ?? resolvedUser.displayName ?? resolvedUser.username;
+      targetUsername = resolvedUser.username;
+      targetAvatarUrl = resolvedUser.displayAvatarURL({ extension: "png", size: 256 });
     }
+  } else if (parsed.command === "album") {
+    const mentioned = message.mentions.users.first();
+    const albumOwner = mentioned ?? message.author;
+    targetDisplayName = albumOwner.displayName ?? albumOwner.username;
   }
 
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
+    guildId: message.guildId ?? "global",
+    guildName: message.guild?.name ?? "Kagera",
     targetDisplayName,
+    targetUsername,
     targetAvatarUrl,
   });
   if (!reply) return;
@@ -1599,13 +2118,16 @@ async function main(): Promise<void> {
   };
 
   let reminderTimer: NodeJS.Timeout | null = null;
+  let voiceXpTimer: NodeJS.Timeout | null = null;
   let pollingReminders = false;
+  let pollingVoiceXp = false;
 
   const createBotClient = (includeGuildMembersIntent: boolean): Client => {
     const intents = [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
+      GatewayIntentBits.GuildVoiceStates,
     ];
     if (includeGuildMembersIntent) {
       intents.push(GatewayIntentBits.GuildMembers);
@@ -1656,20 +2178,106 @@ async function main(): Promise<void> {
       }
     };
 
+    const dispatchVoiceCallXp = async () => {
+      if (pollingVoiceXp) return;
+      pollingVoiceXp = true;
+      try {
+        for (const guild of nextClient.guilds.cache.values()) {
+          // Group active non-bot un-deafened members by voice channel (excluding AFK channel)
+          const channelActiveMembers = new Map<string, GuildMember[]>();
+          for (const vs of guild.voiceStates.cache.values()) {
+            const channelId = vs.channelId;
+            if (!channelId || channelId === guild.afkChannelId) continue;
+            if (vs.deaf || vs.selfDeaf) continue;
+            const member =
+              vs.member ?? (await guild.members.fetch(vs.id).catch(() => null));
+            if (!member || member.user.bot) continue;
+            const list = channelActiveMembers.get(channelId) ?? [];
+            list.push(member);
+            channelActiveMembers.set(channelId, list);
+          }
+
+          for (const [channelId, members] of channelActiveMembers.entries()) {
+            const activeHumans = members.length;
+            const voiceCh = guild.channels.cache.get(channelId);
+            for (const member of members) {
+              const xpRes = awardVoiceXpTx(db, guild.id, member.id, {
+                minutes: 1,
+                activeHumansInChannel: activeHumans,
+              });
+              if (!xpRes.awarded || !xpRes.leveledUp) continue;
+
+              await syncMemberMilestoneRole(db, member, xpRes.newLevel).catch(() => {});
+              const assignedRoleId = xpRes.newlyUnlockedMilestone
+                ? (getGuildLevelRoleMap(db, guild.id).get(xpRes.newlyUnlockedMilestone.level) ??
+                  null)
+                : null;
+
+              const levelUpPayload = await buildLevelUpAnnouncementPayload({
+                userId: member.id,
+                displayName: member.displayName ?? member.user.displayName ?? member.user.username,
+                username: member.user.username,
+                previousLevel: xpRes.previousLevel,
+                newLevel: xpRes.newLevel,
+                unlockedMilestone: xpRes.newlyUnlockedMilestone,
+                assignedRoleId,
+                source: "voice",
+                avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 256 }),
+              });
+
+              // Announce in voice channel's built-in text chat, else #bot-commands or #general
+              const fallbackCh = guild.channels.cache.find(
+                (c) =>
+                  c.type === ChannelType.GuildText &&
+                  ["bot-commands", "general"].includes(normalizeChannelSlug(c.name))
+              );
+              const targetCh =
+                voiceCh && voiceCh.isTextBased() && "send" in voiceCh
+                  ? voiceCh
+                  : fallbackCh && fallbackCh.isTextBased() && "send" in fallbackCh
+                    ? fallbackCh
+                    : null;
+
+              if (targetCh) {
+                await targetCh
+                  .send({
+                    content: levelUpPayload.content,
+                    embeds: [levelUpPayload.embed],
+                    files: [toDiscordAttachment(levelUpPayload.attachment)],
+                    allowedMentions: { users: [member.id] },
+                  })
+                  .catch(() => {});
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.error("Error dispatching KAGERA voice XP:", err);
+      } finally {
+        pollingVoiceXp = false;
+      }
+    };
+
     nextClient.once(Events.ClientReady, async (readyClient) => {
       console.log(
-        `KAGERA Discord bot online as ${readyClient.user.tag} (Auto-Welcome intent: ${
-          includeGuildMembersIntent ? "ACTIVE" : "DISABLED"
-        })`
+        `KAGERA Discord bot online as ${readyClient.user.tag} (Auto-Welcome: ${
+          includeGuildMembersIntent ? "ACTIVE (GuildMembers intent)" : "ACTIVE (System-Join fallback)"
+        }, Voice XP: ACTIVE)`
       );
       try {
         await registerSlashCommands(token, readyClient.application.id, guildId, restOptions);
       } catch (err) {
         console.error("Failed to register KAGERA slash commands:", err);
       }
+      for (const guild of readyClient.guilds.cache.values()) {
+        await ensureGuildLevelRoles(db, guild).catch(() => {});
+      }
       reminderTimer = setInterval(() => {
         void dispatchDueReminders();
       }, 10_000);
+      voiceXpTimer = setInterval(() => {
+        void dispatchVoiceCallXp();
+      }, VOICE_XP_INTERVAL_MS);
       void dispatchDueReminders();
     });
 
@@ -1729,6 +2337,10 @@ async function main(): Promise<void> {
       clearInterval(reminderTimer);
       reminderTimer = null;
     }
+    if (voiceXpTimer) {
+      clearInterval(voiceXpTimer);
+      voiceXpTimer = null;
+    }
     for (const contest of activeDropContests.values()) {
       clearTimeout(contest.timer);
     }
@@ -1769,8 +2381,10 @@ async function main(): Promise<void> {
         [
           "",
           "[KAGERA] Server Members Intent is not enabled yet in Discord Developer Portal.",
-          "  -> To enable automatic player join welcome cards & auto-roles:",
-          "     Discord Developer Portal -> Your App -> Bot -> Privileged Gateway Intents -> Enable 'Server Members Intent'.",
+          "  -> Auto-Welcome is still ACTIVE via System-Join fallback (intercepts join notices, posts to #welcome, cleans #general).",
+          "  -> For direct GuildMemberAdd without Discord system messages:",
+          "     1) Discord Developer Portal -> Your App -> Bot -> Privileged Gateway Intents -> Enable 'Server Members Intent'.",
+          "     2) Server Settings -> Overview -> System Messages -> Turn OFF 'Send a random welcome message when someone joins'.",
           "  -> Continuing startup now with all slash commands (/announce, /setup-server, /welcome test, /drop, etc.)...",
           "",
         ].join("\n")

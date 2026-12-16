@@ -1,5 +1,7 @@
 ﻿node_modules/
+dist/
 .env
 *.db
 *.db-wal
 *.db-shm
+public/brand/kagera-3d-promo-1080p60.mp4

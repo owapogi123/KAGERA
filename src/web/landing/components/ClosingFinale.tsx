@@ -162,6 +162,12 @@ export function ClosingFinale({ onOpenInvite }: ClosingFinaleProps) {
             <a href="#commands" className="transition-colors hover:text-[#EFECE4]">
               04 ATLAS
             </a>
+            <a href="/terms" className="transition-colors hover:text-[#EFECE4]">
+              TERMS
+            </a>
+            <a href="/privacy" className="transition-colors hover:text-[#EFECE4]">
+              PRIVACY
+            </a>
             <a
               href={DEFAULT_DISCORD_SERVER_INVITE}
               target="_blank"

@@ -6,8 +6,10 @@ import {
   buildAnnouncementPayload,
   buildJoinLogEmbed,
   buildWelcomeEmbed,
+  createJoinWelcomeDeduplicator,
   getGuildSettings,
   sanitizeAnnouncementImageUrl,
+  shouldSuppressSystemJoinMessage,
   upsertGuildSettings,
 } from "./communityService";
 import {
@@ -28,6 +30,7 @@ import {
   WELCOME_CARD_W,
   renderWelcomeCardPng,
 } from "./welcomeCardRenderer";
+import { renderPrivacyPolicyHtml, renderTermsOfServiceHtml } from "./legalPages";
 
 function readPngDimensions(buf: Buffer): { width: number; height: number } {
   assert.equal(buf[0], 0x89);
@@ -189,8 +192,8 @@ test("renderWelcomeCardPng produces exact 1024x380 PNG banner and buildWelcomeMe
     allowRemoteAvatar: false,
   });
   assert.ok(payload.attachment);
-  assert.equal(payload.attachment.filename, "kagera-welcome.png");
-  assert.equal(payload.embed.toJSON().image?.url, "attachment://kagera-welcome.png");
+  assert.equal(payload.attachment.filename, "kagera-welcome-poster.jpg");
+  assert.equal(payload.embed.toJSON().image?.url, "attachment://kagera-welcome-poster.jpg");
   assert.match(payload.embed.toJSON().description ?? "", /Collector #7/);
   assert.match(payload.embed.toJSON().description ?? "", /@Collector/);
 
@@ -226,4 +229,86 @@ test("serverOrganizer blueprints cover all 5 categories, 5 roles, and match exis
   assert.equal(normalizeChannelSlug("✦-welcome"), "welcome");
   assert.equal(normalizeChannelSlug("kagera-10"), "kagera-10");
   assert.equal(normalizeChannelSlug("rules-and-info"), "rules-and-info");
+});
+
+test("join welcome deduplicator prevents double welcomes and system join suppression protects #general", () => {
+  const dedup = createJoinWelcomeDeduplicator(60_000);
+  const guildA = "1579637612216590439";
+  const user1 = "111222333";
+  const user2 = "444555666";
+
+  // First event claims the join; duplicate within TTL is ignored
+  assert.equal(dedup.tryClaim(guildA, user1, 1_000), true);
+  assert.equal(dedup.tryClaim(guildA, user1, 2_500), false);
+  // Different user or guild is unaffected
+  assert.equal(dedup.tryClaim(guildA, user2, 2_500), true);
+  assert.equal(dedup.tryClaim("other-guild", user1, 2_500), true);
+  // Expired entry can be claimed again
+  assert.equal(dedup.tryClaim(guildA, user1, 61_001), true);
+  // Releasing on send failure allows immediate fallback retry
+  dedup.release(guildA, user1);
+  assert.equal(dedup.tryClaim(guildA, user1, 61_002), true);
+
+  // Suppress Discord's native join message when posted in #general after #welcome handled it
+  assert.equal(
+    shouldSuppressSystemJoinMessage({
+      messageChannelId: "general-id",
+      welcomeChannelId: "welcome-id",
+      welcomeHandled: true,
+    }),
+    true
+  );
+  // Do NOT delete if the system message is already in #welcome or if welcome wasn't delivered
+  assert.equal(
+    shouldSuppressSystemJoinMessage({
+      messageChannelId: "welcome-id",
+      welcomeChannelId: "welcome-id",
+      welcomeHandled: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSuppressSystemJoinMessage({
+      messageChannelId: "general-id",
+      welcomeChannelId: "welcome-id",
+      welcomeHandled: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSuppressSystemJoinMessage({
+      messageChannelId: "general-id",
+      welcomeChannelId: null,
+      welcomeHandled: true,
+    }),
+    false
+  );
+
+  // /welcome status surfaces runtime trigger mode and Discord system join warning
+  const db = openKageraDatabase(":memory:");
+  upsertGuildSettings(db, guildA, { welcomeChannelId: "welcome-id" });
+  const status = handleWelcomeStatusCommand(db, guildA, {
+    memberIntentActive: false,
+    systemChannelId: "general-id",
+    systemJoinMessagesEnabled: true,
+  });
+  const desc = status.embed.toJSON().description ?? "";
+  assert.match(desc, /Fallback/);
+  assert.match(desc, /<#general-id>/);
+  db.close();
+});
+
+test("legal pages render complete standalone HTML for Terms of Service and Privacy Policy", () => {
+  const tosHtml = renderTermsOfServiceHtml();
+  const privacyHtml = renderPrivacyPolicyHtml();
+
+  assert.match(tosHtml, /<!doctype html>/i);
+  assert.match(tosHtml, /Terms of Service/);
+  assert.match(tosHtml, /KAGERA/);
+  assert.match(tosHtml, /discord\.gg\/cZZAWqbHS/);
+
+  assert.match(privacyHtml, /<!doctype html>/i);
+  assert.match(privacyHtml, /Privacy Policy/);
+  assert.match(privacyHtml, /Data Retention &amp; Deletion Requests/);
+  assert.match(privacyHtml, /discord\.gg\/cZZAWqbHS/);
 });

@@ -112,7 +112,11 @@ export async function loadSafeNodeImage(rawUrl: string): Promise<LoadedNodeArtwo
   let buffer: Buffer | null = null;
 
   try {
-    if (trimmed.startsWith("/portraits/") || trimmed.startsWith("/assets/")) {
+    if (
+      trimmed.startsWith("/portraits/") ||
+      trimmed.startsWith("/assets/") ||
+      trimmed.startsWith("/brand/")
+    ) {
       const relative = trimmed.replace(/^\/+/, "");
       const resolved = path.resolve(PUBLIC_DIR, relative);
       if (!resolved.startsWith(PUBLIC_DIR + path.sep)) {
@@ -200,7 +204,7 @@ async function fetchJikanCharacterArt(name: string): Promise<string | null> {
       data?: Array<{ images?: { jpg?: { image_url?: string }; webp?: { image_url?: string } } }>;
     };
     const first = json.data?.[0];
-    const url = first?.images?.webp?.image_url || first?.images?.jpg?.image_url || "";
+    const url = first?.images?.jpg?.image_url || first?.images?.webp?.image_url || "";
     if (!url || /questionmark/i.test(url)) return null;
     return validateProxyTargetUrl(url).ok ? url : null;
   } catch {
@@ -211,7 +215,7 @@ async function fetchJikanCharacterArt(name: string): Promise<string | null> {
 /**
  * Resolves the character's artwork URL & saved crop/focus for server-side rendering.
  * Priority: per-card customPortraitUrl -> user/shared SQLite roster_art -> bundled local portrait
- * -> live zero-AI multi-source lookup (AniList + Jikan MAL), persisted to kagera.db when found.
+ * -> live zero-AI multi-source lookup (AniList + Jikan MAL), persisted to kagera.db when verified loadable.
  */
 export async function resolveAndLoadServerCardArtwork(
   db: KageraDatabase,
@@ -223,21 +227,32 @@ export async function resolveAndLoadServerCardArtwork(
 ): Promise<{ artwork: LoadedNodeArtwork | null; crop: ArtCropConfig; effectiveUrl: string }> {
   const crop = resolveCharacterArtCrop(characterId, rosterArtCrops) ?? { ...DEFAULT_ART_CROP };
   let effectiveUrl = resolveCharacterArtUrl(characterId, rosterArtUrls, customPortraitUrl);
+  let artwork = effectiveUrl ? await loadSafeNodeImage(effectiveUrl) : null;
 
-  if (!effectiveUrl && options.allowRemoteAutoFetch !== false) {
+  if (!artwork && options.allowRemoteAutoFetch !== false) {
     const char = getCharacterById(characterId);
-    const fetched =
-      (await fetchAniListCharacterArt(char.name)) ?? (await fetchJikanCharacterArt(char.name));
-    if (fetched) {
-      effectiveUrl = fetched;
-      try {
-        updateRosterArtTx(db, DEFAULT_PLAYER_ID, characterId, fetched);
-      } catch {
-        // Non-fatal cache write failure
+    const candidates: Array<() => Promise<string | null>> = [
+      () => fetchAniListCharacterArt(char.name),
+      () => fetchJikanCharacterArt(char.name),
+      () => fetchJikanCharacterArt(`${char.name} ${char.series}`),
+    ];
+
+    for (const fetchCandidate of candidates) {
+      const candidateUrl = await fetchCandidate();
+      if (!candidateUrl || candidateUrl === effectiveUrl) continue;
+      const loaded = await loadSafeNodeImage(candidateUrl);
+      if (loaded) {
+        effectiveUrl = candidateUrl;
+        artwork = loaded;
+        try {
+          updateRosterArtTx(db, DEFAULT_PLAYER_ID, characterId, candidateUrl);
+        } catch {
+          // Non-fatal cache write failure
+        }
+        break;
       }
     }
   }
 
-  const artwork = effectiveUrl ? await loadSafeNodeImage(effectiveUrl) : null;
   return { artwork, crop, effectiveUrl };
 }

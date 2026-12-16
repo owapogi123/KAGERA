@@ -23,6 +23,7 @@ import {
   autoFillJobBoardTx,
   buyMarketListingTx,
   cancelMarketListingTx,
+  cancelTradeTx,
   confirmTradeTx,
   createTradeTx,
   getActiveMarketListings,
@@ -324,37 +325,48 @@ test("Discord Shop, Buy, Multi-Burn Dupes confirmation, and Leaderboards work en
   const alice = "888888888888888888";
   const codes = seedPlayerWithCards(db, alice, 3, now);
 
-  // Shop defaults to real-money Gem Store (USD), with 5 tabs: Gems ($), Ink & Tickets, Frames, Vials & Orbs, Boosters
+  // Shop defaults to Gem Store, with 5 owner-locked tabs: Gems ($), Ink & Tickets, Frames, Vials & Orbs, Boosters
   const shopReply = await handlePrefixMessage(db, alice, "k!shop", { now });
   assert.ok(shopReply);
-  assert.match(shopReply.embed.toJSON().title ?? "", /Shop · Gem Store \(USD\)/);
+  assert.match(shopReply.embed.toJSON().title ?? "", /Shop · Gem Store/);
   assert.equal(shopReply.buttons?.length, 5);
 
-  const gemShopTab = handleShopTabButton(db, shopReply.buttons![1].customId, now);
-  assert.ok(gemShopTab);
-  assert.match(gemShopTab.embed.toJSON().title ?? "", /Ink & Tickets/);
+  // Security: stranger cannot switch alice's Shop tabs
+  const strangerShop = handleShopTabButton(db, "777777777777777777", shopReply.buttons![1].customId, now);
+  assert.equal(strangerShop.ok, false);
 
-  const framesTab = handleShopTabButton(db, shopReply.buttons![2].customId, now);
-  assert.ok(framesTab);
-  assert.match(framesTab.embed.toJSON().title ?? "", /Frames \(Gems\)/);
-  assert.match(framesTab.embed.toJSON().description ?? "", /60 Gems/);
+  const gemShopTabRes = handleShopTabButton(db, alice, shopReply.buttons![1].customId, now);
+  assert.equal(gemShopTabRes.ok, true);
+  assert.match(gemShopTabRes.reply!.embed.toJSON().title ?? "", /Ink & Tickets/);
 
-  // Buying a Gem Pack in Discord returns a real-money USD checkout embed (never credits free Gems)
+  const framesTabRes = handleShopTabButton(db, alice, shopReply.buttons![2].customId, now);
+  assert.equal(framesTabRes.ok, true);
+  assert.match(framesTabRes.reply!.embed.toJSON().title ?? "", /Celestial Frame Relics/);
+  assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /450 Gold/);
+  assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /150 Gems/);
+  assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /290 Gems/);
+
+  // Buying a Gem Pack in Discord never credits free Gems
   const gemBuyReply = await handlePrefixMessage(db, alice, "k!buy gem_pack_starter", { now });
   assert.ok(gemBuyReply);
-  assert.match(gemBuyReply.embed.toJSON().title ?? "", /Gem Checkout/);
+  assert.match(gemBuyReply.embed.toJSON().title ?? "", /Gem Store/);
   assert.equal(getFullState(db, alice, now).inventory.gems, 0);
 
-  // Buying Ink Essence or a Collector Frame without Gems fails cleanly
+  // Buying Ink Essence without Gems fails cleanly; direct frame bypass is strictly blocked!
   const inkNoGems = await handlePrefixMessage(db, alice, "k!buy ink", { now });
   assert.ok(inkNoGems);
   assert.equal(inkNoGems.ephemeral, true);
   assert.match(inkNoGems.embed.toJSON().description ?? "", /Gems/i);
 
-  const frameNoGems = await handlePrefixMessage(db, alice, "k!buy obsidian", { now });
-  assert.ok(frameNoGems);
-  assert.equal(frameNoGems.ephemeral, true);
-  assert.match(frameNoGems.embed.toJSON().description ?? "", /Gems/i);
+  const frameDirectBypass = await handlePrefixMessage(db, alice, "k!buy craft_frame_sig_toji", { now });
+  assert.ok(frameDirectBypass);
+  assert.equal(frameDirectBypass.ephemeral, true);
+  assert.match(frameDirectBypass.embed.toJSON().title ?? "", /Relics Required/);
+
+  const frameNameBypass = await handlePrefixMessage(db, alice, "k!buy obsidian", { now });
+  assert.ok(frameNameBypass);
+  assert.equal(frameNameBypass.ephemeral, true);
+  assert.match(frameNameBypass.embed.toJSON().title ?? "", /Relics Required/);
 
   // Buying Drop Pass with earned Gold succeeds
   const buyReply = await handlePrefixMessage(db, alice, "k!buy drop_pass", { now });
@@ -372,15 +384,92 @@ test("Discord Shop, Buy, Multi-Burn Dupes confirmation, and Leaderboards work en
   assert.match(confirmed.reply?.embed.toJSON().title ?? "", /Burned 2 Cards/);
   assert.equal(getFullState(db, alice, now).cards.length, 1);
 
-  // Leaderboards & tab button
+  // Leaderboards & owner-locked tab button
   const lb = getLeaderboard(db, "gold", { now });
   assert.ok(lb.length >= 1);
   const lbReply = await handlePrefixMessage(db, alice, "k!lb effort", { now });
   assert.ok(lbReply);
   assert.match(lbReply.embed.toJSON().title ?? "", /Leaderboard/);
-  const lbGoldTab = handleLeaderboardTabButton(db, lbReply.buttons![2].customId, now);
-  assert.ok(lbGoldTab);
-  assert.match(lbGoldTab.embed.toJSON().title ?? "", /Richest Gold/);
+  assert.equal(handleLeaderboardTabButton(db, "777777777777777777", lbReply.buttons![2].customId, now).ok, false);
+  const lbGoldTabRes = handleLeaderboardTabButton(db, alice, lbReply.buttons![2].customId, now);
+  assert.equal(lbGoldTabRes.ok, true);
+  assert.match(lbGoldTabRes.reply!.embed.toJSON().title ?? "", /Richest Gold/);
+
+  db.close();
+});
+
+test("Security: cards offered in an open trade cannot be burned, listed on Market, gifted, or locked", () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_760_000_000_000;
+  const alice = "111222333444555666";
+  const bob = "666555444333222111";
+  const charlie = "555444333222111000";
+  const aliceCodes = seedPlayerWithCards(db, alice, 2, now);
+  seedPlayerWithCards(db, bob, 1, now);
+
+  const trade = createTradeTx(db, alice, bob, now);
+  updateTradeOfferTx(db, trade.id, alice, { addCardCode: aliceCodes[0] }, now + 10);
+
+  // Burning, listing on Market, gifting, or locking an escrowed trade card must all throw!
+  assert.throws(() => burnCardsTx(db, alice, [aliceCodes[0]], now + 15), /open trade/i);
+  assert.throws(() => listCardOnMarketTx(db, alice, aliceCodes[0], 500, now + 20), /open trade/i);
+  assert.throws(() => giveGiftTx(db, alice, charlie, { cardCode: aliceCodes[0] }, now + 30), /open trade/i);
+  assert.throws(() => setCardLockTx(db, alice, aliceCodes[0], true, now + 40), /open trade/i);
+
+  // Removing card from trade (or cancelling trade) restores normal operations
+  cancelTradeTx(db, trade.id, alice, now + 50);
+  const listed = listCardOnMarketTx(db, alice, aliceCodes[0], 500, now + 60);
+  assert.equal(listed.listing.cardCode, aliceCodes[0]);
+
+  db.close();
+});
+
+test("Universal bulk kbuy supports trailing/leading amounts, max keyword, atomic rollback, and multi-invoke Relics", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_750_000_000_000;
+  const buyer = "999111222333444555";
+  ensureUserExists(db, buyer, now);
+  await handlePrefixMessage(db, buyer, "k!prefix k", { now });
+
+  // Give Gold & Gems to test 100x Drop Pass (10k Gold), 50x + 25x Ticket, 500x rollback (needs 50k), 3x Common Relic (1350 Gold), & max
+  addItemQty(db, buyer, "gold", 20_000);
+  addItemQty(db, buyer, "gems", 3_000);
+
+  // 1) "kbuy drop pass 100" -> buys 100 Drop Passes atomically!
+  const bulkPass = await handlePrefixMessage(db, buyer, "kbuy drop pass 100", { now });
+  assert.ok(bulkPass);
+  assert.equal(bulkPass.ephemeral, undefined);
+  assert.match(bulkPass.embed.toJSON().title ?? "", /Bulk Purchase Complete \(100×\)/);
+  assert.equal(getFullState(db, buyer, now).inventory.drop_pass, 100);
+
+  // 2) "kbuy ticket 50" & leading "kbuy 25 ticket" -> buys 75 Drop Tickets total
+  const bulkTickets = await handlePrefixMessage(db, buyer, "kbuy ticket 50", { now });
+  assert.ok(bulkTickets);
+  assert.match(bulkTickets.embed.toJSON().title ?? "", /Bulk Purchase Complete \(50×\)/);
+  const leadingTickets = await handlePrefixMessage(db, buyer, "kbuy 25 ticket", { now });
+  assert.ok(leadingTickets);
+  assert.equal(getFullState(db, buyer, now).inventory.tickets, 75);
+
+  // 3) Insufficient funds for 500x -> rolls back cleanly without partial deduction
+  const goldBefore = getFullState(db, buyer, now).inventory.gold;
+  const tooExpensive = await handlePrefixMessage(db, buyer, "kbuy drop pass 500", { now });
+  assert.ok(tooExpensive);
+  assert.equal(tooExpensive.ephemeral, true);
+  assert.equal(getFullState(db, buyer, now).inventory.gold, goldBefore);
+
+  // 4) Multi-invoke Sumi-e Frame Relics: "kbuy common 3" -> mints 3 frame instances + highlight GIF
+  const multiRelic = await handlePrefixMessage(db, buyer, "kbuy common 3", { now });
+  assert.ok(multiRelic);
+  assert.equal(multiRelic.ephemeral, undefined);
+  assert.match(multiRelic.embed.toJSON().title ?? "", /Pulled 3 Frames/);
+  assert.equal(getFullState(db, buyer, now).cosmeticInstances.length, 3);
+  assert.equal(multiRelic.attachment?.buffer.subarray(0, 6).toString("ascii"), "GIF89a");
+
+  // 5) "kbuy drop pass max" spends remaining gold on max affordable drop passes
+  const maxBuy = await handlePrefixMessage(db, buyer, "kbuy drop pass max", { now });
+  assert.ok(maxBuy);
+  assert.equal(maxBuy.ephemeral, undefined);
+  assert.ok(getFullState(db, buyer, now).inventory.drop_pass > 100);
 
   db.close();
 });

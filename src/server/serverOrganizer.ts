@@ -1,11 +1,13 @@
 import {
   ChannelType,
   EmbedBuilder,
+  GatewayIntentBits,
   type Guild,
   type NonThreadGuildBasedChannel,
   type OverwriteResolvable,
   PermissionFlagsBits,
   type Role,
+  SystemChannelFlagsBitField,
   type TextChannel,
 } from "discord.js";
 import type { KageraDatabase } from "./db";
@@ -839,6 +841,39 @@ export async function organizeKageraServer(
     },
     now
   );
+
+  // 6b. Disable Discord's native join messages in #general when Server Members Intent is active
+  // (when Server Members Intent is off, KAGERA intercepts & deletes those system join notices automatically)
+  const hasGuildMembersIntent = guild.client.options.intents.has(GatewayIntentBits.GuildMembers);
+  const nativeJoinMessagesEnabled =
+    Boolean(guild.systemChannelId) &&
+    !guild.systemChannelFlags.has(SystemChannelFlagsBitField.Flags.SuppressJoinNotifications);
+  const canManageGuild = Boolean(
+    guild.members.me?.permissions.has(PermissionFlagsBits.Administrator) ||
+      guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)
+  );
+  if (nativeJoinMessagesEnabled && welcomeChannel && guild.systemChannelId !== welcomeChannel.id) {
+    if (hasGuildMembersIntent && canManageGuild) {
+      try {
+        await guild.edit({
+          systemChannelFlags: guild.systemChannelFlags.add(
+            SystemChannelFlagsBitField.Flags.SuppressJoinNotifications
+          ),
+          reason: "KAGERA Server Organizer: route join welcomes exclusively to #welcome",
+        });
+      } catch (err) {
+        report.warnings.push(
+          `Could not disable Discord's built-in join messages in <#${guild.systemChannelId}>: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    } else if (!hasGuildMembersIntent) {
+      report.warnings.push(
+        `Discord's default join notices are still active in <#${guild.systemChannelId}>. KAGERA will auto-intercept them, post the welcome card in #welcome, and delete them from <#${guild.systemChannelId}>. For native GuildMemberAdd, enable Server Members Intent in Discord Developer Portal and disable System Welcome Messages in Server Settings.`
+      );
+    }
+  }
 
   // 7. Seed starter embeds ONLY into empty info/announcement channels (never duplicates!)
   if (includeStarterMessages) {

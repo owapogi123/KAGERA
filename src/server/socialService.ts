@@ -20,6 +20,7 @@ import {
   getCardByCode,
   getFullState,
   getItemQty,
+  isCardInOpenTrade,
 } from "./economyService";
 
 // ---------------------------------------------------------------------------
@@ -38,7 +39,7 @@ function transferCardOwnershipInternal(
   cardCode: string,
   fromUserId: string,
   toUserId: string,
-  options: { allowListedMarketTransfer?: boolean } = {}
+  options: { allowListedMarketTransfer?: boolean; allowActiveTradeTransfer?: boolean } = {}
 ): void {
   const row = db
     .prepare(
@@ -67,9 +68,16 @@ function transferCardOwnershipInternal(
       `Card [${row.code}] is currently listed on the Marketplace. Cancel its listing first.`
     );
   }
+  if (!options.allowActiveTradeTransfer && isCardInOpenTrade(db, row.code)) {
+    throw new EconomyError(
+      400,
+      `Card [${row.code}] is currently offered in an open trade. Cancel or remove it from the trade first.`
+    );
+  }
 
-  // Remove from previous owner's job board and clear personal tag/lock
+  // Remove from previous owner's job board and showcase album, and clear personal tag/lock
   db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(row.code);
+  db.prepare(`DELETE FROM user_albums WHERE card_code = ?`).run(row.code);
 
   // Transfer any equipped physical cosmetic instances along with the card
   if (row.frame_instance_id) {
@@ -139,6 +147,12 @@ export function setCardLockTx(
       throw new EconomyError(
         400,
         `Card [${row.code}] is listed on the Marketplace. Cancel the listing before locking.`
+      );
+    }
+    if (locked && isCardInOpenTrade(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is currently offered in an open trade. Remove it from the trade before locking.`
       );
     }
 
@@ -879,10 +893,14 @@ export function confirmTradeTx(
     }
 
     for (const code of trade.initiatorCards) {
-      transferCardOwnershipInternal(db, code, trade.initiatorId, trade.partnerId);
+      transferCardOwnershipInternal(db, code, trade.initiatorId, trade.partnerId, {
+        allowActiveTradeTransfer: true,
+      });
     }
     for (const code of trade.partnerCards) {
-      transferCardOwnershipInternal(db, code, trade.partnerId, trade.initiatorId);
+      transferCardOwnershipInternal(db, code, trade.partnerId, trade.initiatorId, {
+        allowActiveTradeTransfer: true,
+      });
     }
 
     db.prepare(
@@ -1030,6 +1048,12 @@ export function listCardOnMarketTx(
     }
     if (isCardListedOnMarket(db, lookup.card.code)) {
       throw new EconomyError(409, `Card [${lookup.card.code}] is already listed on the Marketplace.`);
+    }
+    if (isCardInOpenTrade(db, lookup.card.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${lookup.card.code}] is currently offered in an open trade. Remove it from the trade before selling.`
+      );
     }
 
     // Pull card off job board while listed

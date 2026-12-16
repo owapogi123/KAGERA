@@ -8,7 +8,12 @@ import {
   renderSingleCardPng,
   renderTripleDropSpreadPng,
 } from "../render";
-import { CHARACTERS, CORE_BUNDLED_CHARACTER_IDS, KAGERA_DEC_2026_ID } from "../web/data/characters";
+import {
+  CHARACTERS,
+  CORE_BUNDLED_CHARACTER_IDS,
+  KAGERA_DEC_2026_ID,
+  SOVEREIGN_RELIQUARY_CHARACTER_IDS,
+} from "../web/data/characters";
 import { DAILY_COOLDOWN_MS, VOTE_COOLDOWN_MS } from "../web/engine/economy";
 import { openKageraDatabase } from "./db";
 import {
@@ -72,7 +77,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 41 required KAGERA slash commands", () => {
+test("registers all 44 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "album",
@@ -88,11 +93,13 @@ test("registers all 41 required KAGERA slash commands", () => {
     "drop",
     "event",
     "frame",
+    "frames",
     "give",
     "help",
     "inventory",
     "jobboard",
     "leaderboard",
+    "levels",
     "lock",
     "lookup",
     "market",
@@ -101,6 +108,7 @@ test("registers all 41 required KAGERA slash commands", () => {
     "multiburn",
     "prefix",
     "quests",
+    "rank",
     "reminders",
     "sell",
     "setup-server",
@@ -337,22 +345,23 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   assert.equal(strangerBurn.ephemeral, true);
   assert.match(strangerBurn.embed.toJSON().description ?? "", /not found in your collection/i);
 
-  // Give owner earned daily gold (2 days) + Gems to purchase a Collector Frame and equip it on card 1
+  // Give owner earned daily gold (2 days) + a Shrine Seal frame instance and equip it on card 1
   handleDailyCommand(db, ownerId, t0);
   handleDailyCommand(db, ownerId, t0 + 86_400_000 + 1000);
-  purchaseGemPackTx(db, ownerId, "gem_pack_collector", t0 + 86_400_000 + 1200);
-  const shopFrame = purchaseShopItemTx(
-    db,
-    ownerId,
-    "craft_frame_pixel_shrine",
-    t0 + 86_400_000 + 2000
-  );
-  assert.ok(shopFrame.createdInstanceId);
+  purchaseGemPackTx(db, ownerId, "gem_pack_collector", t0 + 86_400_000 + 1200, {
+    provider: "admin_grant",
+    receiptId: "test_receipt_owner_1",
+  });
+  const frameInstId = "frm_test_shrine_1";
+  db.prepare(
+    `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+     VALUES (?, ?, 'frame', 'pixel_shrine', ?)`
+  ).run(frameInstId, ownerId, t0 + 86_400_000 + 2000);
   applyWorkshopActionTx(
     db,
     ownerId,
     cardCode1,
-    { action: "equip_frame", instanceId: shopFrame.createdInstanceId },
+    { action: "equip_frame", instanceId: frameInstId },
     t0 + 86_400_000 + 3000
   );
 
@@ -373,16 +382,20 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   const viewJson = viewReply.embed.toJSON();
   assert.match(viewJson.description ?? "", new RegExp(`<@${ownerId}>`));
   const cosField = viewJson.fields?.find((f) => f.name === "Cosmetics");
-  assert.match(cosField?.value ?? "", /Shrine Seal/i);
+  assert.match(cosField?.value ?? "", /Carved Hinoki Cedar/i);
 
   // /inventory Wallet stays clean & Cosmetics tab shows the physical Frame equipped on [cardCode1]
   const invReply = handleInventoryCommand(db, ownerId, t0 + 86_400_000 + 4500);
   assert.match(invReply.embed.toJSON().description ?? "", /1 Cosmetic/);
   const cosmeticsBtn = invReply.buttons!.find((b) => b.label === "Cosmetics")!;
-  const cosmeticsTab = handleInventoryTabButton(db, cosmeticsBtn.customId, t0 + 86_400_000 + 4500);
-  assert.ok(cosmeticsTab);
+  // Security: stranger cannot flip owner's inventory tabs
+  const strangerInvTab = handleInventoryTabButton(db, strangerId, cosmeticsBtn.customId, t0 + 86_400_000 + 4500);
+  assert.equal(strangerInvTab.ok, false);
+  const cosmeticsTabRes = handleInventoryTabButton(db, ownerId, cosmeticsBtn.customId, t0 + 86_400_000 + 4500);
+  assert.equal(cosmeticsTabRes.ok, true);
+  assert.ok(cosmeticsTabRes.reply);
   assert.match(
-    cosmeticsTab.embed.toJSON().description ?? "",
+    cosmeticsTabRes.reply.embed.toJSON().description ?? "",
     new RegExp(`Equipped on \`\\[${cardCode1}\\]\``)
   );
 
@@ -566,7 +579,10 @@ test("/view accurately distinguishes 5★ Polished Mint from 5★ Natural Mint a
   for (let d = 0; d < 4; d++) {
     handleDailyCommand(db, userId, t0 + d * 86_400_000);
   }
-  purchaseGemPackTx(db, userId, "gem_pack_collector", t0 + 500);
+  purchaseGemPackTx(db, userId, "gem_pack_collector", t0 + 500, {
+    provider: "admin_grant",
+    receiptId: "test_receipt_polished_1",
+  });
   purchaseShopItemTx(db, userId, "buy_ink_bundle", t0 + 600);
   for (let i = 1; i <= 5; i++) {
     const extraDrop = await handleDropCommand(db, userId, {
@@ -695,12 +711,16 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   assert.equal(dims.width, CARD_W);
   assert.equal(dims.height, CARD_H);
 
-  // Missing code on k!v and k!b returns clean guidance embed
-  const missingView = await handlePrefixMessage(db, userId, "k!view", {
+  // Zero-code k!view auto-targets the player's newest grabbed card (and returns guidance if vault is empty)
+  const latestAutoView = await handlePrefixMessage(db, userId, "k!view", {
     allowRemoteAutoFetch: false,
   });
-  assert.ok(missingView);
-  assert.equal(missingView.embed.toJSON().title, "Missing Code");
+  assert.ok(latestAutoView?.attachment);
+  assert.match(latestAutoView.attachment.filename, new RegExp(code));
+  const emptyUserView = await handlePrefixMessage(db, "brand_new_empty_user_999", "k!view", {
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(emptyUserView?.embed.toJSON().title, "No Cards Yet");
 
   // k!b <code> prompts Burn/Cancel confirmation, then Burn button awards real Gold/Dust
   const burnPrefix = await handlePrefixMessage(db, userId, `k!b ${code}`, { now: t0 + 5000 });
@@ -726,10 +746,13 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   db.close();
 });
 
-test("all 12 flagship characters ship with loadable bundled portraits and full roster has 72 characters", async () => {
-  assert.equal(CHARACTERS.length, 72);
-  const coreSet = new Set<string>(CORE_BUNDLED_CHARACTER_IDS);
-  for (const ch of CHARACTERS.filter((c) => coreSet.has(c.id))) {
+test("all 12 flagship + 18 Sovereign Reliquary characters ship with loadable bundled portraits and full roster has 90 characters", async () => {
+  assert.equal(CHARACTERS.length, 90);
+  const bundledSet = new Set<string>([
+    ...CORE_BUNDLED_CHARACTER_IDS,
+    ...SOVEREIGN_RELIQUARY_CHARACTER_IDS,
+  ]);
+  for (const ch of CHARACTERS.filter((c) => bundledSet.has(c.id))) {
     assert.ok(
       ch.portraitUrl.startsWith("/portraits/"),
       `Expected bundled default portrait for ${ch.id}`
@@ -855,17 +878,17 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.deepEqual(parsePrefixCommand("k!work"), { command: "work" });
   assert.deepEqual(parsePrefixCommand("k!mg"), { command: "minigame" });
 
-  // k!cd shows text-only Cooldowns with ONLY Grab and Drop (zero icons/emojis)
+  // k!cd opens the interactive Daily Hub with Grab, Drop, Daily, Work, Minigame, Quests + 5 quick-action buttons
   const cdReady = await handlePrefixMessage(db, userId, "k!cd", { now: t0 });
   assert.ok(cdReady);
   assert.equal(cdReady.embed.toJSON().title, "Cooldowns");
-  assert.equal(cdReady.buttons, undefined);
-  assert.equal(cdReady.buttonRows, undefined);
+  assert.equal(cdReady.buttons?.length, 5);
   const cdReadyDesc = cdReady.embed.toJSON().description ?? "";
   assert.match(cdReadyDesc, /\*\*Grab\*\* — Ready/);
   assert.match(cdReadyDesc, /\*\*Drop\*\* — Ready/);
-  assert.doesNotMatch(cdReadyDesc, /\*\*(Work|Minigame|Daily)\*\*/);
-  assert.doesNotMatch(cdReadyDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
+  assert.match(cdReadyDesc, /\*\*Daily\*\* — Ready/);
+  assert.match(cdReadyDesc, /\*\*Work\*\* — Ready/);
+  assert.match(cdReadyDesc, /\*\*Minigame\*\* — Ready/);
 
   // k!rm opens icon-free text-only panel with 5 toggle buttons + Enable/Disable All row
   const rmPanel = await handlePrefixMessage(db, userId, "k!rm", {
@@ -919,8 +942,8 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   const cdActiveDesc = cdActive.embed.toJSON().description ?? "";
   assert.match(cdActiveDesc, /\*\*Grab\*\* — `2m 1s`/);
   assert.match(cdActiveDesc, /\*\*Drop\*\* — `4m 0s`/);
-  assert.doesNotMatch(cdActiveDesc, /\*\*(Work|Minigame|Daily)\*\*/);
-  assert.doesNotMatch(cdActiveDesc, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
+  assert.match(cdActiveDesc, /\*\*Daily\*\* — Ready/);
+  assert.equal(cdActive.buttons?.[4].disabled, true); // Drop button disabled while on cooldown!
 
   // After 5m, due reminder triggers with clean icon-free ping text
   assert.equal(collectDueRemindersTx(db, t0 + 300 + 60_000).length, 0);
@@ -1439,18 +1462,21 @@ test("k!help, khelp, /help, and help category tabs show Karuta-style commands wi
   assert.match(rescueHelp.embed.toJSON().description ?? "", /Usage — `krm/);
   assert.match(rescueHelp.embed.toJSON().description ?? "", /`kremind`/);
 
-  // Interactive category tab button switches cleanly (including Social)
+  // Interactive category tab button switches cleanly (including Social) and blocks strangers
   const cardsBtn = defaultHelp.buttonRows![0][1];
-  const cardsReply = handleHelpTabButton(db, cardsBtn.customId);
-  assert.ok(cardsReply);
-  assert.equal(cardsReply.embed.toJSON().title, "KAGERA Commands — Cards, Tags & Burn");
-  assert.equal(cardsReply.buttonRows?.[0][1].disabled, true);
+  assert.equal(handleHelpTabButton(db, "999999999999999999", cardsBtn.customId).ok, false);
+  const cardsRes = handleHelpTabButton(db, player, cardsBtn.customId);
+  assert.equal(cardsRes.ok, true);
+  assert.ok(cardsRes.reply);
+  assert.equal(cardsRes.reply.embed.toJSON().title, "KAGERA Commands — Cards, Tags & Burn");
+  assert.equal(cardsRes.reply.buttonRows?.[0][1].disabled, true);
 
   const socialBtn = defaultHelp.buttonRows![1][1];
-  const socialReply = handleHelpTabButton(db, socialBtn.customId);
-  assert.ok(socialReply);
-  assert.equal(socialReply.embed.toJSON().title, "KAGERA Commands — Trading, Market & Ranks");
-  assert.equal(socialReply.buttonRows?.[1][1].disabled, true);
+  const socialRes = handleHelpTabButton(db, player, socialBtn.customId);
+  assert.equal(socialRes.ok, true);
+  assert.ok(socialRes.reply);
+  assert.equal(socialRes.reply.embed.toJSON().title, "KAGERA Commands — Trading, Market & Ranks");
+  assert.equal(socialRes.reply.buttonRows?.[1][1].disabled, true);
 
   // Direct slash /help command
   const slashHelp = handleHelpCommand(db, player, "economy");
@@ -1696,7 +1722,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
   return { header, width, height, frameCount };
 }
 
-  // 1. kframe previews an unowned frame with a 1-letter typo ("corner bracker collector slab")
+  // 1. kframe previews an unowned frame with a 1-letter typo ("corner bracker collector slab") as a crisp 600x840 PNG (no GIF animation)
   const previewUnowned = await handlePrefixMessage(
     db,
     player,
@@ -1704,22 +1730,24 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
     { now: t0 + 1000, allowRemoteAutoFetch: false }
   );
   assert.ok(previewUnowned);
-  assert.equal(previewUnowned.embed.toJSON().title, "Frame Preview — Corner Bracket Collector Slab");
+  assert.equal(previewUnowned.embed.toJSON().title, "Frame Preview — Classic · Corner Bracket Slab");
   assert.ok(previewUnowned.attachment);
-  assert.match(previewUnowned.attachment.filename, /\.gif$/);
-  const previewGif = readGifInfo(previewUnowned.attachment.buffer);
-  assert.equal(previewGif.width, FRAME_GIF_W);
-  assert.equal(previewGif.height, FRAME_GIF_H);
-  assert.ok(previewGif.frameCount >= 12, `expected animated preview GIF with >=12 frames, got ${previewGif.frameCount}`);
+  assert.match(previewUnowned.attachment.filename, /\.png$/);
+  const previewPng = readPngDimensions(previewUnowned.attachment.buffer);
+  assert.equal(previewPng.width, 600);
+  assert.equal(previewPng.height, 840);
   assert.equal(previewUnowned.buttons, undefined, "preview should not attach apply buttons");
   assert.match(previewUnowned.embed.toJSON().description ?? "", /Not owned/);
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
 
-  // Give player Gold + Ink (for Swap Orb) + Gems (for Gems-only Collector Frame)
+  // Give player Gold + Ink (for Swap Orb) + an owned Collector Slab frame instance
   db.prepare(
     `INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'gold', 5000), (?, 'ink_essence', 500), (?, 'gems', 300)`
   ).run(player, player, player);
-  purchaseShopItemTx(db, player, "craft_frame_arcade_cabinet", t0 + 1500);
+  db.prepare(
+    `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+     VALUES ('frm_test_bracket_1', ?, 'frame', 'arcade_cabinet', ?)`
+  ).run(player, t0 + 1500);
   purchaseShopItemTx(db, player, "buy_swap_orb", t0 + 1600);
 
   // 2. kframe now reports that the player owns 1 unequipped copy and still does NOT equip it

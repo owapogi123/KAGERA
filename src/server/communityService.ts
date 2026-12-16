@@ -268,6 +268,7 @@ export interface BuildWelcomeEmbedOptions {
   rulesChannelId?: string | null;
   arenaChannelId?: string | null;
   announcementsChannelId?: string | null;
+  generalChannelId?: string | null;
   assignedRoleName?: string | null;
   customWelcomeMessage?: string | null;
   bannerFilename?: string;
@@ -278,42 +279,94 @@ export function buildWelcomeEmbed(options: BuildWelcomeEmbedOptions): {
   content: string;
   embed: EmbedBuilder;
 } {
-  const bannerName = options.bannerFilename ?? "kagera-welcome.png";
+  const bannerName = options.bannerFilename ?? "kagera-welcome-poster.jpg";
   const rulesLink = options.rulesChannelId ? `<#${options.rulesChannelId}>` : "`#rules-and-info`";
   const arenaLink = options.arenaChannelId ? `<#${options.arenaChannelId}>` : "`#kagera-1`";
   const announceLink = options.announcementsChannelId
     ? `<#${options.announcementsChannelId}>`
     : "`#announcements`";
+  const generalLink = options.generalChannelId ? `<#${options.generalChannelId}>` : "`#general`";
 
   const customLine = options.customWelcomeMessage?.trim()
     ? `${options.customWelcomeMessage.trim()}\n\n`
     : "";
 
   const quickStartLines = [
-    `${customLine}Welcome to **${options.guildName}**, <@${options.userId}> — you are **Collector #${options.memberCount.toLocaleString("en-US")}**.`,
+    `${customLine}A warm welcome to **${options.guildName}**, <@${options.userId}>! Thank you for joining our community — you are **Collector #${options.memberCount.toLocaleString("en-US")}**.`,
     "",
-    "**Start Collecting in 3 Steps**",
-    `• Head to ${arenaLink} and type \`/drop\` or \`k!d\` to pull **3 full-art anime cards**.`,
-    `• Claim your daily stipend with \`/daily\` and check commands anytime with \`/help\`.`,
-    `• Read ${rulesLink} and watch ${announceLink} for limited drops & events.`,
+    "Please make yourself at home and explore at your own pace:",
+    `• **Community Guidelines** — Take a moment to read ${rulesLink} to help keep the server welcoming for everyone.`,
+    `• **Begin Your Collection** — Drop by ${arenaLink} and type \`kd\` or \`/drop\` to pull your first full-art cards, and \`/daily\` for your daily Gold.`,
+    `• **Updates & Hangout** — Follow ${announceLink} for new frames & events, and feel free to say hello in ${generalLink}.`,
   ];
 
   if (options.assignedRoleName) {
-    quickStartLines.push(`• Starter role granted: **@${options.assignedRoleName}**`);
+    quickStartLines.push(`• **Starter Role Granted** — **@${options.assignedRoleName}**`);
   }
+
+  quickStartLines.push(
+    "",
+    "If you ever have questions or need a hand, our staff and fellow collectors are always happy to help. Enjoy your stay!"
+  );
 
   const embed = new EmbedBuilder()
     .setColor(0xd91b24)
-    .setAuthor({ name: "✦ KAGERA // NEW COLLECTOR ARRIVED" })
+    .setAuthor({ name: "✦ WELCOME TO KAGERA" })
     .setDescription(quickStartLines.join("\n"))
     .setImage(`attachment://${bannerName}`)
-    .setFooter({ text: `KAGERA ARCHIVE · Collector #${options.memberCount}` })
+    .setFooter({ text: `${options.guildName} · Collector #${options.memberCount.toLocaleString("en-US")}` })
     .setTimestamp(options.now ?? Date.now());
 
   return {
-    content: `Welcome to **${options.guildName}**, <@${options.userId}>!`,
+    content: `Welcome to **${options.guildName}**, <@${options.userId}>! We're glad to have you here.`,
     embed,
   };
+}
+
+export interface JoinWelcomeDeduplicator {
+  tryClaim(guildId: string, userId: string, now?: number): boolean;
+  release(guildId: string, userId: string): void;
+}
+
+export function createJoinWelcomeDeduplicator(
+  ttlMs: number = 60_000
+): JoinWelcomeDeduplicator {
+  const seen = new Map<string, number>();
+
+  const prune = (now: number) => {
+    for (const [key, expiresAt] of seen.entries()) {
+      if (expiresAt <= now) {
+        seen.delete(key);
+      }
+    }
+  };
+
+  return {
+    tryClaim(guildId: string, userId: string, now: number = Date.now()): boolean {
+      prune(now);
+      const key = `${guildId}:${userId}`;
+      const existing = seen.get(key);
+      if (existing !== undefined && existing > now) {
+        return false;
+      }
+      seen.set(key, now + ttlMs);
+      return true;
+    },
+    release(guildId: string, userId: string): void {
+      seen.delete(`${guildId}:${userId}`);
+    },
+  };
+}
+
+export function shouldSuppressSystemJoinMessage(options: {
+  messageChannelId: string;
+  welcomeChannelId: string | null;
+  welcomeHandled: boolean;
+}): boolean {
+  if (!options.welcomeHandled || !options.welcomeChannelId) {
+    return false;
+  }
+  return options.messageChannelId !== options.welcomeChannelId;
 }
 
 export interface BuildJoinLogOptions {

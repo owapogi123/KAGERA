@@ -368,32 +368,32 @@ function drawMinimalistFrame(
     ctx.stroke();
   } else if (frameId === "retro_rpg") {
     // Thin Gold Foil Pinstripe: refined double hairline foil border + micro corner diamonds
-    traceRoundedRect(ctx, 14, 14, CARD_W - 28, CARD_H - 28, 14);
+    traceRoundedRect(ctx, 5, 5, CARD_W - 10, CARD_H - 10, CARD_RADIUS - 4);
     ctx.strokeStyle = foilGrad;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
 
-    traceRoundedRect(ctx, 21, 21, CARD_W - 42, CARD_H - 42, 10);
+    traceRoundedRect(ctx, 11, 11, CARD_W - 22, CARD_H - 22, CARD_RADIUS - 9);
     ctx.strokeStyle = `${m.highlight}70`;
     ctx.lineWidth = 1;
     ctx.stroke();
 
     // Delicate corner miter diamonds
     const corners = [
-      [18, 18],
-      [CARD_W - 18, 18],
-      [18, CARD_H - 18],
-      [CARD_W - 18, CARD_H - 18],
+      [11, 11],
+      [CARD_W - 11, 11],
+      [11, CARD_H - 11],
+      [CARD_W - 11, CARD_H - 11],
     ];
     for (const [cx, cy] of corners) {
       drawDiamond(ctx, cx, cy, 4.5, m.highlight);
     }
   } else if (frameId === "arcade_cabinet") {
     // Corner Bracket Collector Slab: precision open-edge L-brackets + side registration ticks
-    const inset = 18;
-    const arm = 44;
+    const inset = 7;
+    const arm = 48;
     ctx.strokeStyle = foilGrad;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.8;
     ctx.lineCap = "square";
 
     ctx.beginPath();
@@ -418,7 +418,7 @@ function drawMinimalistFrame(
     // Subtle secondary inner corner hairline ticks
     ctx.strokeStyle = `${m.highlight}66`;
     ctx.lineWidth = 1;
-    const sub = 24;
+    const sub = 13;
     const sArm = 18;
     ctx.beginPath();
     ctx.moveTo(sub, sub + sArm);
@@ -462,27 +462,27 @@ function drawMinimalistFrame(
     ctx.stroke();
 
     // Crisp morph-tinted inner hairline rule
-    traceRoundedRect(ctx, 13, 13, CARD_W - 26, CARD_H - 26, 13);
+    traceRoundedRect(ctx, 11, 11, CARD_W - 22, CARD_H - 22, CARD_RADIUS - 9);
     ctx.strokeStyle = foilGrad;
     ctx.lineWidth = 1.8;
     ctx.stroke();
   } else if (frameId === "pixel_shrine") {
     // Subtle Shrine Seal: airy hairline frame broken cleanly around a minimalist top torii crest
-    const inset = 16;
+    const inset = 7;
     ctx.strokeStyle = foilGrad;
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 2;
 
     // Open-top perimeter line leaving room for centered shrine crest (x: 252..348)
     ctx.beginPath();
     ctx.moveTo(250, inset);
-    ctx.lineTo(inset + 12, inset);
-    ctx.arcTo(inset, inset, inset, inset + 12, 12);
-    ctx.lineTo(inset, CARD_H - inset - 12);
-    ctx.arcTo(inset, CARD_H - inset, inset + 12, CARD_H - inset, 12);
-    ctx.lineTo(CARD_W - inset - 12, CARD_H - inset);
-    ctx.arcTo(CARD_W - inset, CARD_H - inset, CARD_W - inset, CARD_H - inset - 12, 12);
-    ctx.lineTo(CARD_W - inset, inset + 12);
-    ctx.arcTo(CARD_W - inset, inset, CARD_W - inset - 12, inset, 12);
+    ctx.lineTo(inset + 14, inset);
+    ctx.arcTo(inset, inset, inset, inset + 14, 14);
+    ctx.lineTo(inset, CARD_H - inset - 14);
+    ctx.arcTo(inset, CARD_H - inset, inset + 14, CARD_H - inset, 14);
+    ctx.lineTo(CARD_W - inset - 14, CARD_H - inset);
+    ctx.arcTo(CARD_W - inset, CARD_H - inset, CARD_W - inset, CARD_H - inset - 14, 14);
+    ctx.lineTo(CARD_W - inset, inset + 14);
+    ctx.arcTo(CARD_W - inset, inset, CARD_W - inset - 14, inset, 14);
     ctx.lineTo(350, inset);
     ctx.stroke();
 
@@ -491,44 +491,48 @@ function drawMinimalistFrame(
     ctx.lineWidth = 2;
     ctx.beginPath();
     // Curved top kasagi bar
-    ctx.moveTo(264, 15);
-    ctx.quadraticCurveTo(300, 19, 336, 15);
+    ctx.moveTo(264, 7);
+    ctx.quadraticCurveTo(300, 11, 336, 7);
     // Lower nuki bar
-    ctx.moveTo(272, 22);
-    ctx.lineTo(328, 22);
+    ctx.moveTo(272, 14);
+    ctx.lineTo(328, 14);
     // Twin subtle pillars
-    ctx.moveTo(283, 17);
-    ctx.lineTo(283, 28);
-    ctx.moveTo(317, 17);
-    ctx.lineTo(317, 28);
+    ctx.moveTo(283, 9);
+    ctx.lineTo(283, 20);
+    ctx.moveTo(317, 9);
+    ctx.lineTo(317, 20);
     ctx.stroke();
 
     // Center seal dot
-    drawDiamond(ctx, 300, 22, 3, m.mid);
+    drawDiamond(ctx, 300, 14, 3, m.mid);
 
     // Subtle secondary vertical margin hairlines on flanks
     ctx.strokeStyle = `${m.mid}44`;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(inset + 6, 108);
-    ctx.lineTo(inset + 6, 220);
-    ctx.moveTo(CARD_W - inset - 6, 108);
-    ctx.lineTo(CARD_W - inset - 6, 220);
+    ctx.moveTo(inset + 5, 108);
+    ctx.lineTo(inset + 5, 220);
+    ctx.moveTo(CARD_W - inset - 5, 108);
+    ctx.lineTo(CARD_W - inset - 5, 220);
     ctx.stroke();
-  } else {
+  }
+
+  const hasBespokeOverlay = Boolean(getFrameById(frameId).overlayUrl);
+  if (hasBespokeOverlay) {
     const sigImg = getBrowserSignatureFrameImage(frameId);
     if (sigImg) {
       ctx.save();
       ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
       ctx.shadowBlur = 14;
       ctx.shadowOffsetY = 4;
-      ctx.drawImage(sigImg, 0, 0, CARD_W, CARD_H);
+      // Bleed +1px past canvas edge so bespoke frame designs fully cover the entire card layout with zero outer border peek
+      ctx.drawImage(sigImg, -1, -1, CARD_W + 2, CARD_H + 2);
       ctx.restore();
     }
   }
 
-  // Condition Finish on Rim: 4★ Near Mint subtle corner sheen, 5★ Mint traveling top foil glint
-  if (stars >= 4) {
+  // Condition Finish on Rim: only for borderless/procedural frames (never overlay a rectangular line on bespoke frames!)
+  if (!hasBespokeOverlay && stars >= 4) {
     const cornerGlow = ctx.createLinearGradient(0, 0, 96, 96);
     cornerGlow.addColorStop(0, stars === 5 ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.32)");
     cornerGlow.addColorStop(1, "rgba(255,255,255,0)");
@@ -538,7 +542,7 @@ function drawMinimalistFrame(
     ctx.stroke();
   }
 
-  if (stars === 5 && timeSec >= 0) {
+  if (!hasBespokeOverlay && stars === 5 && timeSec >= 0) {
     const glintX = ((timeSec * 165) % (CARD_W + 240)) - 120;
     const topGlint = ctx.createLinearGradient(glintX - 60, 0, glintX + 60, 0);
     topGlint.addColorStop(0, "rgba(255, 255, 255, 0)");

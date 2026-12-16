@@ -34,9 +34,13 @@ export function isDiscordOAuthConfigured(): boolean {
 export function resolveDiscordRedirectUri(req: Request): string {
   const explicit = process.env.DISCORD_REDIRECT_URI?.trim();
   if (explicit) return explicit;
-  const proto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() || req.protocol || "http";
-  const host = req.get("host") || `localhost:${process.env.PORT || 3000}`;
-  return `${proto}://${host}/api/auth/discord/callback`;
+  const rawProto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim().toLowerCase();
+  const proto = rawProto === "https" || req.protocol === "https" ? "https" : "http";
+  const rawHost = (req.get("host") || `localhost:${process.env.PORT || 3000}`).trim();
+  const safeHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)
+    ? rawHost
+    : `localhost:${process.env.PORT || 3000}`;
+  return `${proto}://${safeHost}/api/auth/discord/callback`;
 }
 
 export function parseCookieHeader(header?: string): Record<string, string> {
@@ -195,7 +199,15 @@ export function createDiscordAuthRouter(resolveClientId: () => string): Router {
     const cookies = parseCookieHeader(req.headers.cookie);
     const savedState = cookies[STATE_COOKIE_NAME] ?? "";
 
-    if (!code || !state || !savedState || state !== savedState) {
+    const stateBuf = Buffer.from(state);
+    const savedBuf = Buffer.from(savedState);
+    if (
+      !code ||
+      !state ||
+      !savedState ||
+      stateBuf.length !== savedBuf.length ||
+      !crypto.timingSafeEqual(stateBuf, savedBuf)
+    ) {
       res.redirect("/?auth_error=invalid_state");
       return;
     }

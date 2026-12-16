@@ -4,6 +4,7 @@ import type { MouseEvent } from "react";
 import { useMemo, useState } from "react";
 import { CHARACTERS, LIMITED_CHARACTERS } from "../../data/characters";
 import { MORPHS, type MorphId, type MorphPalette } from "../../data/cosmetics";
+import { FRAME_RELICS } from "../../engine/frameGacha";
 import {
   SLASH_EASE,
   SPRING_BLADE,
@@ -36,7 +37,7 @@ function generateCode(seed: number): string {
 }
 
 function buildShowcaseDrop(round: number): ShowcaseCardData[] {
-  const pool = [...CHARACTERS, ...LIMITED_CHARACTERS];
+  const pool = [...CHARACTERS.filter((c) => Boolean(c.portraitUrl)), ...LIMITED_CHARACTERS];
   const picks: ShowcaseCardData[] = [];
   for (let i = 0; i < 3; i++) {
     const idx = (round * 3 + i * 4) % pool.length;
@@ -49,7 +50,7 @@ function buildShowcaseDrop(round: number): ShowcaseCardData[] {
       characterId: char.id,
       name: char.name,
       series: char.series,
-      portraitUrl: isLimited ? "/brand/kagera-model.jpg" : char.portraitUrl,
+      portraitUrl: isLimited ? "/brand/kagera-official-poster.jpg" : char.portraitUrl,
       printNumber: ((seed * 11) % 98) + 1,
       stars: isLimited ? 5 : (seed % 2) + 4,
       isLimited,
@@ -431,7 +432,7 @@ export function CollectorShowcase() {
         </div>
 
         {/* Fanned 3-Card Museum Pedestal */}
-        <div className="mx-auto mt-14 grid max-w-[1060px] grid-cols-1 gap-9 pb-24 sm:grid-cols-3 sm:gap-9 lg:gap-12">
+        <div className="mx-auto mt-14 grid max-w-[1060px] grid-cols-1 gap-9 pb-16 sm:grid-cols-3 sm:gap-9 lg:gap-12">
           <AnimatePresence mode="popLayout">
             {cards.map((card, idx) => (
               <CollectorPrintCard
@@ -446,6 +447,202 @@ export function CollectorShowcase() {
               />
             ))}
           </AnimatePresence>
+        </div>
+
+        {/* Sumi-e Ink Frame Relics — Authentic Kyoto Washi Scroll Showcase */}
+        <div className="mx-auto max-w-[1060px] pb-24">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-t-[1.5px] border-[#0B0B0D]/20 pt-8">
+            <div>
+              <span className="font-mono text-[10px] font-bold tracking-[0.24em] text-[#D91B24] uppercase">
+                // KSHOP FRAMES · SUMI-E DYNAMIC SCARCITY
+              </span>
+              <h3 className="mt-1 font-display text-2xl font-black tracking-[-0.02em] text-[#0B0B0D] uppercase sm:text-3xl">
+                Sumi-e Frame Relics
+              </h3>
+            </div>
+            <p className="max-w-md font-sans text-xs leading-relaxed text-[#53514B]">
+              Invoke hand-brushed Sumi-e Relics in <code className="font-mono font-bold text-[#0B0B0D]">kshop</code>. No cherry-picking — Crown Mythic odds tighten live with global server circulation.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+            {FRAME_RELICS.map((relic) => {
+              const isCommon = relic.id === "relic_common";
+              const isLegendary = relic.id === "relic_legendary";
+              const isMythic = relic.id === "relic_mythic";
+
+              const washiBg = isCommon
+                ? "linear-gradient(180deg, #F5F1E7 0%, #E8E1D2 100%)"
+                : isLegendary
+                  ? "linear-gradient(180deg, #F5EEE1 0%, #E7DBC8 100%)"
+                  : "linear-gradient(180deg, #F6EFE0 0%, #ECE2CD 55%, #E3D3B4 100%)";
+
+              const accentHex = isCommon ? "#2E5494" : isLegendary ? "#C91E24" : "#C99A3B";
+              const chopBg = isCommon ? "#1E3A6E" : isLegendary ? "#B81D24" : "#141216";
+              const chopText = isMythic ? "#F3D382" : "#F7F2E6";
+              const numeral = isCommon ? "I · INK" : isLegendary ? "II · SHRINE" : "III · CROWN";
+
+              return (
+                <div
+                  key={relic.id}
+                  style={{ background: washiBg }}
+                  className="group relative flex flex-col overflow-hidden border-[2px] border-[#0B0B0D] shadow-[6px_6px_0px_#0B0B0D] transition-transform duration-300 hover:-translate-y-1.5"
+                >
+                  {/* Inner Woodblock Scroll Margin Line */}
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      borderColor: isMythic ? "rgba(182, 134, 46, 0.5)" : "rgba(18, 16, 20, 0.22)",
+                    }}
+                    className="pointer-events-none absolute inset-x-2 top-2 bottom-[92px] z-10 border"
+                  />
+
+                  {/* Traditional Woodblock Hanko Header */}
+                  <div className="relative z-20 flex items-center justify-between px-4 pt-4">
+                    <span
+                      style={{
+                        backgroundColor: chopBg,
+                        color: chopText,
+                        borderColor: isMythic ? "#C99A3B" : "#F5F0E4",
+                      }}
+                      className="border px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-[0.18em] uppercase"
+                    >
+                      {relic.tierLabel}
+                    </span>
+                    <span className="font-mono text-[10px] font-bold tracking-[0.16em] text-[#141216]/60 uppercase">
+                      {numeral}
+                    </span>
+                  </div>
+
+                  {/* Bespoke Per-Relic Living Sumi-e Washi Stage */}
+                  <div className="relative z-10 my-3 flex h-52 items-center justify-center overflow-hidden px-3">
+                    {/* COMMON: Calligraphic Ink Orbit + Indigo Wash Breath + Zen Sway */}
+                    {isCommon && (
+                      <>
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ opacity: [0.14, 0.28, 0.14], scale: [0.92, 1.06, 0.92] }}
+                          transition={{ duration: 4.0, repeat: Infinity, ease: "easeInOut" }}
+                          className="pointer-events-none absolute h-36 w-36 rounded-full bg-[#244884]/25 blur-xl"
+                        />
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ rotate: [-19, -13, -19] }}
+                          transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
+                          className="pointer-events-none absolute h-14 w-52 rounded-full border-[1.5px] border-[#1A2F56]/55"
+                        />
+                        <motion.img
+                          src={relic.iconUrl}
+                          alt={`${relic.tierLabel} ${relic.name}`}
+                          animate={{ y: [-5, 5, -5], rotate: [-2.2, 2.2, -2.2] }}
+                          transition={{ duration: 4.2, repeat: Infinity, ease: "easeInOut" }}
+                          className="relative z-10 h-44 w-44 object-contain"
+                        />
+                      </>
+                    )}
+
+                    {/* LEGENDARY: Top-Pivot Hanging Shrine Lantern Sway + Ink Water Ripples */}
+                    {isLegendary && (
+                      <>
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ opacity: [0.12, 0.24, 0.12], scale: [0.94, 1.08, 0.94] }}
+                          transition={{ duration: 3.6, repeat: Infinity, ease: "easeInOut" }}
+                          className="pointer-events-none absolute h-36 w-36 rounded-full bg-[#C91E24]/20 blur-xl"
+                        />
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ scale: [0.5, 1.15], opacity: [0.45, 0] }}
+                          transition={{ duration: 2.8, repeat: Infinity, ease: "easeOut" }}
+                          className="pointer-events-none absolute bottom-2 h-3.5 w-32 rounded-full border border-[#B81D24]/45"
+                        />
+                        <motion.div
+                          animate={{ rotate: [-4.0, 4.0, -4.0], y: [0, 2.5, 0] }}
+                          transition={{ duration: 4.8, repeat: Infinity, ease: "easeInOut" }}
+                          style={{ transformOrigin: "50% 10%" }}
+                          className="relative z-10 flex items-center justify-center"
+                        >
+                          <img
+                            src={relic.iconUrl}
+                            alt={`${relic.tierLabel} ${relic.name}`}
+                            className="h-44 w-44 object-contain"
+                          />
+                        </motion.div>
+                      </>
+                    )}
+
+                    {/* MYTHIC: Hollow-Ring Ink & Gold-Leaf Vortex + Katana Blade Sweep */}
+                    {isMythic && (
+                      <>
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ scale: [0.55, 1.25], opacity: [0.45, 0] }}
+                          transition={{ duration: 2.8, repeat: Infinity, ease: "easeOut" }}
+                          className="pointer-events-none absolute h-36 w-36 rounded-full border-[1.5px] border-[#C99A3B]/70"
+                        />
+                        {/* Swirling hollow-ring ink & kinpaku gold eclipse disk */}
+                        <motion.div
+                          aria-hidden="true"
+                          animate={{ rotate: 360, scale: [0.94, 1.06, 0.94] }}
+                          transition={{
+                            rotate: { duration: 14, repeat: Infinity, ease: "linear" },
+                            scale: { duration: 3.4, repeat: Infinity, ease: "easeInOut" },
+                          }}
+                          style={{
+                            background:
+                              "conic-gradient(from 0deg, rgba(201,30,36,0.28), rgba(201,154,59,0.42), rgba(20,18,22,0.28), rgba(201,30,36,0.28))",
+                          }}
+                          className="pointer-events-none absolute h-16 w-16 rounded-full blur-[2px]"
+                        />
+                        <motion.div
+                          animate={{ y: [-5.5, 5.5, -5.5], scale: [1, 1.03, 1] }}
+                          transition={{ duration: 3.8, repeat: Infinity, ease: "easeInOut" }}
+                          className="relative z-10 flex items-center justify-center"
+                        >
+                          <img
+                            src={relic.iconUrl}
+                            alt={`${relic.tierLabel} ${relic.name}`}
+                            className="h-44 w-44 object-contain"
+                          />
+                          {/* Crisp iaijutsu katana blade gleam */}
+                          <motion.div
+                            aria-hidden="true"
+                            animate={{ y: [52, -46], opacity: [0, 0.9, 0] }}
+                            transition={{ duration: 2.8, repeat: Infinity, ease: "easeInOut" }}
+                            className="pointer-events-none absolute h-9 w-3 rounded-full bg-[#FFF7DC] mix-blend-lighter blur-[2px]"
+                          />
+                        </motion.div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Stark Sumi-Ink Woodblock Nameplate Bar */}
+                  <div className="relative z-20 mt-auto bg-[#111013] px-4 pt-3 pb-4 text-[#F4EFE2]">
+                    <div
+                      aria-hidden="true"
+                      style={{ backgroundColor: accentHex }}
+                      className="absolute inset-x-0 top-0 h-[2.5px]"
+                    />
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="font-display text-sm font-black tracking-[0.06em] uppercase">
+                        {relic.name}
+                      </div>
+                      <span
+                        style={{ color: isCommon ? "#E8BE62" : isMythic ? "#F2D280" : "#F07C74" }}
+                        className="font-mono text-[10.5px] font-extrabold whitespace-nowrap"
+                      >
+                        {relic.cost.quantity.toLocaleString("en-US")}{" "}
+                        {relic.cost.slug === "gold" ? "GOLD" : "GEMS"}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-sans text-[11px] leading-relaxed text-[#B4AEA0]">
+                      {relic.tagline}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 

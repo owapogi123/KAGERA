@@ -225,7 +225,53 @@ export const CHARACTERS: CharacterDef[] = [
   { id: "thorfinn", name: "Thorfinn", shortName: "THORFINN", series: "Vinland Saga", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1C1914", "#3D3629", "#E5C16C"] },
   { id: "mustang", name: "Roy Mustang", shortName: "ROY MUSTANG", series: "Fullmetal Alchemist", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#161826", "#2E3252", "#FB923C"] },
   { id: "lelouch", name: "Lelouch Lamperouge", shortName: "LELOUCH", series: "Code Geass", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#1B0E24", "#3B1B4F", "#F43F5E"] },
+  // --- Sovereign 1-of-1 Matched Reliquary Roster (18 Bundled Official Portraits: Ghibli · Anime · Manga · Manhwa) ---
+  // Matched to 01 · Midnight Clockwork Rose [1/1]
+  { id: "ciel", name: "Ciel Phantomhive", shortName: "CIEL PHANTOMHIVE", series: "Black Butler", portraitUrl: "/portraits/ciel.png", bgScene: "indigo_mist", bgColors: ["#0D1224", "#1F2B4D", "#7AA2F7"] },
+  { id: "vanitas", name: "Vanitas", shortName: "VANITAS", series: "The Case Study of Vanitas", portraitUrl: "/portraits/vanitas.png", bgScene: "void_sky", bgColors: ["#0B132B", "#1C2E59", "#38BDF8"] },
+  { id: "howl", name: "Howl Pendragon", shortName: "HOWL PENDRAGON", series: "Howl's Moving Castle", portraitUrl: "/portraits/howl.png", bgScene: "starry_meadow", bgColors: ["#13182B", "#2A345C", "#93C5FD"] },
+  // Matched to 02 · Cathedral Crimson Shatter [1/1]
+  { id: "alucard", name: "Alucard", shortName: "ALUCARD", series: "Hellsing Ultimate", portraitUrl: "/portraits/alucard.png", bgScene: "crimson_domain", bgColors: ["#1C060A", "#4A0E17", "#E11D48"] },
+  { id: "kaneki", name: "Ken Kaneki", shortName: "KEN KANEKI", series: "Tokyo Ghoul", portraitUrl: "/portraits/kaneki.png", bgScene: "blood_moon", bgColors: ["#16080E", "#3D121F", "#F43F5E"] },
+  { id: "raizel", name: "Cadis Etrama Di Raizel", shortName: "RAIZEL", series: "Noblesse", portraitUrl: "/portraits/raizel.png", bgScene: "blood_moon", bgColors: ["#1A0912", "#421121", "#DC2626"] },
+  // Matched to 03 · Eclipse Abyss & Seraph [1/1]
+  { id: "dokja", name: "Kim Dokja", shortName: "KIM DOKJA", series: "Omniscient Reader's Viewpoint", portraitUrl: "/portraits/dokja.png", bgScene: "shadow_dungeon", bgColors: ["#140D26", "#2E1C54", "#F5C84C"] },
+  { id: "violet", name: "Violet Evergarden", shortName: "VIOLET EVERGARDEN", series: "Violet Evergarden", portraitUrl: "/portraits/violet.png", bgScene: "starry_meadow", bgColors: ["#18142B", "#3B2D5E", "#FDE047"] },
+  { id: "gilgamesh", name: "Gilgamesh", shortName: "GILGAMESH", series: "Fate/stay night", portraitUrl: "/portraits/gilgamesh.png", bgScene: "eclipse_cliff", bgColors: ["#211408", "#543210", "#FACC15"] },
+  // Matched to 04 · Prism Horizon Rift [1/1]
+  { id: "haku", name: "Haku", shortName: "HAKU", series: "Spirited Away", portraitUrl: "/portraits/haku.png", bgScene: "void_sky", bgColors: ["#0A1C2B", "#153D59", "#38BDF8"] },
+  { id: "baam", name: "Twenty-Fifth Baam", shortName: "TWENTY-FIFTH BAAM", series: "Tower of God", portraitUrl: "/portraits/baam.png", bgScene: "storm_grid", bgColors: ["#0B1530", "#18326B", "#60A5FA"] },
+  { id: "mob", name: "Shigeo Kageyama", shortName: "SHIGEO KAGEYAMA", series: "Mob Psycho 100", portraitUrl: "/portraits/mob.png", bgScene: "storm_grid", bgColors: ["#0F122E", "#242A69", "#7DF0FF"] },
+  // Matched to 05 · Void Astral Impasto [1/1]
+  { id: "musashi", name: "Miyamoto Musashi", shortName: "MIYAMOTO MUSASHI", series: "Vagabond", portraitUrl: "/portraits/musashi.png", bgScene: "wall_dusk", bgColors: ["#10121C", "#24293D", "#CBD5E1"] },
+  { id: "joonghyuk", name: "Yoo Joonghyuk", shortName: "YOO JOONGHYUK", series: "Omniscient Reader's Viewpoint", portraitUrl: "/portraits/joonghyuk.png", bgScene: "shadow_dungeon", bgColors: ["#0C0A18", "#1E1838", "#A78BFA"] },
+  { id: "kaonashi", name: "No-Face", shortName: "NO-FACE", series: "Spirited Away", portraitUrl: "/portraits/kaonashi.png", bgScene: "indigo_mist", bgColors: ["#090A14", "#1B1E33", "#C4B5FD"] },
+  // Matched to 06 · Shrine Nine-Tails Iridescence [1/1]
+  { id: "kusuriuri", name: "Medicine Seller", shortName: "MEDICINE SELLER", series: "Mononoke", portraitUrl: "/portraits/kusuriuri.png", bgScene: "moon_shrine", bgColors: ["#0F1A24", "#1E3B4A", "#5EFCE8"] },
+  { id: "sesshomaru", name: "Sesshomaru", shortName: "SESSHOMARU", series: "Inuyasha", portraitUrl: "/portraits/sesshomaru.png", bgScene: "moon_shrine", bgColors: ["#121629", "#282E54", "#67E8F9"] },
+  { id: "san", name: "San", shortName: "SAN", series: "Princess Mononoke", portraitUrl: "/portraits/san.png", bgScene: "moon_shrine", bgColors: ["#0B1F1D", "#19423D", "#2DD4BF"] },
 ];
+
+export const SOVEREIGN_RELIQUARY_CHARACTER_IDS = [
+  "ciel",
+  "vanitas",
+  "howl",
+  "alucard",
+  "kaneki",
+  "raizel",
+  "dokja",
+  "violet",
+  "gilgamesh",
+  "haku",
+  "baam",
+  "mob",
+  "musashi",
+  "joonghyuk",
+  "kaonashi",
+  "kusuriuri",
+  "sesshomaru",
+  "san",
+] as const;
 
 export const CORE_BUNDLED_CHARACTER_IDS = [
   "gojo",
@@ -250,7 +296,7 @@ export const LIMITED_CHARACTERS: CharacterDef[] = [
     name: "KAGERA",
     shortName: "KAGERA",
     series: "Limited Time Edition",
-    portraitUrl: "/assets/aistudio/kagera-logo-2d-1024_2c20016c.png",
+    portraitUrl: "/brand/kagera-logo-2d-1024.png",
     bgScene: "crimson_domain",
     bgColors: ["#07080C", "#120B12", "#E03A4E"],
     limitedEdition: {

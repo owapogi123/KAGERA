@@ -262,6 +262,44 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS frame_relic_rolls (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      relic_id TEXT NOT NULL,
+      frame_id TEXT NOT NULL,
+      rarity_tier TEXT NOT NULL,
+      effective_chance_pct REAL NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_member_xp (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+      chat_xp INTEGER NOT NULL DEFAULT 0 CHECK (chat_xp >= 0),
+      voice_xp INTEGER NOT NULL DEFAULT 0 CHECK (voice_xp >= 0),
+      level INTEGER NOT NULL DEFAULT 0 CHECK (level >= 0),
+      messages_counted INTEGER NOT NULL DEFAULT 0 CHECK (messages_counted >= 0),
+      voice_minutes INTEGER NOT NULL DEFAULT 0 CHECK (voice_minutes >= 0),
+      last_chat_xp_at INTEGER NOT NULL DEFAULT 0,
+      last_voice_xp_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_level_roles (
+      guild_id TEXT NOT NULL,
+      milestone_level INTEGER NOT NULL,
+      role_id TEXT NOT NULL,
+      custom_emoji TEXT,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (guild_id, milestone_level)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_relic_rolls_user ON frame_relic_rolls(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_guild_member_xp_rank ON guild_member_xp(guild_id, xp DESC, updated_at ASC);
+
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);
     CREATE INDEX IF NOT EXISTS idx_reminders_enabled ON user_reminders(enabled, kind);
@@ -381,6 +419,15 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!slotCols.has("contest_resolves_at")) {
     db.exec(`ALTER TABLE active_drop_slots ADD COLUMN contest_resolves_at INTEGER`);
+  }
+
+  const levelRoleCols = new Set(
+    (db.prepare(`PRAGMA table_info(guild_level_roles)`).all() as { name: string }[]).map(
+      (c) => c.name
+    )
+  );
+  if (!levelRoleCols.has("custom_emoji")) {
+    db.exec(`ALTER TABLE guild_level_roles ADD COLUMN custom_emoji TEXT`);
   }
 
   return db;

@@ -3,9 +3,9 @@ FROM node:22-slim
 
 WORKDIR /app
 
-# Install native build tools for better-sqlite3 and canvas runtime fonts
+# Install native build tools for better-sqlite3 and canvas runtime fonts (including CJK for Sumi-e Kanji badges)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 make g++ fonts-dejavu-core fonts-liberation ca-certificates \
+    python3 make g++ fonts-dejavu-core fonts-liberation fonts-noto-cjk ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./
