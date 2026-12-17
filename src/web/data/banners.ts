@@ -1,3 +1,7 @@
+import { CHARACTERS } from "./characters";
+
+const STANDARD_ROSTER_COUNT = CHARACTERS.filter((c) => !c.limitedEdition).length;
+
 export interface EventBannerDef {
   id: string;
   name: string;
@@ -15,7 +19,7 @@ export const EVENT_BANNERS: readonly EventBannerDef[] = [
   {
     id: "standard",
     name: "Standard Archive",
-    tagline: "All 90 characters across Studio Ghibli, anime, manga & manhwa at balanced weights.",
+    tagline: `All ${STANDARD_ROSTER_COUNT} characters across Studio Ghibli, anime, manga & manhwa at balanced weights.`,
     accentHex: "#EFECE4",
     featuredCharacterIds: [],
     featuredRatePerSlot: 0,

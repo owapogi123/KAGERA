@@ -1504,6 +1504,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         ? interaction.guild.roles.cache.get(settings.autoRoleId)
         : undefined;
 
+      const liveMemberCount = await resolveLiveGuildMemberCount(interaction.guild);
       const payload = await buildWelcomeMessagePayload(db, {
         guildId: interaction.guild.id,
         guildName: interaction.guild.name,
@@ -1511,7 +1512,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         displayName: interaction.user.displayName ?? interaction.user.username,
         username: interaction.user.username,
         avatarUrl: interaction.user.displayAvatarURL({ extension: "png", size: 256 }),
-        memberCount: interaction.guild.memberCount || 1,
+        memberCount: liveMemberCount,
         rulesChannelId: rulesCh?.id ?? null,
         arenaChannelId: arenaCh?.id ?? null,
         announcementsChannelId: announcementsCh?.id ?? null,
@@ -1722,6 +1723,32 @@ async function resolveGuildWelcomeChannel(
   return null;
 }
 
+async function resolveLiveGuildMemberCount(guild: Guild): Promise<number> {
+  try {
+    const liveData = (await guild.client.rest.get(Routes.guild(guild.id), {
+      query: new URLSearchParams({ with_counts: "true" }),
+    })) as { approximate_member_count?: number } | null;
+    if (
+      typeof liveData?.approximate_member_count === "number" &&
+      Number.isFinite(liveData.approximate_member_count) &&
+      liveData.approximate_member_count > 0
+    ) {
+      return Math.floor(liveData.approximate_member_count);
+    }
+  } catch {
+    // Fall back to fresh guild fetch / cached memberCount below
+  }
+  try {
+    const refreshed = await guild.fetch();
+    if (refreshed.memberCount > 0) {
+      return refreshed.memberCount;
+    }
+  } catch {
+    // Fall back to cached memberCount
+  }
+  return Math.max(1, guild.memberCount || 1);
+}
+
 async function handleMemberJoinWelcome(params: {
   guild: Guild;
   user: User;
@@ -1776,6 +1803,8 @@ async function handleMemberJoinWelcome(params: {
     }
   }
 
+  const liveMemberCount = await resolveLiveGuildMemberCount(guild);
+
   let welcomeDelivered = false;
   if (welcomeChannel && "send" in welcomeChannel) {
     if (guild.channels.cache.size === 0) {
@@ -1806,7 +1835,7 @@ async function handleMemberJoinWelcome(params: {
       displayName: member?.displayName || user.displayName || user.username,
       username: user.username,
       avatarUrl: user.displayAvatarURL({ extension: "png", size: 256 }),
-      memberCount: guild.memberCount || 1,
+      memberCount: liveMemberCount,
       rulesChannelId: rulesCh?.id ?? null,
       arenaChannelId: arenaCh?.id ?? null,
       announcementsChannelId: announcementsCh?.id ?? null,
@@ -1842,7 +1871,7 @@ async function handleMemberJoinWelcome(params: {
               username: user.username,
               displayName: member?.displayName || user.displayName || user.username,
               accountCreatedAtMs: user.createdTimestamp,
-              memberCount: guild.memberCount || 1,
+              memberCount: liveMemberCount,
               autoRoleStatus,
               welcomeDelivered,
               avatarUrl: user.displayAvatarURL({ size: 128 }),

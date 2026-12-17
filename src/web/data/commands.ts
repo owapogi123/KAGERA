@@ -1,3 +1,8 @@
+import { FRAMES } from "./cosmetics";
+
+const COLLECTABLE_FRAME_COUNT = FRAMES.filter((f) => f.id !== "common_silver").length;
+const LIMITED_FRAME_COUNT = FRAMES.filter((f) => typeof f.maxGlobalSupply === "number").length;
+
 export type BotCommandCategoryId = "cards" | "info" | "economy" | "social" | "utility";
 
 export interface BotCommandCategory {
@@ -228,7 +233,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     primaryToken: "frames",
     aliases: ["fv", "framevault"],
     slash: "/frames",
-    summary: "View your collected Frame Codex progress (out of 43, including 6 Sovereign 1/1 Limiteds) and dismantle spare duplicates in 1 click.",
+    summary: `View your collected Frame Codex progress (out of ${COLLECTABLE_FRAME_COUNT}, including ${LIMITED_FRAME_COUNT} Sovereign 1/1 Limiteds) and dismantle spare duplicates in 1 click.`,
     exampleToken: "frames",
   },
   {
