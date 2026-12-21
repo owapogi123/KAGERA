@@ -13,6 +13,7 @@ import {
 import {
   handleLeaderboardTabButton,
   handleLiveTradeChatMessage,
+  handleMorphButton,
   handleMultiBurnButton,
   handlePrefixMessage,
   handleShopTabButton,
@@ -482,6 +483,66 @@ test("Universal bulk kbuy supports trailing/leading amounts, max keyword, atomic
   assert.ok(maxBuy);
   assert.equal(maxBuy.ephemeral, undefined);
   assert.ok(getFullState(db, buyer, now).inventory.drop_pass > 100);
+
+  db.close();
+});
+
+test("kmorph shows live preview PNG with Apply/Cancel confirmation before consuming Glass Star Entities", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_760_000_000_000;
+  const owner = "888222333444555666";
+  const intruder = "888222333444555777";
+  const [cardCode] = seedPlayerWithCards(db, owner, 1, now);
+  ensureUserExists(db, intruder, now);
+  addItemQty(db, owner, "glass_star_entity", 3);
+
+  // 1. Running `kmorph <code> crimson` returns a live preview PNG + Apply/Cancel buttons and spends ZERO entities
+  const preview = await handlePrefixMessage(db, owner, `kmorph ${cardCode} crimson`, { now });
+  assert.ok(preview);
+  assert.equal(preview.ephemeral, undefined);
+  assert.match(preview.embed.toJSON().title ?? "", /Morph Preview · Crimson Ink/);
+  assert.ok(preview.attachment?.buffer && preview.attachment.buffer.length > 500);
+  assert.equal(preview.buttons?.length, 2);
+  assert.equal(getCardByCode(db, cardCode)?.card.cosmetics.morph, "default_silver");
+  assert.equal(getFullState(db, owner, now).inventory.glass_star_entity, 3);
+
+  const applyBtnId = preview.buttons![0].customId;
+  const cancelBtnId = preview.buttons![1].customId;
+
+  // 2. Another player cannot click the owner's confirmation buttons
+  const denied = await handleMorphButton(db, intruder, applyBtnId, { now });
+  assert.equal(denied.ok, false);
+  assert.match(denied.ephemeralMessage ?? "", /Only the collector/i);
+
+  // 3. Clicking Cancel aborts cleanly with 0 entities spent and card untouched
+  const cancelled = await handleMorphButton(db, owner, cancelBtnId, { now });
+  assert.equal(cancelled.ok, true);
+  assert.match(cancelled.reply?.embed.toJSON().title ?? "", /Morph Cancelled/);
+  assert.equal(getCardByCode(db, cardCode)?.card.cosmetics.morph, "default_silver");
+  assert.equal(getFullState(db, owner, now).inventory.glass_star_entity, 3);
+
+  // 4. Clicking Apply atomically deducts 1 Glass Star Entity, applies Crimson Ink, and attaches rendered PNG
+  const applied = await handleMorphButton(db, owner, applyBtnId, { now });
+  assert.equal(applied.ok, true);
+  assert.match(applied.reply?.embed.toJSON().title ?? "", /Morph Applied · Crimson Ink/);
+  assert.ok(applied.reply?.attachment?.buffer && applied.reply.attachment.buffer.length > 500);
+  assert.equal(getCardByCode(db, cardCode)?.card.cosmetics.morph, "crimson_blood");
+  assert.equal(getFullState(db, owner, now).inventory.glass_star_entity, 2);
+
+  // 5. Re-morphing to the same preset is rejected upfront
+  const sameMorph = await handlePrefixMessage(db, owner, `kmorph ${cardCode} crimson`, { now });
+  assert.ok(sameMorph);
+  assert.equal(sameMorph.ephemeral, true);
+  assert.match(sameMorph.embed.toJSON().title ?? "", /Already Applied/);
+
+  // 6. Resetting with `clear` shows Free confirmation and resets without consuming Glass Star Entities
+  const resetPreview = await handlePrefixMessage(db, owner, `kmorph ${cardCode} clear`, { now });
+  assert.ok(resetPreview);
+  assert.match(resetPreview.embed.toJSON().title ?? "", /Confirm Reset Morph/);
+  const resetApplied = await handleMorphButton(db, owner, resetPreview.buttons![0].customId, { now });
+  assert.equal(resetApplied.ok, true);
+  assert.equal(getCardByCode(db, cardCode)?.card.cosmetics.morph, "default_silver");
+  assert.equal(getFullState(db, owner, now).inventory.glass_star_entity, 2);
 
   db.close();
 });

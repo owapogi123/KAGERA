@@ -110,6 +110,7 @@ import { parseTradeChatInput } from "./tradeChatParser";
 
 export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
+export const MORPH_BUTTON_PREFIX = "kagera_morph";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
 export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
@@ -2739,17 +2740,90 @@ export async function handleUseFrameButton(
   }
 }
 
-export function handleMorphCommand(
+export function buildMorphCustomId(
+  action: "apply" | "cancel",
+  userId: string,
+  cardCode: string,
+  morphId: MorphId
+): string {
+  return `${MORPH_BUTTON_PREFIX}:${action}:${userId}:${cardCode}:${morphId}`;
+}
+
+export function parseMorphCustomId(customId: string): {
+  action: "apply" | "cancel";
+  userId: string;
+  cardCode: string;
+  morphId: MorphId;
+} | null {
+  const parts = customId.split(":");
+  if (parts.length !== 5 || parts[0] !== MORPH_BUTTON_PREFIX) return null;
+  const [, action, userId, cardCode, morphId] = parts;
+  if (action !== "apply" && action !== "cancel") return null;
+  if (!userId || userId.length > 64) return null;
+  if (!cardCode || cardCode.length > 16) return null;
+  if (!MORPHS.some((m) => m.id === morphId)) return null;
+  return { action, userId, cardCode, morphId: morphId as MorphId };
+}
+
+async function renderCardMorphPreviewPngAttachment(
+  db: KageraDatabase,
+  card: OwnedCard,
+  ownerId: string,
+  wishlistCount: number,
+  isOwnerWishlisted: boolean,
+  toMorph: MorphId,
+  label: string,
+  options: { allowRemoteAutoFetch?: boolean } = {}
+): Promise<{ buffer: Buffer; filename: string }> {
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, ownerId);
+  const resolved = await resolveAndLoadServerCardArtwork(
+    db,
+    card.characterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    card.customPortraitUrl,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const previewCard: OwnedCard = {
+    ...card,
+    cosmetics: {
+      ...card.cosmetics,
+      morph: toMorph,
+    },
+  };
+
+  const buffer = await renderSingleCardPng({
+    card: previewCard,
+    wishlistCount,
+    isWishlisted: isOwnerWishlisted,
+    artwork: resolved.artwork,
+    crop: resolved.crop,
+    timeSec: 1.1,
+  });
+
+  return {
+    buffer,
+    filename: `kagera-morph-${label}-${card.code}-${toMorph}.png`,
+  };
+}
+
+export async function handleMorphCommand(
   db: KageraDatabase,
   userId: string,
   rawCode: string,
   rawMorphQuery: string,
-  now: number = Date.now()
-): DiscordCommandReply {
+  nowOrOptions: number | { now?: number; allowRemoteAutoFetch?: boolean; prefix?: string } = Date.now()
+): Promise<DiscordCommandReply> {
+  const now = typeof nowOrOptions === "number" ? nowOrOptions : (nowOrOptions.now ?? Date.now());
+  const allowRemoteAutoFetch =
+    typeof nowOrOptions === "number" ? false : (nowOrOptions.allowRemoteAutoFetch ?? false);
+  const prefix = typeof nowOrOptions === "number" ? "k" : (nowOrOptions.prefix ?? "k");
+
   let code = rawCode.trim();
   let query = rawMorphQuery.trim().toLowerCase();
 
-  // If called with no arguments (or "list"), show organized Morph Catalog + Glass Star Entity balance
+  // If called with no arguments (or "list"), show concise Morph Catalog + Glass Star Entity balance
   if (!code || (code.toLowerCase() === "list" && !query)) {
     const state = getFullState(db, userId, now);
     const entities = state.inventory.glass_star_entity;
@@ -2757,27 +2831,27 @@ export function handleMorphCommand(
       const cost = getRequiredGlassStarEntitiesForMorph(m.id as MorphId);
       const tier =
         cost === 0
-          ? "Free Reset"
+          ? "Free"
           : `${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}`;
       return `• **${m.name}** — ${tier}`;
     });
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("Cosmetics · Color Morphs")
+        .setTitle("Color Morphs")
         .setDescription(
           [
-            `Owned: **${entities.toLocaleString()}× Glass Star ${entities === 1 ? "Entity" : "Entities"}** *(earned exclusively from Job Board \`kwork\` shifts)*`,
+            `Glass Star Entities: **${entities.toLocaleString()}**`,
             "",
             ...lines,
             "",
-            "Apply: `k!morph [code] <preset>` (omit code to target your latest card) · Reset: `k!morph [code] clear`",
+            `Preview & Apply: \`${prefix}morph [code] <preset>\` · Reset: \`${prefix}morph [code] clear\``,
           ].join("\n")
         ),
     };
   }
 
-  // Allow `k!morph crimson` or `k!morph clear` targeting latest owned card automatically
+  // Allow `kmorph crimson` or `kmorph clear` targeting latest owned card automatically
   if (code && !query) {
     const directCard = getCardByCode(db, code);
     if (!directCard || directCard.ownerId !== userId) {
@@ -2791,11 +2865,12 @@ export function handleMorphCommand(
 
   if (!code || !query) {
     const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
-    return errReply("Morph Usage", `Use \`k!morph [code] <preset | clear>\`.\nMorphs: ${names}`);
+    return errReply("Morph Usage", `\`${prefix}morph [code] <preset | clear>\`\n${names}`);
   }
+
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
-    return errReply("Card Not Found", `Card [${code}] was not found in your collection.`);
+    return errReply("Card Not Found", `Card \`[${code}]\` was not found in your collection.`);
   }
 
   const matched =
@@ -2809,30 +2884,155 @@ export function handleMorphCommand(
         );
   if (!matched) {
     const names = MORPHS.map((m) => `\`${m.name}\``).join(", ");
-    return errReply("Morph Not Found", `No morph matched \`${query}\`. Available: ${names}`);
+    return errReply("Morph Not Found", `No morph matched \`${query}\`.\n${names}`);
+  }
+
+  const targetMorphId = matched.id as MorphId;
+  if (existing.card.cosmetics.morph === targetMorphId) {
+    return errReply(
+      "Already Applied",
+      `Card \`[${existing.card.code}]\` already has **${matched.name}** applied.`
+    );
+  }
+
+  const state = getFullState(db, userId, now);
+  const ownedEntities = state.inventory.glass_star_entity;
+  const cost = getRequiredGlassStarEntitiesForMorph(targetMorphId);
+  if (cost > 0 && ownedEntities < cost) {
+    return errReply(
+      "Not Enough Glass Star Entities",
+      `**${matched.name}** requires **${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}** (you own **${ownedEntities}**).\nEarn more from \`${prefix}work\`.`
+    );
+  }
+
+  const attachment = await renderCardMorphPreviewPngAttachment(
+    db,
+    existing.card,
+    existing.ownerId,
+    existing.wishlistCount,
+    existing.isOwnerWishlisted,
+    targetMorphId,
+    "preview",
+    { allowRemoteAutoFetch }
+  );
+
+  const ch = getCharacterById(existing.card.characterId);
+  const cardLine = ch.limitedEdition?.hideStarsAndPrint
+    ? `**${ch.name}** \`[${existing.card.code}]\` · ${ch.limitedEdition.editionLabel}`
+    : `**${ch.name}** \`[${existing.card.code}]\` · #${existing.card.printNumber} · ${formatStars(existing.card.stars)}`;
+  const costLine =
+    cost > 0
+      ? `Cost: **${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}** *(Owned: ${ownedEntities.toLocaleString()})*`
+      : "Cost: **Free** (resets to Silver Matte)";
+
+  const isReset = targetMorphId === "default_silver";
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_GOLD)
+    .setTitle(isReset ? "Confirm Reset Morph" : `Morph Preview · ${matched.name}`)
+    .setDescription(`${cardLine}\n${costLine}`)
+    .setImage(`attachment://${attachment.filename}`);
+
+  const buttons: DiscordButtonSpec[] = [
+    {
+      customId: buildMorphCustomId("apply", userId, existing.card.code, targetMorphId),
+      label: isReset ? "Reset Morph" : "Apply Morph",
+      disabled: false,
+      style: "success",
+    },
+    {
+      customId: buildMorphCustomId("cancel", userId, existing.card.code, targetMorphId),
+      label: "Cancel",
+      disabled: false,
+      style: "secondary",
+    },
+  ];
+
+  return { embed, attachment, buttons };
+}
+
+export async function handleMorphButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const now = options.now ?? Date.now();
+  const parsed = parseMorphCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid morph confirmation payload." };
+  }
+
+  if (parsed.userId !== clickerUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the collector who started this morph can confirm or cancel it.",
+    };
+  }
+
+  if (parsed.action === "cancel") {
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle("Morph Cancelled")
+          .setDescription(`No changes made to \`[${parsed.cardCode}]\` — **0** Glass Star Entities spent.`),
+      },
+    };
   }
 
   try {
-    const cost = getRequiredGlassStarEntitiesForMorph(matched.id as MorphId);
+    const matched = MORPHS.find((m) => m.id === parsed.morphId) ?? MORPHS[0];
+    const cost = getRequiredGlassStarEntitiesForMorph(parsed.morphId);
     const after = applyWorkshopActionTx(
       db,
-      userId,
-      existing.card.code,
-      { action: "apply_morph", morphId: matched.id as MorphId },
+      parsed.userId,
+      parsed.cardCode,
+      { action: "apply_morph", morphId: parsed.morphId },
       now
     );
-    const costNote =
+    const lookup = getCardByCode(db, after.card.code);
+    const ch = getCharacterById(after.card.characterId);
+    const attachment = lookup
+      ? await renderCardMorphPreviewPngAttachment(
+          db,
+          lookup.card,
+          lookup.ownerId,
+          lookup.wishlistCount,
+          lookup.isOwnerWishlisted,
+          parsed.morphId,
+          "applied",
+          { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+        )
+      : undefined;
+
+    const cardLine = ch.limitedEdition?.hideStarsAndPrint
+      ? `**${ch.name}** \`[${after.card.code}]\` · ${ch.limitedEdition.editionLabel}`
+      : `**${ch.name}** \`[${after.card.code}]\` · #${after.card.printNumber} · ${formatStars(after.card.stars)}`;
+    const costLine =
       cost > 0
-        ? `\nSpent **${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}** (${after.state.inventory.glass_star_entity.toLocaleString()}× remaining).`
+        ? `\nSpent **${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}** · **${after.state.inventory.glass_star_entity.toLocaleString()}** left`
         : "";
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_SUCCESS)
+      .setTitle(parsed.morphId === "default_silver" ? "Morph Reset" : `Morph Applied · ${matched.name}`)
+      .setDescription(`${cardLine}${costLine}`);
+    if (attachment) {
+      embed.setImage(`attachment://${attachment.filename}`);
+    }
+
     return {
-      embed: new EmbedBuilder()
-        .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle(matched.id === "default_silver" ? "Morph Reset" : "Morph Applied")
-        .setDescription(`Applied **${matched.name}** to \`[${existing.card.code}]\`.${costNote}`),
+      ok: true,
+      reply: {
+        embed,
+        attachment,
+      },
     };
   } catch (err) {
-    if (err instanceof EconomyError) return errReply("Morph Error", err.message);
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
     throw err;
   }
 }

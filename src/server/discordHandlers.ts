@@ -116,6 +116,7 @@ import {
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
+  MORPH_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
   MYSTIC_DYE_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
@@ -139,6 +140,7 @@ import {
   handleMarketBuyCommand,
   handleMarketCancelCommand,
   handleMarketCommand,
+  handleMorphButton,
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
@@ -208,6 +210,7 @@ export {
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
+  MORPH_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
   MYSTIC_DYE_BUTTON_PREFIX,
   RAID_ACTION_BUTTON_PREFIX,
@@ -249,6 +252,7 @@ export {
   handleMarketBuyCommand,
   handleMarketCancelCommand,
   handleMarketCommand,
+  handleMorphButton,
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
@@ -4800,7 +4804,11 @@ export async function handlePrefixMessage(
         prefix: getEffectiveUserPrefix(db, userId),
       });
     case "morph":
-      return handleMorphCommand(db, userId, parsed.code, parsed.query, options.now);
+      return handleMorphCommand(db, userId, parsed.code, parsed.query, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
     case "aura":
       return handleAuraCommand(db, userId, parsed.code, parsed.query, options.now, {
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,

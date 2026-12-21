@@ -32,6 +32,12 @@ import {
   type SharedCanvas2DContext,
   drawFrameTransitionOverlay,
 } from "./frameTransitionDraw";
+import {
+  type MorphCanvas2DLike,
+  drawSculptedMorphChassis,
+  getMorphApertureLayout,
+  hexToRgba,
+} from "./morphRenderer";
 import { drawCharacterBackground } from "./pixelSprites";
 import { getLoadedArtwork } from "./spriteCache";
 
@@ -277,18 +283,19 @@ function drawMatteCardstockAndVignette(
   morph: MorphPalette,
   stars: number
 ): void {
-  // 1. Subtle morph edge color-grading wash (strictly outer perimeter, transparent over center face)
-  if (morph.id !== "default_silver") {
+  // 1. Morph edge color-grading wash (strictly outer perimeter, transparent over center face)
+  const isMorphed = morph.id !== "default_silver";
+  if (isMorphed) {
     const edgeGrad = ctx.createRadialGradient(
       CARD_W * 0.5,
       CARD_H * 0.42,
-      CARD_W * 0.34,
+      CARD_W * 0.3,
       CARD_W * 0.5,
       CARD_H * 0.5,
-      CARD_H * 0.66
+      CARD_H * 0.64
     );
     edgeGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
-    edgeGrad.addColorStop(0.65, "rgba(0, 0, 0, 0)");
+    edgeGrad.addColorStop(0.58, "rgba(0, 0, 0, 0)");
     edgeGrad.addColorStop(1, morph.edgeTint);
     ctx.save();
     ctx.globalCompositeOperation = "screen";
@@ -297,22 +304,24 @@ function drawMatteCardstockAndVignette(
     ctx.restore();
   }
 
+  const scrimBase = isMorphed ? morph.outline : "#0A090E";
+
   // 2. Soft top micro-vignette (keeps top-corner OG & wishlist tags readable)
-  const topScrim = ctx.createLinearGradient(0, 0, 0, 120);
-  topScrim.addColorStop(0, "rgba(10, 9, 14, 0.38)");
-  topScrim.addColorStop(1, "rgba(10, 9, 14, 0)");
+  const topScrim = ctx.createLinearGradient(0, 0, 0, 128);
+  topScrim.addColorStop(0, hexToRgba(scrimBase, 0.42));
+  topScrim.addColorStop(1, hexToRgba(scrimBase, 0));
   ctx.fillStyle = topScrim;
-  ctx.fillRect(0, 0, CARD_W, 120);
+  ctx.fillRect(0, 0, CARD_W, 128);
 
   // 3. Soft bottom gradient vignette for crisp editorial white & gold typography
-  const bottomVignette = ctx.createLinearGradient(0, 470, 0, CARD_H);
-  bottomVignette.addColorStop(0, "rgba(10, 9, 14, 0)");
-  bottomVignette.addColorStop(0.32, "rgba(10, 9, 14, 0.26)");
-  bottomVignette.addColorStop(0.62, "rgba(10, 9, 14, 0.72)");
-  bottomVignette.addColorStop(0.84, "rgba(10, 9, 14, 0.91)");
-  bottomVignette.addColorStop(1, "rgba(10, 9, 14, 0.97)");
+  const bottomVignette = ctx.createLinearGradient(0, 440, 0, CARD_H);
+  bottomVignette.addColorStop(0, hexToRgba(scrimBase, 0));
+  bottomVignette.addColorStop(0.28, hexToRgba(scrimBase, 0.3));
+  bottomVignette.addColorStop(0.56, hexToRgba(scrimBase, 0.8));
+  bottomVignette.addColorStop(0.8, hexToRgba(scrimBase, 0.94));
+  bottomVignette.addColorStop(1, hexToRgba(scrimBase, 0.98));
   ctx.fillStyle = bottomVignette;
-  ctx.fillRect(0, 470, CARD_W, CARD_H - 470);
+  ctx.fillRect(0, 440, CARD_W, CARD_H - 440);
 
   // 4. Worn / Weathered condition cardstock aging for 1★–2★ cards
   if (stars === 1) {
@@ -358,19 +367,35 @@ function drawMinimalistFrame(
   foilGrad.addColorStop(0.68, m.highlight);
   foilGrad.addColorStop(1, m.shadow);
 
+  const hasBespokeOverlay = Boolean(getFrameById(frameId).overlayUrl);
+  const morphAperture = getMorphApertureLayout(m, hasBespokeOverlay, CARD_W, CARD_H, CARD_RADIUS);
+
   ctx.save();
 
-  if (frameId === "common_silver") {
-    // Clean Borderless Print: edge-to-edge full-art with ultra-fine hairline rim
-    traceRoundedRect(ctx, 1.5, 1.5, CARD_W - 3, CARD_H - 3, CARD_RADIUS - 1);
-    ctx.strokeStyle = `${m.mid}90`;
-    ctx.lineWidth = 2;
-    ctx.stroke();
+  if (morphAperture.hasBezel) {
+    drawSculptedMorphChassis(
+      ctx as unknown as MorphCanvas2DLike,
+      m,
+      morphAperture,
+      CARD_W,
+      CARD_H,
+      CARD_RADIUS
+    );
+  }
 
-    traceRoundedRect(ctx, 11, 11, CARD_W - 22, CARD_H - 22, CARD_RADIUS - 8);
-    ctx.strokeStyle = `${m.highlight}33`;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+  if (frameId === "common_silver") {
+    if (!morphAperture.hasBezel) {
+      // Clean Borderless Print: edge-to-edge full-art with ultra-fine hairline rim
+      traceRoundedRect(ctx, 1.5, 1.5, CARD_W - 3, CARD_H - 3, CARD_RADIUS - 1);
+      ctx.strokeStyle = `${m.mid}90`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      traceRoundedRect(ctx, 11, 11, CARD_W - 22, CARD_H - 22, CARD_RADIUS - 8);
+      ctx.strokeStyle = `${m.highlight}33`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
   } else if (frameId === "retro_rpg") {
     // Thin Gold Foil Pinstripe: refined double hairline foil border + micro corner diamonds
     traceRoundedRect(ctx, 5, 5, CARD_W - 10, CARD_H - 10, CARD_RADIUS - 4);
@@ -522,7 +547,6 @@ function drawMinimalistFrame(
     ctx.stroke();
   }
 
-  const hasBespokeOverlay = Boolean(getFrameById(frameId).overlayUrl);
   if (hasBespokeOverlay) {
     const sigImg = getBrowserSignatureFrameImage(frameId);
     if (sigImg) {
@@ -530,8 +554,41 @@ function drawMinimalistFrame(
       ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
       ctx.shadowBlur = 14;
       ctx.shadowOffsetY = 4;
-      // Bleed +1px past canvas edge so bespoke frame designs fully cover the entire card layout with zero outer border peek
-      ctx.drawImage(sigImg, -1, -1, CARD_W + 2, CARD_H + 2);
+      if (m.id !== "default_silver" && typeof document !== "undefined") {
+        const fw = CARD_W + 2;
+        const fh = CARD_H + 2;
+        const frameBuf = document.createElement("canvas");
+        frameBuf.width = fw;
+        frameBuf.height = fh;
+        const fctx = frameBuf.getContext("2d");
+        const tintBuf = document.createElement("canvas");
+        tintBuf.width = fw;
+        tintBuf.height = fh;
+        const tctx = tintBuf.getContext("2d");
+        if (fctx && tctx) {
+          fctx.drawImage(sigImg, 0, 0, fw, fh);
+          tctx.drawImage(sigImg, 0, 0, fw, fh);
+          tctx.globalCompositeOperation = "color";
+          const tintGrad = tctx.createLinearGradient(0, 0, fw, fh);
+          tintGrad.addColorStop(0, m.highlight);
+          tintGrad.addColorStop(0.5, m.mid);
+          tintGrad.addColorStop(1, m.shadow);
+          tctx.fillStyle = tintGrad;
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "destination-in";
+          tctx.drawImage(sigImg, 0, 0, fw, fh);
+          fctx.save();
+          fctx.globalAlpha = 0.62;
+          fctx.drawImage(tintBuf, 0, 0);
+          fctx.restore();
+          ctx.drawImage(frameBuf, -1, -1, fw, fh);
+        } else {
+          ctx.drawImage(sigImg, -1, -1, fw, fh);
+        }
+      } else {
+        // Bleed +1px past canvas edge so bespoke frame designs fully cover the entire card layout with zero outer border peek
+        ctx.drawImage(sigImg, -1, -1, CARD_W + 2, CARD_H + 2);
+      }
       ctx.restore();
     }
   }
@@ -693,17 +750,22 @@ function drawFloatingEditorialUi(
     return;
   }
 
+  const isMorphed = m.id !== "default_silver";
+  const hasBespokeOverlay = Boolean(getFrameById(card.cosmetics.frame).overlayUrl);
+  const hasMorphBezel = isMorphed && !hasBespokeOverlay;
+  const edgePad = hasMorphBezel ? 36 : 28;
+
   // --- Top-Left Subtle OG Badge (only for scarce 3-char OG codes) ---
   if (og) {
-    const bx = 28;
-    const by = 28;
+    const bx = edgePad;
+    const by = edgePad;
     const bw = 52;
     const bh = 28;
     traceRoundedRect(ctx, bx, by, bw, bh, 7);
-    ctx.fillStyle = "rgba(12, 14, 20, 0.72)";
+    ctx.fillStyle = "rgba(12, 14, 20, 0.78)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(242, 198, 92, 0.82)";
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = isMorphed ? m.highlight : "rgba(242, 198, 92, 0.82)";
+    ctx.lineWidth = 1.35;
     ctx.stroke();
 
     ctx.font = '700 13px "JetBrains Mono", ui-monospace, monospace';
@@ -719,14 +781,18 @@ function drawFloatingEditorialUi(
   const textW = ctx.measureText(wlLabel).width;
   const chipW = Math.ceil(32 + textW + 12);
   const chipH = 28;
-  const chipX = CARD_W - 28 - chipW;
-  const chipY = 28;
+  const chipX = CARD_W - edgePad - chipW;
+  const chipY = edgePad;
 
   traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 7);
-  ctx.fillStyle = "rgba(12, 14, 20, 0.72)";
+  ctx.fillStyle = isMorphed ? hexToRgba(m.outline, 0.84) : "rgba(12, 14, 20, 0.72)";
   ctx.fill();
-  ctx.strokeStyle = isWishlisted ? "rgba(240, 90, 118, 0.85)" : `${m.mid}70`;
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = isWishlisted
+    ? "rgba(240, 90, 118, 0.9)"
+    : isMorphed
+      ? hexToRgba(m.highlight, 0.85)
+      : `${m.mid}70`;
+  ctx.lineWidth = isMorphed ? 1.45 : 1.25;
   ctx.stroke();
 
   drawVectorHeart(
@@ -742,12 +808,22 @@ function drawFloatingEditorialUi(
   ctx.fillText(wlLabel, chipX + 28, chipY + chipH / 2 + 0.5);
 
   // --- Floating Bottom Editorial Block (high-contrast typography over soft bottom vignette) ---
-  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - 52, 0, CARD_W / 2 + 52, 0);
+  const ruleHalfW = isMorphed ? 74 : 52;
+  const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - ruleHalfW, 0, CARD_W / 2 + ruleHalfW, 0);
   ruleGrad.addColorStop(0, "rgba(255,255,255,0)");
-  ruleGrad.addColorStop(0.5, `${m.highlight}C8`);
+  if (isMorphed) {
+    ruleGrad.addColorStop(0.28, hexToRgba(m.mid, 0.92));
+    ruleGrad.addColorStop(0.5, m.accent);
+    ruleGrad.addColorStop(0.72, hexToRgba(m.mid, 0.92));
+  } else {
+    ruleGrad.addColorStop(0.5, `${m.highlight}C8`);
+  }
   ruleGrad.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = ruleGrad;
-  ctx.fillRect(CARD_W / 2 - 52, 638, 104, 1.5);
+  ctx.fillRect(CARD_W / 2 - ruleHalfW, 637, ruleHalfW * 2, isMorphed ? 2 : 1.5);
+  if (isMorphed) {
+    drawDiamond(ctx, CARD_W / 2, 638, 4.6, m.accent);
+  }
 
   // Row 1: Character Name
   const displayName = char.name.toUpperCase();
@@ -758,17 +834,25 @@ function drawFloatingEditorialUi(
   ctx.shadowColor = "rgba(4, 6, 12, 0.9)";
   ctx.shadowBlur = 12;
   ctx.shadowOffsetY = 2;
-  ctx.fillStyle = "#F8FAFE";
-  ctx.fillText(displayName, CARD_W / 2, 674, CARD_W - 64);
+  if (isMorphed) {
+    const nameGrad = ctx.createLinearGradient(0, 654, 0, 694);
+    nameGrad.addColorStop(0, "#FFFFFF");
+    nameGrad.addColorStop(0.68, m.accent);
+    nameGrad.addColorStop(1, m.highlight);
+    ctx.fillStyle = nameGrad;
+  } else {
+    ctx.fillStyle = "#F8FAFE";
+  }
+  ctx.fillText(displayName, CARD_W / 2, 673, CARD_W - (hasMorphBezel ? 86 : 64));
 
   // Series subtitle directly beneath name
   ctx.shadowBlur = 6;
   ctx.font = '600 15px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillStyle = "rgba(218, 226, 240, 0.86)";
-  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 706, CARD_W - 80);
+  ctx.fillStyle = isMorphed ? hexToRgba(m.highlight, 0.92) : "rgba(218, 226, 240, 0.86)";
+  ctx.fillText(char.series.toUpperCase(), CARD_W / 2, 705, CARD_W - (hasMorphBezel ? 100 : 80));
 
   // Row 2: High-Contrast [CODE] · #PRINT Bar
-  const metaY = 749;
+  const metaY = hasMorphBezel ? 746 : 749;
   const codeStr = `[${card.code.toUpperCase()}]`;
   const printStr = `#${card.printNumber}`;
   const sepStr = "·";
@@ -782,7 +866,7 @@ function drawFloatingEditorialUi(
 
   const metaContentW = codeW + pad + sepW + pad + printW + sparkExtra;
   const badgePadX = 22;
-  const badgeW = Math.min(CARD_W - 56, Math.ceil(metaContentW + badgePadX * 2));
+  const badgeW = Math.min(CARD_W - (hasMorphBezel ? 78 : 56), Math.ceil(metaContentW + badgePadX * 2));
   const badgeH = 44;
   const badgeX = Math.round((CARD_W - badgeW) / 2);
   const badgeY = Math.round(metaY - badgeH / 2);
@@ -790,15 +874,25 @@ function drawFloatingEditorialUi(
   ctx.save();
   ctx.shadowBlur = 0;
   traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 10);
-  ctx.fillStyle = "rgba(8, 10, 16, 0.82)";
+  ctx.fillStyle = isMorphed ? hexToRgba(m.outline, 0.9) : "rgba(8, 10, 16, 0.82)";
   ctx.fill();
-  ctx.strokeStyle =
-    printTier === "gold"
-      ? "rgba(245, 196, 69, 0.68)"
-      : printTier === "silver"
-        ? "rgba(214, 224, 240, 0.45)"
-        : `${m.mid}55`;
-  ctx.lineWidth = 1.5;
+  if (isMorphed) {
+    const plaqueGrad = ctx.createLinearGradient(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
+    plaqueGrad.addColorStop(0, m.accent);
+    plaqueGrad.addColorStop(0.35, m.mid);
+    plaqueGrad.addColorStop(0.7, m.highlight);
+    plaqueGrad.addColorStop(1, m.shadow);
+    ctx.strokeStyle = plaqueGrad;
+    ctx.lineWidth = 2.1;
+  } else {
+    ctx.strokeStyle =
+      printTier === "gold"
+        ? "rgba(245, 196, 69, 0.68)"
+        : printTier === "silver"
+          ? "rgba(214, 224, 240, 0.45)"
+          : `${m.mid}55`;
+    ctx.lineWidth = 1.5;
+  }
   ctx.stroke();
   ctx.restore();
 
@@ -848,7 +942,7 @@ function drawFloatingEditorialUi(
   }
 
   // Row 3: Dedicated Vector Star Row
-  const starsY = 799;
+  const starsY = hasMorphBezel ? 794 : 799;
   const starRadius = 11;
   const starGap = 27;
   const starsW = 4 * starGap + starRadius * 2;
@@ -1147,6 +1241,9 @@ function getOrBuildBaseComposite(
   bctx.imageSmoothingEnabled = true;
   bctx.imageSmoothingQuality = "high";
 
+  const hasBespokeOverlay = Boolean(getFrameById(card.cosmetics.frame).overlayUrl);
+  const morphAperture = getMorphApertureLayout(morph, hasBespokeOverlay, CARD_W, CARD_H, CARD_RADIUS);
+
   if (!effectiveUrl) {
     // Unassigned character: sleek minimalist editorial typography & crest card back (zero cartoon faces)
     drawMinimalistUnassignedCardBack(bctx, char, morph);
@@ -1154,9 +1251,11 @@ function getOrBuildBaseComposite(
     // Render Layer 1 (scene backdrop) + Layer 2 (real 2D artwork) onto an offscreen art layer
     // so the Painterly Texture Pass (chromatic aberration, halation, matte editorial grade)
     // enhances the illustration cleanly before crisp frames & UI typography are composited.
+    const artW = morphAperture.w;
+    const artH = morphAperture.h;
     const artLayer = document.createElement("canvas");
-    artLayer.width = CARD_W;
-    artLayer.height = CARD_H;
+    artLayer.width = artW;
+    artLayer.height = artH;
     const actx = artLayer.getContext("2d", { willReadFrequently: true });
     if (actx) {
       actx.imageSmoothingEnabled = true;
@@ -1169,30 +1268,53 @@ function getOrBuildBaseComposite(
       if (isLimitedSquare) {
         // Exact deep obsidian card base matching the limited illustration's background
         actx.fillStyle = char.bgColors[0];
-        actx.fillRect(0, 0, CARD_W, CARD_H);
+        actx.fillRect(0, 0, artW, artH);
       } else {
+        actx.save();
+        if (morphAperture.hasBezel) {
+          actx.scale(artW / CARD_W, artH / CARD_H);
+        }
         drawCharacterBackground(actx, char);
+        actx.restore();
       }
 
       if (art && art.status === "loaded" && art.img) {
-        const srcW = art.img.naturalWidth || art.img.width || CARD_W;
-        const srcH = art.img.naturalHeight || art.img.height || CARD_H;
+        const srcW = art.img.naturalWidth || art.img.width || artW;
+        const srcH = art.img.naturalHeight || art.img.height || artH;
         if (isLimitedSquare && Math.abs(srcW / srcH - 1) < 0.08) {
           // Preserve 100% of the square 2D illustration (eyes, held KAGERA card, ribbons, hand)
-          actx.drawImage(art.img, 0, 0, srcW, srcH, 0, 22, CARD_W, CARD_W);
-          const handFade = actx.createLinearGradient(0, 520, 0, 636);
+          const sqY = morphAperture.hasBezel ? 12 : 22;
+          actx.drawImage(art.img, 0, 0, srcW, srcH, 0, sqY, artW, artW);
+          const handFade = actx.createLinearGradient(0, artW - 80, 0, artW + 36);
           handFade.addColorStop(0, "rgba(7, 8, 12, 0)");
           handFade.addColorStop(1, char.bgColors[0]);
           actx.fillStyle = handFade;
-          actx.fillRect(0, 520, CARD_W, 118);
+          actx.fillRect(0, artW - 80, artW, 118);
         } else {
-          const fit = computeFullArtFitRect(srcW, srcH, CARD_W, CARD_H, art.isTransparent, crop);
+          const fit = computeFullArtFitRect(srcW, srcH, artW, artH, art.isTransparent, crop);
           actx.drawImage(art.img, fit.sx, fit.sy, fit.sw, fit.sh, fit.dx, fit.dy, fit.dw, fit.dh);
         }
       }
 
       applyPainterlyArtworkPass(artLayer, artFinish);
-      bctx.drawImage(artLayer, 0, 0);
+      if (morphAperture.hasBezel) {
+        bctx.fillStyle = morph.outline;
+        bctx.fillRect(0, 0, CARD_W, CARD_H);
+        bctx.save();
+        traceRoundedRect(
+          bctx,
+          morphAperture.x,
+          morphAperture.y,
+          morphAperture.w,
+          morphAperture.h,
+          morphAperture.radius
+        );
+        bctx.clip();
+        bctx.drawImage(artLayer, morphAperture.x, morphAperture.y);
+        bctx.restore();
+      } else {
+        bctx.drawImage(artLayer, 0, 0);
+      }
     }
   }
 

@@ -103,6 +103,7 @@ import {
   SLASH_COMMANDS,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
+  MORPH_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
   VOTE_BUTTON_PREFIX,
@@ -159,6 +160,7 @@ import {
   handleMarketCommand,
   handleMinigameButton,
   handleMinigameCommand,
+  handleMorphButton,
   handleMorphCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
@@ -483,6 +485,27 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       }
       await interaction.update({
         embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${MORPH_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleMorphButton(db, interaction.user.id, interaction.customId, {
+        allowRemoteAutoFetch: true,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to process morph action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        attachments: [],
         components: [],
       });
       return;
@@ -1517,10 +1540,15 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "morph") {
     const code = interaction.options.getString("code", true);
     const morph = interaction.options.getString("morph", true);
-    const reply = handleMorphCommand(db, userId, code, morph);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleMorphCommand(db, userId, code, morph, {
+      allowRemoteAutoFetch: true,
+      prefix: getEffectiveUserPrefix(db, userId),
+    });
+    await interaction.editReply({
       embeds: [reply.embed],
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
     });
     return;
   }
