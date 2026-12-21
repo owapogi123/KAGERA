@@ -55,7 +55,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
     series: "Jujutsu Kaisen",
     portraitUrl: "/portraits/gojo.png",
     bgScene: "void_sky",
-    bgColors: ["#0E1630", "#1E3060", "#42E8FF"],
+    bgColors: ["#130A26", "#31145C", "#A855F7"],
   },
   {
     id: "frieren",
@@ -159,7 +159,8 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   // --- Expanded Archive Roster (60 Iconic Anime Characters, Auto-Fetched Official Non-AI Portraits) ---
   // Jujutsu Kaisen
   { id: "megumi", name: "Megumi Fushiguro", shortName: "MEGUMI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#0D1321", "#1B2845", "#5EA8FF"] },
-  { id: "yuji", name: "Yuji Itadori", shortName: "YUJI ITADORI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#240E14", "#541A24", "#FF6B7A"] },
+  { id: "yuji", name: "Yuji Itadori", shortName: "YUJI ITADORI", series: "Jujutsu Kaisen", portraitUrl: "/portraits/yuji.png", bgScene: "crimson_domain", bgColors: ["#240E14", "#541A24", "#FF6B7A"] },
+  { id: "dabura_karaba", name: "Dabura Karaba", shortName: "DABURA KARABA", series: "Jujutsu Kaisen Modulo", portraitUrl: "/portraits/dabura_karaba.png", bgScene: "crimson_domain", bgColors: ["#2A0A1A", "#68182C", "#FFAE34"] },
   { id: "nobara", name: "Nobara Kugisaki", shortName: "NOBARA", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#291518", "#5E2A2E", "#F59E6C"] },
   { id: "nanami", name: "Kento Nanami", shortName: "KENTO NANAMI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1D1B18", "#3D382E", "#E5C16C"] },
   { id: "geto", name: "Suguru Geto", shortName: "SUGURU GETO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#12101F", "#282247", "#B794F6"] },
