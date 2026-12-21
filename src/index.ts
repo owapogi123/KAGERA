@@ -108,6 +108,7 @@ import {
   VOTE_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
   attachShopRelicsShowcaseGif,
+  attachTradeSessionImage,
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildReplyComponents,
@@ -195,7 +196,11 @@ import {
   parsePrefixCommandForUser,
   toDiscordAttachment,
 } from "./server/discordHandlers";
-import { type LeaderboardCategory, setTradeMessageRef } from "./server/socialService";
+import {
+  type LeaderboardCategory,
+  getTradeById,
+  setTradeMessageRef,
+} from "./server/socialService";
 import { getFrameRelicById } from "./web/engine/frameGacha";
 import { CHARACTERS } from "./web/data/characters";
 import {
@@ -207,6 +212,33 @@ import {
 const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
 const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
 const lastDropMessageEditAt = new Map<string, number>();
+
+async function resolveTradeParticipantNames(
+  client: Client,
+  guild: Guild | null,
+  tradeId: string,
+  db: ReturnType<typeof getSharedKageraDatabase>
+): Promise<{ initiatorName?: string; partnerName?: string }> {
+  const trade = getTradeById(db, tradeId);
+  if (!trade) return {};
+  const resolveOne = async (uid: string): Promise<string> => {
+    const member = guild?.members.cache.get(uid);
+    if (member) return member.displayName;
+    const cachedUser = client.users.cache.get(uid);
+    if (cachedUser) return cachedUser.displayName || cachedUser.username;
+    try {
+      const fetched = await client.users.fetch(uid);
+      return fetched.displayName || fetched.username;
+    } catch {
+      return `Collector #${uid.slice(-4)}`;
+    }
+  };
+  const [initiatorName, partnerName] = await Promise.all([
+    resolveOne(trade.initiatorId),
+    resolveOne(trade.partnerId),
+  ]);
+  return { initiatorName, partnerName };
+}
 
 function scheduleDropButtonExpiration(
   buttons: readonly { customId: string; label: string }[] | undefined,
@@ -483,8 +515,20 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         });
         return;
       }
-      await interaction.update({
+      await interaction.deferUpdate();
+      if (result.reply.tradeId) {
+        const names = await resolveTradeParticipantNames(
+          interaction.client,
+          interaction.guild,
+          result.reply.tradeId,
+          db
+        );
+        await attachTradeSessionImage(db, result.reply, names);
+      }
+      await interaction.editReply({
         embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        attachments: [],
         components: buildReplyComponents(result.reply),
       });
       return;
@@ -1334,17 +1378,31 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     } else {
       reply = handleTradeCommand(db, userId, sub, null, Date.now(), interaction.channelId);
     }
+    if (reply.tradeId && !reply.ephemeral) {
+      await interaction.deferReply();
+      const names = await resolveTradeParticipantNames(
+        interaction.client,
+        interaction.guild,
+        reply.tradeId,
+        db
+      );
+      await attachTradeSessionImage(db, reply, names);
+      await interaction.editReply({
+        embeds: [reply.embed],
+        files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+        components: buildReplyComponents(reply),
+      });
+      const sent = await interaction.fetchReply().catch(() => null);
+      if (sent) {
+        setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
+      }
+      return;
+    }
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
-    if (reply.tradeId && !reply.ephemeral) {
-      const sent = await interaction.fetchReply().catch(() => null);
-      if (sent) {
-        setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
-      }
-    }
     return;
   }
 
@@ -2344,6 +2402,16 @@ async function handleMessageCreate(message: Message): Promise<void> {
       return;
     }
 
+    if (liveTrade.reply.tradeId) {
+      const names = await resolveTradeParticipantNames(
+        message.client,
+        message.guild,
+        liveTrade.reply.tradeId,
+        db
+      );
+      await attachTradeSessionImage(db, liveTrade.reply, names);
+    }
+
     let editedOriginal = false;
     if (
       liveTrade.trade?.messageId &&
@@ -2355,6 +2423,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
         if (existingMsg && existingMsg.editable) {
           await existingMsg.edit({
             embeds: [liveTrade.reply.embed],
+            files: liveTrade.reply.attachment
+              ? [toDiscordAttachment(liveTrade.reply.attachment)]
+              : [],
+            attachments: [],
             components: buildReplyComponents(liveTrade.reply),
           });
           editedOriginal = true;
@@ -2367,6 +2439,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     if (!editedOriginal) {
       const sent = await message.reply({
         embeds: [liveTrade.reply.embed],
+        files: liveTrade.reply.attachment ? [toDiscordAttachment(liveTrade.reply.attachment)] : [],
         components: buildReplyComponents(liveTrade.reply),
         allowedMentions: { repliedUser: false },
       });
@@ -2427,6 +2500,16 @@ async function handleMessageCreate(message: Message): Promise<void> {
     targetAvatarUrl,
   });
   if (!reply) return;
+
+  if (reply.tradeId && !reply.ephemeral) {
+    const names = await resolveTradeParticipantNames(
+      message.client,
+      message.guild,
+      reply.tradeId,
+      db
+    );
+    await attachTradeSessionImage(db, reply, names);
+  }
 
   const sent = await message.reply({
     content: reply.content,

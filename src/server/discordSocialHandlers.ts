@@ -1,5 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { renderFrameTransitionGif, renderSingleCardPng } from "../render";
+import { renderTradeSessionPng, type RenderTradeSessionOptions } from "./tradeSessionRenderer";
 import { getCharacterById } from "../web/data/characters";
 import {
   AURAS,
@@ -666,24 +667,19 @@ function buildTradeReply(
         ? EMBED_COLOR_ERROR
         : EMBED_COLOR_GOLD;
 
+  const statusLine =
+    note?.trim() ||
+    (trade.status === "open"
+      ? `Between ${formatOwner(trade.initiatorId)} and ${formatOwner(trade.partnerId)}`
+      : `${formatOwner(trade.initiatorId)} ⇄ ${formatOwner(trade.partnerId)}`);
+
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
     .setDescription(
-      [
-        note ?? null,
-        `Between ${formatOwner(trade.initiatorId)} and ${formatOwner(trade.partnerId)}`,
-        trade.status === "open"
-          ? [
-              "**Type directly in this channel to add to your offer:**",
-              "• Card code: `xtg2` *(or `xtg2, f97`)*",
-              "• Inventory: `250 gold` · `3 tickets` · `10 ink` · `1 drop pass` · `2 4* dust`",
-              "• Remove: `-xtg2` · `remove xtg2` · `0 gold`",
-            ].join("\n")
-          : null,
-      ]
-        .filter((s): s is string => s !== null)
-        .join("\n")
+      trade.status === "open" && note?.trim()
+        ? `${formatOwner(trade.initiatorId)} ⇄ ${formatOwner(trade.partnerId)} · ${note.trim()}`
+        : statusLine
     )
     .addFields(
       {
@@ -716,7 +712,7 @@ function buildTradeReply(
     .setFooter({
       text:
         trade.status === "open"
-          ? "Both players must click Confirm Trade. Editing an offer resets both confirmations."
+          ? "Both players must confirm · Editing an offer resets both locks"
           : `Trade ${trade.id} · ${trade.status}`,
     });
 
@@ -740,8 +736,37 @@ function buildTradeReply(
         disabled: false,
         style: "danger",
       },
+      {
+        customId: `${TRADE_BUTTON_PREFIX}:${trade.id}:help`,
+        label: "Trade Help",
+        disabled: false,
+        style: "secondary",
+      },
     ],
   };
+}
+
+export async function attachTradeSessionImage(
+  db: KageraDatabase,
+  reply: DiscordCommandReply,
+  options: RenderTradeSessionOptions = {}
+): Promise<DiscordCommandReply> {
+  if (!reply.tradeId || reply.ephemeral) return reply;
+  const trade = getTradeById(db, reply.tradeId);
+  if (!trade) return reply;
+  try {
+    const png = await renderTradeSessionPng(db, trade, options);
+    // Strip redundant text offer fields now that the full visual Trade Session UI is rendered
+    reply.embed.setFields([]);
+    reply.embed.setImage("attachment://kagera-trade-session.png");
+    reply.attachment = {
+      filename: "kagera-trade-session.png",
+      buffer: png,
+    };
+  } catch (err) {
+    console.warn("Trade session PNG render failed, falling back to embed fields:", err);
+  }
+  return reply;
 }
 
 export interface LiveTradeChatResult {
@@ -977,6 +1002,18 @@ export function handleTradeButton(
     return { ok: false, ephemeralMessage: "Invalid trade button." };
   }
   const [, tradeId, action] = parts;
+  if (action === "help") {
+    return {
+      ok: false,
+      ephemeralMessage: [
+        "**Live Trade Chat Shortcuts** (type directly in this channel):",
+        "• **Add cards:** `rc84` or `rc84, f97`",
+        "• **Add currency / items:** `250 gold` · `3 tickets` · `10 ink` · `5 glass star` · `1 drop pass` · `2 4* dust`",
+        "• **Remove from offer:** `-rc84` · `remove rc84` · `0 gold`",
+        "• Both collectors must click **Confirm Trade** — editing an offer automatically resets both locks.",
+      ].join("\n"),
+    };
+  }
   const existing = getTradeById(db, tradeId);
   if (!existing) {
     return { ok: false, ephemeralMessage: "This trade no longer exists." };
