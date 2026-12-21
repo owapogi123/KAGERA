@@ -4634,9 +4634,21 @@ export function parsePrefixCommandForUser(
   userId: string,
   rawContent: string
 ): ParsedPrefixCommand | null {
-  const activePrefix = getEffectiveUserPrefix(db, userId);
+  const customPrefix = getUserCustomPrefix(db, userId);
+  const activePrefix = customPrefix ?? PREFIX_COMMAND_TOKEN;
   const direct = parsePrefixCommand(rawContent, activePrefix);
   if (direct) return direct;
+
+  // For default players (no custom prefix set), seamlessly accept both `k` and `k!`
+  // so brand-new players typing `kd`, `kcd`, `krm`, `kc`, `kshop`, etc. always work out of the box.
+  if (!customPrefix) {
+    const lowerActive = activePrefix.toLowerCase();
+    const companionPrefix = lowerActive === "k!" ? "k" : lowerActive === "k" ? "k!" : null;
+    if (companionPrefix) {
+      const companion = parsePrefixCommand(rawContent, companionPrefix);
+      if (companion) return companion;
+    }
+  }
 
   // Always allow default prefix for `prefix` and `help` so a player can never get stuck
   if (activePrefix.toLowerCase() !== PREFIX_COMMAND_TOKEN.toLowerCase()) {
