@@ -22,8 +22,9 @@ interface NavbarProps {
 const NAV_LINKS = [
   { href: "#identity", code: "01", label: "Identity" },
   { href: "#collection", code: "02", label: "Drop Arena" },
-  { href: "#arsenal", code: "03", label: "Arsenal" },
-  { href: "#commands", code: "04", label: "Atlas" },
+  { href: "#frames", code: "03", label: "Frames" },
+  { href: "#arsenal", code: "04", label: "Arsenal" },
+  { href: "#commands", code: "05", label: "Atlas" },
 ];
 
 export function Navbar({ onOpenInvite }: NavbarProps) {

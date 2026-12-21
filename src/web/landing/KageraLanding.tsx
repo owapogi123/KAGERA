@@ -13,6 +13,7 @@ import { SakugaDivider } from "./components/SakugaDivider";
 import { SakugaVfxOverlay } from "./components/SakugaVfxOverlay";
 import { ScrollSpine } from "./components/ScrollSpine";
 import { SignatureCarousel3D } from "./components/SignatureCarousel3D";
+import { FrameVaultGallery } from "./components/FrameVaultGallery";
 
 export function KageraLanding() {
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -99,9 +100,20 @@ export function KageraLanding() {
         {/* CHAPTER 02.5: True GPU 3D Perspective Collector Carousel + 1080p60 Promo Lightbox */}
         <SignatureCarousel3D />
 
-        {/* NON-STATIC DIVIDER 03B: Crimson Slash Transition into Arsenal Theater */}
+        {/* NON-STATIC DIVIDER 03A: Transition into Complete Frame Vault Archive */}
         <SakugaDivider
           variant="crimson-slash"
+          topBg="ink"
+          bottomBg="ink"
+          label="// RIFT.03A · 額縁書庫"
+        />
+
+        {/* CHAPTER 02.8: Complete Interactive Frame Vault (All 66 Common -> 1/1 Sovereign Frames) */}
+        <FrameVaultGallery />
+
+        {/* NON-STATIC DIVIDER 03B: Crimson Slash Transition into Arsenal Theater */}
+        <SakugaDivider
+          variant="dimensional-lance"
           topBg="ink"
           bottomBg="ink"
           label="// RIFT.03B · 立体回転"

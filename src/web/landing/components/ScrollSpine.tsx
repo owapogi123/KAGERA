@@ -5,9 +5,10 @@ const CHAPTER_MARKERS = [
   { id: "top", code: "00", label: "ORIGIN", theme: "bone" },
   { id: "identity", code: "01", label: "IDENTITY", theme: "ink" },
   { id: "collection", code: "02", label: "DROP ARENA", theme: "bone" },
-  { id: "arsenal", code: "03", label: "ARSENAL", theme: "ink" },
-  { id: "commands", code: "04", label: "ATLAS", theme: "bone" },
-  { id: "summon", code: "05", label: "SUMMON", theme: "ink" },
+  { id: "frames", code: "03", label: "FRAMES", theme: "ink" },
+  { id: "arsenal", code: "04", label: "ARSENAL", theme: "ink" },
+  { id: "commands", code: "05", label: "ATLAS", theme: "bone" },
+  { id: "summon", code: "06", label: "SUMMON", theme: "ink" },
 ] as const;
 
 /**
