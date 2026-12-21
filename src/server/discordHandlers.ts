@@ -289,6 +289,11 @@ const EMBED_COLOR_GOLD = 0xf5c84c;
 const EMBED_COLOR_SUCCESS = 0x4cc99b;
 const EMBED_COLOR_ERROR = 0xd9485b;
 
+// Bespoke KAGERA Discord Application Emojis (globally available in every server)
+const ICON_GOLD = "<:kagera_gold:1584477360026296372>";
+const ICON_TICKET = "<:kagera_ticket:1584477362870030439>";
+const ICON_GEM = "<:kagera_gem:1584477365600526418>";
+
 export interface DiscordButtonSpec {
   customId: string;
   label: string;
@@ -2416,9 +2421,9 @@ export function handleInventoryCommand(
   }
 
   const walletLines = [
-    `**Gold** — \`${inv.gold.toLocaleString()}\``,
-    `**Tickets** — \`${inv.tickets.toLocaleString()}\``,
-    `**Gems** — \`${inv.gems.toLocaleString()}\``,
+    `${ICON_GOLD} **Gold** — \`${inv.gold.toLocaleString()}\``,
+    `${ICON_TICKET} **Tickets** — \`${inv.tickets.toLocaleString()}\``,
+    `${ICON_GEM} **Gems** — \`${inv.gems.toLocaleString()}\``,
   ];
 
   const bagSummaryParts: string[] = [];
