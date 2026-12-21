@@ -8,7 +8,7 @@ export const DEFAULT_DISCORD_CLIENT_ID = "1579637688133230674";
  */
 export const KAGERA_BOT_PERMISSIONS = "274878286912";
 
-export const DEFAULT_DISCORD_SERVER_INVITE = "https://discord.gg/cZZAWqbHS";
+export const DEFAULT_DISCORD_SERVER_INVITE = "https://discord.gg/VVhk25xuTs";
 
 export function buildDiscordBotInviteUrl(clientId: string): string {
   const cleanId = clientId.trim();

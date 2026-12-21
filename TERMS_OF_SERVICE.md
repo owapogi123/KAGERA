@@ -27,4 +27,4 @@ Server administrators who configure KAGERA's welcome banners, auto-roles, announ
 The Service is provided on an "AS IS" and "AS AVAILABLE" basis without warranties of any kind. We do not guarantee uninterrupted uptime or permanent preservation of virtual items and are not liable for any indirect or incidental damages arising from use of the Service.
 
 ## 7. Changes & Contact
-We may update these Terms from time to time; continued use of KAGERA constitutes acceptance of the revised Terms. For questions or appeals, join our official Discord server: https://discord.gg/cZZAWqbHS.
+We may update these Terms from time to time; continued use of KAGERA constitutes acceptance of the revised Terms. For questions or appeals, join our official Discord server: https://discord.gg/VVhk25xuTs.

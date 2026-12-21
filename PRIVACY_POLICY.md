@@ -22,7 +22,7 @@ Collected data is used strictly to:
 We **never** sell, rent, or trade user data to third parties. Data is stored in an isolated application database hosted for KAGERA and transmitted only to Discord's official API as needed to render embeds, images, and interactions.
 
 ## 5. Data Retention & Deletion Requests
-Gameplay and server configuration data is retained while your account or server uses KAGERA. You may request complete deletion of your personal user data (or server configuration data if you are a server administrator) at any time by contacting our staff in the official KAGERA Discord server: https://discord.gg/cZZAWqbHS. Verified deletion requests are processed within 14 days.
+Gameplay and server configuration data is retained while your account or server uses KAGERA. You may request complete deletion of your personal user data (or server configuration data if you are a server administrator) at any time by contacting our staff in the official KAGERA Discord server: https://discord.gg/VVhk25xuTs. Verified deletion requests are processed within 14 days.
 
 ## 6. Children's Privacy
 KAGERA is not intended for children under 13 (or the applicable digital consent age in their country). If we learn we have collected data from an underage user in violation of Discord's Terms, we will promptly delete it.

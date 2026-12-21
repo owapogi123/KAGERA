@@ -305,10 +305,10 @@ test("legal pages render complete standalone HTML for Terms of Service and Priva
   assert.match(tosHtml, /<!doctype html>/i);
   assert.match(tosHtml, /Terms of Service/);
   assert.match(tosHtml, /KAGERA/);
-  assert.match(tosHtml, /discord\.gg\/cZZAWqbHS/);
+  assert.match(tosHtml, /discord\.gg\/VVhk25xuTs/);
 
   assert.match(privacyHtml, /<!doctype html>/i);
   assert.match(privacyHtml, /Privacy Policy/);
   assert.match(privacyHtml, /Data Retention &amp; Deletion Requests/);
-  assert.match(privacyHtml, /discord\.gg\/cZZAWqbHS/);
+  assert.match(privacyHtml, /discord\.gg\/VVhk25xuTs/);
 });

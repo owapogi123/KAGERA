@@ -9,7 +9,7 @@ This project is pre-configured to run **both** the KAGERA Express website and th
    ```env
    DISCORD_TOKEN=YOUR_BOT_TOKEN
    DISCORD_CLIENT_ID=1579637688133230674
-   DISCORD_SERVER_INVITE=https://discord.gg/cZZAWqbHS
+   DISCORD_SERVER_INVITE=https://discord.gg/VVhk25xuTs
    DISCORD_ENABLE_MEMBER_INTENT=true
    KAGERA_DB_PATH=kagera.db
    ```
@@ -23,7 +23,7 @@ This project is pre-configured to run **both** the KAGERA Express website and th
 4. Set your **Environment Variables** in Railway:
    - `DISCORD_TOKEN` — Your Discord Bot Token
    - `DISCORD_CLIENT_ID` — `1579637688133230674`
-   - `DISCORD_SERVER_INVITE` — `https://discord.gg/cZZAWqbHS`
+   - `DISCORD_SERVER_INVITE` — `https://discord.gg/VVhk25xuTs`
    - `KAGERA_DB_PATH` — `/data/kagera.db`
    - *(Optional for Website Discord Login)*:
      - `DISCORD_CLIENT_SECRET` — From Discord Developer Portal → OAuth2
@@ -54,7 +54,7 @@ docker run -d --name kagera --restart unless-stopped \
   -v kagera_data:/data \
   -e DISCORD_TOKEN="YOUR_BOT_TOKEN" \
   -e DISCORD_CLIENT_ID="1579637688133230674" \
-  -e DISCORD_SERVER_INVITE="https://discord.gg/cZZAWqbHS" \
+  -e DISCORD_SERVER_INVITE="https://discord.gg/VVhk25xuTs" \
   -e KAGERA_DB_PATH="/data/kagera.db" \
   kagera-bot
 ```
