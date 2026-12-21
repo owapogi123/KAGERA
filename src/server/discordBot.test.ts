@@ -956,17 +956,17 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.ok(cdActive);
   const cdActiveDesc = cdActive.embed.toJSON().description ?? "";
   assert.match(cdActiveDesc, /\*\*Grab\*\* — `2m 1s`/);
-  assert.match(cdActiveDesc, /\*\*Drop\*\* — `4m 0s`/);
+  assert.match(cdActiveDesc, /\*\*Drop\*\* — `14m 0s`/);
   assert.match(cdActiveDesc, /\*\*Daily\*\* — Ready/);
   assert.equal(cdActive.buttons?.[4].disabled, true); // Drop button disabled while on cooldown!
 
-  // After 5m, due reminder triggers with clean icon-free ping text
+  // After 15m, due reminder triggers with clean single-line icon-free ping text
   assert.equal(collectDueRemindersTx(db, t0 + 300 + 60_000).length, 0);
-  const dueDrops = collectDueRemindersTx(db, t0 + 300 + 5 * 60_000);
+  const dueDrops = collectDueRemindersTx(db, t0 + 300 + 15 * 60_000);
   assert.equal(dueDrops.length, 1);
   assert.equal(dueDrops[0].kind, "drop");
   const pingText = buildDueReminderMessage(dueDrops[0]);
-  assert.match(pingText, /<@101010101010101010>.*Drop.*ready/i);
+  assert.equal(pingText, "<@101010101010101010> Your **Drop** is ready");
   assert.doesNotMatch(pingText, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
   // k!work requires at least 1 card assigned on the Job Board first
@@ -1096,7 +1096,7 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
   assert.match(fields.Activity ?? "", /Drops: \*\*1\*\*/);
   assert.match(fields.Activity ?? "", /Grabs: \*\*2\*\*/);
   assert.match(fields.Activity ?? "", /Burns: \*\*1\*\*/);
-  assert.match(fields.Activity ?? "", /Work Shifts: \*\*1\*\*/);
+  assert.match(fields.Activity ?? "", /Work: \*\*1\*\*/);
   assert.match(fields["Top Card"] ?? "", new RegExp(`\\[${claim1.claimedCard!.code}\\]`));
   assert.match(json.footer?.text ?? "", /Grab: 2m 56s/);
 
@@ -1148,8 +1148,8 @@ test("per-user custom prefix lets players use kd/kinv/kcd without affecting othe
     null
   );
 
-  // Player B is completely unaffected and still uses default k! (and kd is ignored for Player B)
-  assert.equal(await handlePrefixMessage(db, playerB, "kinv", { now: t0 + 700 }), null);
+  // Default Player B seamlessly accepts BOTH k and k! out of the box
+  assert.ok(await handlePrefixMessage(db, playerB, "kinv", { now: t0 + 700 }));
   const invB = await handlePrefixMessage(db, playerB, "k!inv", { now: t0 + 700 });
   assert.ok(invB);
 
@@ -1159,11 +1159,11 @@ test("per-user custom prefix lets players use kd/kinv/kcd without affecting othe
   const badMention = await handlePrefixMessage(db, playerA, "kprefix @here", { now: t0 + 800 });
   assert.equal(badMention?.embed.toJSON().title, "Invalid Prefix");
 
-  // Default k!prefix reset ALWAYS rescues Player A back to k!
+  // Default k!prefix reset rescues Player A back to default (accepting both k and k!)
   const resetA = await handlePrefixMessage(db, playerA, "k!prefix reset", { now: t0 + 900 });
   assert.ok(resetA);
   assert.equal(resetA.embed.toJSON().title, "Prefix Reset");
-  assert.equal(await handlePrefixMessage(db, playerA, "kinv", { now: t0 + 1000 }), null);
+  assert.ok(await handlePrefixMessage(db, playerA, "kinv", { now: t0 + 1000 }));
   assert.ok(await handlePrefixMessage(db, playerA, "k!inv", { now: t0 + 1000 }));
 
   db.close();
@@ -1257,11 +1257,9 @@ test("kdaily tracks monthly 10 -> 20 -> 30 progress and announces Master, Suprem
   const day1 = await handlePrefixMessage(db, player, "kdaily", { now: dec1 });
   assert.ok(day1);
   assert.equal(day1.embed.toJSON().title, "Daily Claimed");
-  const day1Fields = day1.embed.toJSON().fields ?? [];
-  const progressField1 = day1Fields.find((f) => f.name.includes("Monthly Progress"));
-  assert.ok(progressField1);
-  assert.match(progressField1.value, /\*\*1 \/ 30\*\* days in December 2026/);
-  assert.match(progressField1.value, /Next: \*\*Master\*\* \(9d left\)/);
+  const day1Footer = day1.embed.toJSON().footer?.text ?? "";
+  assert.match(day1Footer, /December 2026: 1\/30 days/);
+  assert.match(day1Footer, /Next: Master \(9d left\)/);
 
   for (let day = 2; day <= 30; day++) {
     const reply = await handlePrefixMessage(db, player, "kdaily", {
@@ -1270,20 +1268,20 @@ test("kdaily tracks monthly 10 -> 20 -> 30 progress and announces Master, Suprem
     assert.ok(reply);
     const json = reply.embed.toJSON();
     if (day === 10) {
-      assert.equal(json.title, "Daily Claimed + Master");
+      assert.equal(json.title, "Daily Claimed · Master");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
-      assert.match(unlocked.value, /\*\*Master\*\* \(10 Days\)/);
+      assert.match(unlocked.value, /\*\*Master\*\* \(10d\)/);
     } else if (day === 20) {
-      assert.equal(json.title, "Daily Claimed + Supreme");
+      assert.equal(json.title, "Daily Claimed · Supreme");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
-      assert.match(unlocked.value, /\*\*Supreme\*\* \(20 Days\)/);
+      assert.match(unlocked.value, /\*\*Supreme\*\* \(20d\)/);
     } else if (day === 30) {
-      assert.equal(json.title, "Daily Claimed + Extra Supreme");
+      assert.equal(json.title, "Daily Claimed · Extra Supreme");
       const unlocked = (json.fields ?? []).find((f) => f.name === "Monthly Prize Unlocked");
       assert.ok(unlocked);
-      assert.match(unlocked.value, /\*\*Extra Supreme\*\* \(30 Days\)/);
+      assert.match(unlocked.value, /\*\*Extra Supreme\*\* \(30d\)/);
     }
   }
 
@@ -1408,8 +1406,8 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   const mintDesc = mintWi.embed.toJSON().description ?? "";
   assert.match(mintDesc, /Rank \*\*S\+\*\* · \*\*196 Effort\*\*/);
 
-  // Drop 1★ Worn after drop+grab cooldown and grab slowly (20s -> Late D)
-  const tDrop2 = tDrop1 + 10 * 60 * 1000;
+  // Drop 1★ Worn after 15m drop+grab cooldown and grab slowly (20s -> Late D)
+  const tDrop2 = tDrop1 + 16 * 60 * 1000;
   const wornDrop = await handlePrefixMessage(db, player, "kd", {
     now: tDrop2,
     randomFn: () => 0.01,

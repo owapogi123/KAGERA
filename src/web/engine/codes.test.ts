@@ -8,10 +8,11 @@ import {
   isOgCode,
 } from "./codes";
 
-test("CODE_ALPHABET has 32 unique characters and excludes 0, O, 1, I, L", () => {
-  assert.equal(CODE_ALPHABET.length, 32);
-  assert.equal(new Set(CODE_ALPHABET.split("")).size, 32);
-  assert.equal(/[0O1ILil]/.test(CODE_ALPHABET), false);
+test("CODE_ALPHABET has 31 unique alphanumeric characters and excludes 0, O, 1, I, L, and -", () => {
+  assert.equal(CODE_ALPHABET.length, 31);
+  assert.equal(new Set(CODE_ALPHABET.split("")).size, 31);
+  assert.equal(/[0O1ILil-]/.test(CODE_ALPHABET), false);
+  assert.equal(/^[a-z0-9]+$/.test(CODE_ALPHABET), true);
 });
 
 test("code length starts at 3 for OG drops and scales automatically to 4+ characters", () => {
@@ -27,9 +28,8 @@ test("generateUniqueCardCode produces unique non-confusing codes and honors OG s
   for (let i = 0; i < 30; i++) {
     const code = generateUniqueCardCode(existing, i);
     assert.equal(existing.has(code), false);
-    assert.equal(/[0O1ILil]/.test(code), false);
-    assert.notEqual(code[0], "-");
-    assert.notEqual(code[code.length - 1], "-");
+    assert.equal(/[0O1ILil-]/.test(code), false);
+    assert.equal(/^[a-z0-9]+$/.test(code), true);
     if (i < OG_CODE_THRESHOLD) {
       assert.equal(code.length, 3);
       assert.equal(isOgCode(code), true);

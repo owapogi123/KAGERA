@@ -1,7 +1,6 @@
-// Custom 32-character alphabet strictly excluding confusing characters: 0, O, 1, I, L
-// First 31 characters are unambiguous lowercase letters & digits; 32nd is '-' (used only in non-leading positions)
-export const CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz-";
-export const CODE_LEAD_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+// Custom 31-character alphanumeric alphabet strictly excluding confusing characters (0, O, 1, I, L) and dashes (-)
+export const CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+export const CODE_LEAD_ALPHABET = CODE_ALPHABET;
 
 export const OG_CODE_THRESHOLD = 18;
 

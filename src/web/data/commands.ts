@@ -79,7 +79,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     slash: "/drop",
     summary: "Drop 3 full-art cards with Claim #1–#3 buttons. Pass `pass` to spend a Drop Pass.",
     exampleToken: "d",
-    cooldown: "5m",
+    cooldown: "15m",
   },
   {
     id: "grab",

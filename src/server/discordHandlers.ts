@@ -2511,29 +2511,24 @@ export function handleDailyCommand(
 
     const fields = [
       {
-        name: "Gold",
+        name: "Reward",
         value:
           streakPayout.bonus.gold > 0
-            ? `**+${goldReward.toLocaleString()} Gold** (+${streakPayout.bonus.gold} streak)`
-            : `**+${goldReward.toLocaleString()} Gold**`,
+            ? `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold** *(+${streakPayout.bonus.gold} streak)*`
+            : `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold**`,
         inline: true,
       },
       {
         name: "Streak",
-        value: `**${state.dailyStreak} ${state.dailyStreak === 1 ? "Day" : "Days"}** · ${streakMultiplierText} (Best: ${state.bestDailyStreak}d)\n${nextStreakHint}`,
+        value: `**Day ${state.dailyStreak}** · ${streakMultiplierText}`,
         inline: true,
-      },
-      {
-        name: "Monthly Progress",
-        value: monthlyProgressLine,
-        inline: false,
       },
     ];
 
     if (unlockedMonthlyTiers.length > 0) {
       const unlockedLines = unlockedMonthlyTiers.map(
         (tier) =>
-          `**${tier.name}** (${tier.requiredDays} Days) — ${formatMonthlyRewardSummary(tier.rewards)}`
+          `**${tier.name}** (${tier.requiredDays}d) — ${formatMonthlyRewardSummary(tier.rewards)}`
       );
       fields.push({
         name: "Monthly Prize Unlocked",
@@ -2542,25 +2537,24 @@ export function handleDailyCommand(
       });
     }
 
-    fields.push({
-      name: "Balances",
-      value: `Gold: **${state.inventory.gold.toLocaleString()}** · Tickets: **${state.inventory.tickets.toLocaleString()}** · Gems: **${state.inventory.gems.toLocaleString()}** · Ink: **${state.inventory.ink_essence.toLocaleString()}**`,
-      inline: false,
-    });
+    const monthlyFooter = nextMilestone
+      ? `${monthLabel}: ${state.monthlyDailyCount}/${MONTHLY_MAX_MILESTONE_DAYS} days · Next: ${nextMilestone.name} (${nextMilestone.requiredDays - state.monthlyDailyCount}d left)`
+      : `${monthLabel}: ${state.monthlyDailyCount}/${MONTHLY_MAX_MILESTONE_DAYS} days · All monthly tiers unlocked`;
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
       .setTitle(
         unlockedMonthlyTiers.length > 0
-          ? `Daily Claimed + ${unlockedMonthlyTiers[unlockedMonthlyTiers.length - 1].name}`
+          ? `Daily Claimed · ${unlockedMonthlyTiers[unlockedMonthlyTiers.length - 1].name}`
           : "Daily Claimed"
       )
       .setDescription(
         streakPayout.bonusPercent > 0
-          ? `${formatOwnerDisplay(userId)} claimed Day **${state.dailyStreak}** daily (**${multLabel}**).`
-          : `${formatOwnerDisplay(userId)} claimed daily stipend.`
+          ? `${formatOwnerDisplay(userId)} claimed Day **${state.dailyStreak}** (**${multLabel}**).`
+          : `${formatOwnerDisplay(userId)} claimed daily reward.`
       )
-      .addFields(fields);
+      .addFields(fields)
+      .setFooter({ text: monthlyFooter });
 
     return { embed };
   } catch (err) {
@@ -3268,30 +3262,25 @@ export function handleUserInfoCommand(
     : "User Info";
 
   const walletValue = [
-    `Gold: **${profile.wallet.gold.toLocaleString()}**`,
-    `Tickets: **${profile.wallet.tickets.toLocaleString()}**`,
-    `Gems: **${profile.wallet.gems.toLocaleString()}**`,
+    `${ICON_GOLD} Gold: **${profile.wallet.gold.toLocaleString()}**`,
+    `${ICON_TICKET} Tickets: **${profile.wallet.tickets.toLocaleString()}**`,
+    `${ICON_GEM} Gems: **${profile.wallet.gems.toLocaleString()}**`,
   ].join("\n");
 
   const fiveStarLabel =
     profile.collection.fiveStarCount > 0
-      ? `${profile.collection.fiveStarCount} (${profile.collection.naturalMintCount} Natural)`
+      ? `${profile.collection.fiveStarCount} (${profile.collection.naturalMintCount} Nat.)`
       : "0";
 
   const collectionValue = [
-    `Cards: **${profile.collection.totalCards.toLocaleString()}**`,
-    `Characters: **${profile.collection.uniqueCharacters}/${profile.collection.rosterSize}**`,
-    `Low Prints (#1–#9): **${profile.collection.lowPrintCount}**`,
-    `5★ Cards: **${fiveStarLabel}**`,
+    `Cards: **${profile.collection.totalCards.toLocaleString()}** (${profile.collection.uniqueCharacters}/${profile.collection.rosterSize})`,
+    `Low Prints: **${profile.collection.lowPrintCount}** · 5★: **${fiveStarLabel}**`,
     `Wishlist: **${profile.collection.wishlistCount}** · Cosmetics: **${profile.collection.cosmeticCount}**`,
   ].join("\n");
 
   const activityValue = [
-    `Drops: **${profile.lifetime.dropsCount.toLocaleString()}**`,
-    `Grabs: **${profile.lifetime.grabsCount.toLocaleString()}**`,
-    `Burns: **${profile.lifetime.burnsCount.toLocaleString()}**`,
-    `Work Shifts: **${profile.lifetime.worksCount.toLocaleString()}**`,
-    `Minigame Wins: **${profile.lifetime.minigamesWon.toLocaleString()}**`,
+    `Drops: **${profile.lifetime.dropsCount.toLocaleString()}** · Grabs: **${profile.lifetime.grabsCount.toLocaleString()}**`,
+    `Burns: **${profile.lifetime.burnsCount.toLocaleString()}** · Work: **${profile.lifetime.worksCount.toLocaleString()}**`,
   ].join("\n");
 
   const clanPerks = getClanActivePerksForUser(db, profile.userId, now);
@@ -3842,26 +3831,18 @@ export async function handleWorkCommand(
 ): Promise<DiscordCommandReply> {
   try {
     const res = performWorkTx(db, userId, now, randomFn);
-    const bonusBits: string[] = [];
-    if (res.payout.cardBonusGold > 0) {
-      bonusBits.push(`+${res.payout.cardBonusGold} Gold from ${res.ownedCardCount} cards`);
-    }
-    const bonusLine =
-      bonusBits.length > 0 ? `\nCollection Bonus: ${bonusBits.join(" · ")}` : "";
-    const workerLine = `\nJob Board (${res.workerCount}/5 · **${res.payout.workerEffortTotal.toLocaleString()} Power** · *${res.glassStarHarvest.odds.tierLabel}*): +${res.payout.workerBonusGold} Gold`;
-    const clanLine = res.clanBonus
-      ? `\nClan Perk ([${res.clanBonus.clanTag}] Lv.${res.clanBonus.level}): **+${res.clanBonus.bonusGold.toLocaleString()} Gold** (+${res.clanBonus.bonusPct}%)${res.clanBonus.bonusInk > 0 ? ` · **+${res.clanBonus.bonusInk} Ink Essence**` : ""}`
+    const clanTagLine = res.clanBonus
+      ? ` · [${res.clanBonus.clanTag}] +${res.clanBonus.bonusGold.toLocaleString()}g`
       : "";
     const inkEarnedText =
-      res.payout.inkEssence > 0 ? ` and **+${res.payout.inkEssence} Ink Essence**` : "";
+      res.payout.inkEssence > 0 ? ` · **+${res.payout.inkEssence} Ink**` : "";
 
     const harvest = res.glassStarHarvest;
     const dropPct = Math.round(harvest.odds.dropChance * 100);
-    const bulkPct = Math.round(harvest.odds.bulkChance * 100);
     const starLine =
       harvest.quantity > 0
-        ? `\n✦ **${harvest.isBulk ? "BULK HARVEST! " : ""}Crystallized +${harvest.quantity}× Glass Star ${harvest.quantity === 1 ? "Entity" : "Entities"}** *(Owned: ${res.state.inventory.glass_star_entity.toLocaleString()}× · Morph exclusive via \`kmorph\`)*`
-        : `\n○ No Glass Star Entity crystallized this shift *(Odds: ${dropPct}% Drop · ${bulkPct}% Bulk · strengthen your Job Board with \`kjb auto\`!)*`;
+        ? `\n✦ **+${harvest.quantity}× Glass Star ${harvest.quantity === 1 ? "Entity" : "Entities"}**${harvest.isBulk ? " *(Bulk)*" : ""} · Owned: **${res.state.inventory.glass_star_entity.toLocaleString()}×**`
+        : `\n○ No Glass Star Entity *(${dropPct}% chance · ${res.payout.workerEffortTotal.toLocaleString()} Power)*`;
 
     const png = await renderWorkShiftHarvestPng({
       workerCount: res.workerCount,
@@ -3875,17 +3856,17 @@ export async function handleWorkCommand(
       .setColor(harvest.quantity > 0 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
       .setTitle(
         harvest.isBulk
-          ? `Work Complete · Bulk Glass Star Harvest (+${harvest.quantity}×)`
+          ? `Work Complete · Bulk Harvest (+${harvest.quantity}×)`
           : harvest.quantity > 0
-            ? `Work Complete · Glass Star Entity (+${harvest.quantity}×)`
+            ? `Work Complete · +${harvest.quantity}× Glass Star`
             : "Work Complete"
       )
       .setDescription(
-        `${formatOwnerDisplay(userId)} earned **+${res.payout.gold.toLocaleString()} Gold**${inkEarnedText}.${starLine}${workerLine}${bonusLine}${clanLine}`
+        `${formatOwnerDisplay(userId)} earned ${ICON_GOLD} **+${res.payout.gold.toLocaleString()} Gold**${inkEarnedText}${clanTagLine}${starLine}`
       )
       .setImage("attachment://kagera-work-harvest.png")
       .setFooter({
-        text: "Glass Star Entities can ONLY be spent on Color Morphs (kmorph) · Power up your Job Board (kjb) for Bulk yields",
+        text: `Job Board ${res.workerCount}/5 (${res.payout.workerEffortTotal.toLocaleString()} Power) · Spend Glass Stars on kmorph`,
       });
     return {
       embed,
@@ -4080,14 +4061,10 @@ export function handleMinigameButton(
 
 export function buildDueReminderMessage(
   due: DueReminder,
-  prefix: string = PREFIX_COMMAND_TOKEN
+  _prefix: string = PREFIX_COMMAND_TOKEN
 ): string {
   const meta = REMINDER_CATALOG_MAP[due.kind];
-  const commandHint =
-    due.kind === "grab"
-      ? "You can claim a card from any drop now!"
-      : `Run \`${prefix}${meta.commandHint}\` or \`/${due.kind === "minigame" ? "minigame" : due.kind}\`!`;
-  return `${formatOwnerDisplay(due.userId)} Your **${meta.label}** is ready! ${commandHint}`;
+  return `${formatOwnerDisplay(due.userId)} Your **${meta.label}** is ready`;
 }
 
 function escapeRegexLiteral(input: string): string {
