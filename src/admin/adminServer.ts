@@ -18,9 +18,15 @@ import {
   verifyAdminSecretTimingSafe,
 } from "./adminService";
 
-// Hard-locked to localhost loopback ONLY — never exposed to LAN or internet!
-const ADMIN_HOST = "127.0.0.1";
-const ADMIN_PORT = Math.max(1024, Math.min(65535, Number(process.env.KAGERA_ADMIN_PORT) || 3001));
+// Locked to localhost loopback (127.0.0.1) by default.
+// Only binds 0.0.0.0 on cloud hosts (e.g. Wispbyte SERVER_PORT) when ENABLE_LIVE_ADMIN_WEB=true AND KAGERA_ADMIN_SECRET is set.
+const LIVE_CLOUD_MODE = process.env.ENABLE_LIVE_ADMIN_WEB === "true";
+const ADMIN_HOST = LIVE_CLOUD_MODE ? "0.0.0.0" : "127.0.0.1";
+const rawAdminPort =
+  Number(process.env.KAGERA_ADMIN_PORT) ||
+  (LIVE_CLOUD_MODE ? Number(process.env.SERVER_PORT) : 0) ||
+  3001;
+const ADMIN_PORT = Math.max(1024, Math.min(65535, rawAdminPort));
 const COOKIE_NAME = "kagera_founder_session";
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 
@@ -75,6 +81,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader(
     "Content-Security-Policy",
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
@@ -297,7 +304,7 @@ const DASHBOARD_HTML = `<!doctype html>
 </head>
 <body>
 <div id="loginView" class="login-box" style="display:none;">
-  <div class="badge" style="display:inline-block;margin-bottom:12px;">127.0.0.1 LOCALHOST ONLY</div>
+  <div class="badge" style="display:inline-block;margin-bottom:12px;">${LIVE_CLOUD_MODE ? "LIVE CLOUD · PASSPHRASE LOCKED" : "127.0.0.1 LOCALHOST ONLY"}</div>
   <h1>Kagera Founder Console</h1>
   <p style="color:var(--muted);font-size:13px;line-height:1.5;">Completely separated from the public Discord bot. Enter your <code class="mono">KAGERA_ADMIN_SECRET</code> from <code class="mono">.env</code>.</p>
   <label>Founder Passphrase</label>
@@ -312,7 +319,7 @@ const DASHBOARD_HTML = `<!doctype html>
       <div style="color:var(--muted);font-size:12px;margin-top:4px;">Direct SQLite WAL sync · Zero Discord admin commands exposed</div>
     </div>
     <div style="display:flex;gap:10px;align-items:center;">
-      <span class="badge">LOCALHOST ONLY</span>
+      <span class="badge">${LIVE_CLOUD_MODE ? "LIVE CLOUD SYNC" : "LOCALHOST ONLY"}</span>
       <button class="sec" id="logoutBtn">Lock</button>
     </div>
   </header>
@@ -562,7 +569,26 @@ app.get("/", (_req: Request, res: Response) => {
   res.type("html").send(DASHBOARD_HTML);
 });
 
-app.listen(ADMIN_PORT, ADMIN_HOST, () => {
-  console.log(`\n✦ KAGERA Founder Admin Console running privately at http://${ADMIN_HOST}:${ADMIN_PORT}`);
-  console.log(`  Bound strictly to localhost (127.0.0.1) — zero public/Discord exposure.\n`);
+const server = app.listen(ADMIN_PORT, ADMIN_HOST, () => {
+  if (LIVE_CLOUD_MODE) {
+    console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (passphrase-protected)`);
+    console.log(`  Zero Discord admin commands exposed · 5-try brute-force lockout active.\n`);
+  } else {
+    console.log(`\n✦ KAGERA Founder Admin Console running privately at http://${ADMIN_HOST}:${ADMIN_PORT}`);
+    console.log(`  Bound strictly to localhost (127.0.0.1) — zero public/Discord exposure.\n`);
+  }
 });
+
+function shutdownAdmin(): void {
+  server.close(() => {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  });
+}
+
+process.once("SIGINT", shutdownAdmin);
+process.once("SIGTERM", shutdownAdmin);

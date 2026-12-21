@@ -1,5 +1,6 @@
 // KAGERA 24/7 Cloud Entry Point (compatible with Pterodactyl / Wispbyte / Bot-Hosting.net `node index.js`)
-// Includes private Server Console Admin bridge (stdin only — 100% separated from Discord & public internet).
+// Includes private Server Console Admin bridge + optional passphrase-protected Founder Admin Web Console.
+require("dotenv/config");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
@@ -10,6 +11,7 @@ const targetScript =
     ? path.resolve(__dirname, "scripts", "start-production.ts")
     : path.resolve(__dirname, "src", "index.ts");
 const adminCliScript = path.resolve(__dirname, "src", "admin", "adminCli.ts");
+const adminWebScript = path.resolve(__dirname, "src", "admin", "adminServer.ts");
 
 const ADMIN_SUBCOMMANDS = new Set([
   "help",
@@ -29,6 +31,7 @@ const ADMIN_SUBCOMMANDS = new Set([
 ]);
 
 let child = null;
+let adminWebChild = null;
 let shuttingDown = false;
 let adminBusy = false;
 
@@ -59,6 +62,49 @@ function parseConsoleArgs(line) {
   return args;
 }
 
+function startAdminWeb() {
+  if (adminWebChild) {
+    console.log("[KAGERA Admin Web] Founder Admin Dashboard is already running.");
+    return;
+  }
+  const secret = String(process.env.KAGERA_ADMIN_SECRET || "").trim();
+  if (secret.length < 12) {
+    console.log(
+      "[KAGERA Admin Web] Blocked: add KAGERA_ADMIN_SECRET (12+ chars) to .env first, then restart."
+    );
+    return;
+  }
+  adminWebChild = spawn(process.execPath, [tsxCli, adminWebScript], {
+    stdio: ["ignore", "inherit", "inherit"],
+    env: {
+      ...process.env,
+      NODE_ENV: process.env.NODE_ENV || "production",
+      ENABLE_LIVE_ADMIN_WEB: "true",
+    },
+    shell: false,
+  });
+  adminWebChild.on("exit", (code, signal) => {
+    adminWebChild = null;
+    if (!shuttingDown && code !== 0) {
+      console.error(`[KAGERA Admin Web] Exited (code=${code}, signal=${signal}).`);
+    }
+  });
+}
+
+function stopAdminWeb() {
+  if (!adminWebChild) {
+    console.log("[KAGERA Admin Web] Dashboard is not running.");
+    return;
+  }
+  try {
+    adminWebChild.kill("SIGTERM");
+  } catch {
+    // ignore
+  }
+  adminWebChild = null;
+  console.log("[KAGERA Admin Web] Dashboard stopped.");
+}
+
 function runConsoleAdmin(args) {
   if (adminBusy) {
     console.log("[KAGERA Admin] Previous admin command is still running — please wait a second.");
@@ -66,9 +112,20 @@ function runConsoleAdmin(args) {
   }
   const effectiveArgs = args.length > 0 ? args : ["help"];
   const sub = String(effectiveArgs[0] || "").toLowerCase();
+
+  if (sub === "web") {
+    const action = String(effectiveArgs[1] || "start").toLowerCase();
+    if (action === "stop" || action === "off") {
+      stopAdminWeb();
+    } else {
+      startAdminWeb();
+    }
+    return;
+  }
+
   if (!ADMIN_SUBCOMMANDS.has(sub)) {
     console.log(
-      `[KAGERA Admin] Unknown admin command "${effectiveArgs[0]}". Type "admin help" to list commands.`
+      `[KAGERA Admin] Unknown admin command "${effectiveArgs[0]}". Type "admin help" (or "admin web start" / "admin web stop").`
     );
     return;
   }
@@ -117,7 +174,7 @@ function startConsoleBridge() {
     }
 
     console.log(
-      '[KAGERA Console] Type "admin help" for Founder Admin commands (or "stop" to shut down).'
+      '[KAGERA Console] Type "admin help" for Founder Admin commands, "admin web start/stop" for the visual panel, or "stop".'
     );
   });
 }
@@ -126,7 +183,7 @@ function startBot() {
   if (shuttingDown) return;
   console.log(`[KAGERA] Launching 24/7 runtime (${path.basename(targetScript)})...`);
   console.log(
-    '[KAGERA] Private Console Admin active — type "admin help" in this console to grant Gold/Gems/Tickets/Cards live.'
+    '[KAGERA] Private Console Admin active — type "admin help" or "admin web start" in this console.'
   );
   child = spawn(process.execPath, [tsxCli, targetScript], {
     stdio: ["ignore", "inherit", "inherit"],
@@ -145,6 +202,13 @@ function stopBot(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[KAGERA] Received ${signal}, stopping cleanly...`);
+  if (adminWebChild) {
+    try {
+      adminWebChild.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
   if (child) {
     try {
       child.kill("SIGTERM");
@@ -160,3 +224,6 @@ process.once("SIGTERM", () => stopBot("SIGTERM"));
 
 startConsoleBridge();
 startBot();
+if (process.env.ENABLE_LIVE_ADMIN_WEB === "true") {
+  startAdminWeb();
+}
