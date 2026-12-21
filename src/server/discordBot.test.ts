@@ -272,7 +272,7 @@ test("/drop renders 3-card PNG spread, enforces cooldown + Drop Pass, and handle
   assert.equal(dropReply.buttons?.length, 3);
   assert.deepEqual(
     dropReply.buttons?.map((b) => b.label),
-    ["Claim #1", "Claim #2", "Claim #3"]
+    ["1", "2", "3"]
   );
 
   // Cooldown blocks immediate second drop without Drop Pass
@@ -289,7 +289,7 @@ test("/drop renders 3-card PNG spread, enforces cooldown + Drop Pass, and handle
   assert.equal(claimRes.ok, true);
   assert.ok(claimRes.claimedCard);
   assert.equal(claimRes.updatedButtons?.[1].disabled, true);
-  assert.equal(claimRes.updatedButtons?.[1].label, "Claimed #2");
+  assert.equal(claimRes.updatedButtons?.[1].label, "2");
   assert.equal(claimRes.updatedButtons?.[0].disabled, false);
 
   // Double-clicking Claim #2 fails cleanly with ephemeral error
@@ -1573,7 +1573,7 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(dropperClick.attemptCount, 50);
   assert.match(dropperClick.ephemeralMessage ?? "", /Fighting for #1 .* \(50 fighting\)\./);
   assert.doesNotMatch(dropperClick.ephemeralMessage ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
-  assert.equal(dropperClick.updatedButtons?.[0].label, "Claim #1 (50 fighting)");
+  assert.equal(dropperClick.updatedButtons?.[0].label, "1");
   assert.equal(dropperClick.updatedButtons?.[0].style, "danger");
 
   // Duplicate click from the dropper does NOT double-count
@@ -1606,7 +1606,7 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(resolved.wonByDropperPriority, true);
   assert.equal(resolved.attemptCount, 100);
   assert.equal(resolved.rivalCount, 99);
-  assert.equal(resolved.updatedButtons?.[0].label, "Claimed #1 (100)");
+  assert.equal(resolved.updatedButtons?.[0].label, "1");
   assert.equal(resolved.updatedButtons?.[0].disabled, true);
   assert.equal(resolved.embed?.toJSON().title, "Card Claimed");
   assert.match(
@@ -1635,7 +1635,7 @@ test("100-player drop battle: dropper always wins via dropper priority and remin
   assert.equal(lateClick.attemptCount, 101);
   assert.match(lateClick.ephemeralMessage ?? "", /already claimed.*\(101 players\)/i);
   assert.doesNotMatch(lateClick.ephemeralMessage ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
-  assert.equal(lateClick.updatedButtons?.[0].label, "Claimed #1 (101)");
+  assert.equal(lateClick.updatedButtons?.[0].label, "1");
 
   db.close();
 });
@@ -1697,7 +1697,7 @@ test("multiplayer steal battle: fastest stealer wins when dropper does not click
     new RegExp(`\\*\\*15 players\\*\\* fought for \\*\\*.+\\*\\* — <@${fastestStealer}> took \`${slot2.cardCode}\`\\.`)
   );
   assert.doesNotMatch(res2.publicAnnouncement ?? "", /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
-  assert.equal(res2.updatedButtons?.[1].label, "Claimed #2 (15)");
+  assert.equal(res2.updatedButtons?.[1].label, "2");
 
   // Exact reaction timestamp preserved for Grab Speed stats
   const stolenCard = getCardByCode(db, slot2.cardCode);
@@ -1715,7 +1715,7 @@ test("multiplayer steal battle: fastest stealer wins when dropper does not click
   assert.equal(res1.resolved, true);
   assert.equal(res1.winnerUserId, secondStealer);
   assert.equal(res1.attemptCount, 2);
-  assert.equal(res1.updatedButtons?.[0].label, "Claimed #1 (2)");
+  assert.equal(res1.updatedButtons?.[0].label, "1");
 
   db.close();
 });

@@ -1230,10 +1230,7 @@ export function buildClaimButtonSpecs(
     if (slot.claimed) {
       return {
         customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
-        label:
-          attemptCount > 1
-            ? `Claimed #${slotNum} (${attemptCount})`
-            : `Claimed #${slotNum}`,
+        label: String(slotNum),
         disabled: true,
         style: "secondary",
       };
@@ -1242,7 +1239,7 @@ export function buildClaimButtonSpecs(
     if (slot.contestResolvesAt && attemptCount > 0) {
       return {
         customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
-        label: `Claim #${slotNum} (${attemptCount} fighting)`,
+        label: String(slotNum),
         disabled: false,
         style: "danger",
       };
@@ -1250,7 +1247,7 @@ export function buildClaimButtonSpecs(
 
     return {
       customId: buildClaimCustomId(dropOwnerId, slot.slotIndex, slot.card.code),
-      label: `Claim #${slotNum}`,
+      label: String(slotNum),
       disabled: false,
       style: "primary",
     };
