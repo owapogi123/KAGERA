@@ -22,7 +22,13 @@ import {
   normalizeArtCrop,
 } from "../web/engine/cardLayout";
 import { computeCardStats } from "../web/engine/cardStats";
+import {
+  type CardGlowPreset,
+  isCardGlowAuraId,
+  rollRandomMysticDyeGlow,
+} from "../web/engine/cardGlows";
 import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
+import { pickSystemWeightedDistinctCharacters } from "../web/engine/dropRates";
 import {
   ALL_ITEM_SLUGS,
   ALL_REMINDER_KINDS,
@@ -34,6 +40,7 @@ import {
   type DustSlug,
   GEM_STORE_PACKS_MAP,
   type GemStorePackDef,
+  type GlassStarHarvestResult,
   GRAB_COOLDOWN_MS,
   ITEM_CATALOG_MAP,
   type InventoryQuantities,
@@ -63,9 +70,10 @@ import {
   createEmptyReminderPreferences,
   formatCountdown,
   getNewlyUnlockedMonthlyTiers,
-  getRequiredMorphVial,
+  getRequiredGlassStarEntitiesForMorph,
   getStarUpgradeCost,
   parseStoredMonthlyTiers,
+  rollGlassStarEntityDrop,
 } from "../web/engine/economy";
 import {
   type ActiveDropSlot,
@@ -196,6 +204,8 @@ interface CardRow {
   tag: string | null;
   is_locked: number;
   is_listed?: number;
+  bond_level?: number;
+  bond_title?: string | null;
 }
 
 interface ActiveSlotRow {
@@ -382,37 +392,15 @@ function pickWeightedDistinctCharacters(
   bannerFeaturedIds: readonly string[] = [],
   bannerFeaturedRate: number = 0
 ): CharacterDef[] {
-  const pool = [...CHARACTERS];
-  const wishlistSet = new Set(wishlistedIds);
-  const featuredSet = new Set(bannerFeaturedIds);
-  const picked: CharacterDef[] = [];
-
-  while (picked.length < count && pool.length > 0) {
-    let candidatePool = pool;
-    if (featuredSet.size > 0 && bannerFeaturedRate > 0) {
-      const featuredRemaining = pool.filter((ch) => featuredSet.has(ch.id));
-      if (featuredRemaining.length > 0 && randomFn() < bannerFeaturedRate) {
-        candidatePool = featuredRemaining;
-      }
-    }
-
-    const weights = candidatePool.map((ch) => (charmActive && wishlistSet.has(ch.id) ? 3 : 1));
-    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
-    let roll = randomFn() * totalWeight;
-    let chosenIdx = candidatePool.length - 1;
-    for (let i = 0; i < candidatePool.length; i += 1) {
-      roll -= weights[i];
-      if (roll <= 0) {
-        chosenIdx = i;
-        break;
-      }
-    }
-    const chosen = candidatePool[chosenIdx];
-    picked.push(chosen);
-    const poolIdx = pool.findIndex((c) => c.id === chosen.id);
-    if (poolIdx >= 0) pool.splice(poolIdx, 1);
-  }
-  return picked;
+  return pickSystemWeightedDistinctCharacters(
+    CHARACTERS,
+    count,
+    wishlistedIds,
+    charmActive,
+    randomFn,
+    bannerFeaturedIds,
+    bannerFeaturedRate
+  );
 }
 
 function bumpInternalQuestProgress(
@@ -495,6 +483,8 @@ function mapCardRow(row: CardRow): OwnedCard {
     tag: row.tag ?? null,
     isLocked: row.is_locked === 1,
     isListedOnMarket: row.is_listed === 1,
+    bondLevel: Math.max(0, Math.min(10, Number(row.bond_level ?? 0))),
+    bondTitle: row.bond_title ?? null,
   };
 }
 
@@ -566,10 +556,13 @@ export function getFullState(
          EXISTS(
            SELECT 1 FROM market_listings ml
            WHERE ml.card_code = c.code AND ml.status = 'active'
-         ) AS is_listed
+         ) AS is_listed,
+         COALESCE(cb.bond_level, 0) AS bond_level,
+         cb.custom_title AS bond_title
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       LEFT JOIN card_bonds cb ON cb.card_code = c.code
        WHERE c.owner_id = ?
        ORDER BY COALESCE(c.grabbed_at, c.dropped_at) DESC`
     )
@@ -1027,6 +1020,7 @@ export function performThreeCardDropTx(
        WHERE user_id = ?`
     ).run(now, nextPityCount, userId);
     bumpInternalQuestProgress(db, userId, "drop", 1, now);
+    bumpClanWeeklyDropsInternal(db, userId, now);
 
     return consumedPass;
   });
@@ -1297,6 +1291,15 @@ export function burnCardsTx(
         throw new EconomyError(
           400,
           `Card [${row.code}] is currently offered in an open trade. Cancel or remove it from the trade before burning.`
+        );
+      }
+      const inAuction = db
+        .prepare(`SELECT 1 FROM card_auctions WHERE LOWER(card_code) = LOWER(?) AND status = 'active'`)
+        .get(row.code);
+      if (inAuction) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] is currently in an active Card Auction and cannot be burned.`
         );
       }
       if (row.frame_instance_id || row.aura_instance_id) {
@@ -1728,10 +1731,16 @@ export function applyWorkshopActionTx(
         if (card.morph_preset_id === payload.morphId) {
           throw new EconomyError(400, "This card already has that Color Morph applied.");
         }
-        const vialSlug = getRequiredMorphVial(payload.morphId);
-        const vialLabel =
-          vialSlug === "morph_vial_mystic" ? "Mystic Morph Vial" : "Standard Morph Vial";
-        consumeItemQty(db, userId, vialSlug, 1, vialLabel);
+        const requiredEntities = getRequiredGlassStarEntitiesForMorph(payload.morphId);
+        if (requiredEntities > 0) {
+          consumeItemQty(
+            db,
+            userId,
+            "glass_star_entity",
+            requiredEntities,
+            "Glass Star Entity (earned from Job Board kwork)"
+          );
+        }
         db.prepare(`UPDATE cards SET morph_preset_id = ? WHERE code = ? AND owner_id = ?`).run(
           payload.morphId,
           code,
@@ -1779,6 +1788,13 @@ export function applyWorkshopActionTx(
         const auraId = String(payload.auraId);
         if (!VALID_AURA_IDS.has(auraId) || auraId === "none") {
           throw new EconomyError(400, "Invalid aura preset.");
+        }
+        // HARD ZERO-BYPASS SECURITY LOCK: Optical Card Glows can ONLY be obtained via Gem-exclusive Mystic Dye!
+        if (isCardGlowAuraId(auraId)) {
+          throw new EconomyError(
+            403,
+            "Optical Card Glows can only be obtained using a Mystic Dye (bought exclusively with Gems via k!buy mysticdye, then rolled with k!dye <code>)."
+          );
         }
         consumeItemQty(db, userId, "aura_scroll", 1, "Aura Scroll");
         if (card.aura_instance_id !== null) {
@@ -1831,6 +1847,109 @@ export function applyWorkshopActionTx(
   const state = getFullState(db, userId, now);
   const updatedCard = state.cards.find((c) => c.code === code)!;
   return { state, card: updatedCard };
+}
+
+export interface RollMysticDyeResult {
+  state: GachaState;
+  card: OwnedCard;
+  rolledGlow: CardGlowPreset;
+  createdInstanceId: string;
+  remainingDyes: number;
+  replacedPreviousGlow: boolean;
+  tierChancePct: Record<"common" | "legendary" | "mythic", number>;
+}
+
+/**
+ * Atomic, zero-bypass Mystic Dye Glow Roll transaction:
+ * - Consumes strictly 1x Mystic Dye (obtainable ONLY with Gems)
+ * - Rolls a random Common / Legendary / Mythic Optical Card Glow with live global scarcity odds
+ * - Mints a permanent cosmetic_instances row and equips it onto the target card (keeping any previous glow safely in vault!)
+ */
+export function rollMysticDyeTx(
+  db: KageraDatabase,
+  userId: string = DEFAULT_PLAYER_ID,
+  cardCode: string,
+  options: { now?: number; randomFn?: () => number } = {}
+): RollMysticDyeResult {
+  const now = options.now ?? Date.now();
+  const randomFn = options.randomFn ?? Math.random;
+  const code = cardCode.trim().toLowerCase().replace(/^\[|\]$/g, "");
+
+  let rolledGlow!: CardGlowPreset;
+  let createdInstanceId = "";
+  let replacedPreviousGlow = false;
+  let tierChancePct!: Record<"common" | "legendary" | "mythic", number>;
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+
+    const card = db
+      .prepare(`SELECT code, owner_id, aura_instance_id FROM cards WHERE code = ?`)
+      .get(code) as { code: string; owner_id: string; aura_instance_id: string | null } | undefined;
+
+    if (!card || card.owner_id !== userId) {
+      throw new EconomyError(404, `Card [${code}] was not found in your collection.`);
+    }
+
+    if (isCardInOpenTrade(db, code)) {
+      throw new EconomyError(
+        409,
+        `Card [${code}] is currently offered in an active trade. Cancel or finish the trade before dyeing it.`
+      );
+    }
+
+    const dyeRow = db
+      .prepare(`SELECT quantity FROM user_inventory WHERE user_id = ? AND item_slug = 'mystic_dye'`)
+      .get(userId) as { quantity: number } | undefined;
+    if ((dyeRow?.quantity ?? 0) < 1) {
+      throw new EconomyError(
+        400,
+        "You need **1× Mystic Dye** to roll an Optical Card Glow. Buy Mystic Dyes with Gems using `k!buy mysticdye` (65 Gems)."
+      );
+    }
+    consumeItemQty(db, userId, "mystic_dye", 1, "Mystic Dye");
+
+    const circRows = db
+      .prepare(
+        `SELECT preset_id, COUNT(*) AS cnt
+         FROM cosmetic_instances
+         WHERE type = 'aura' AND preset_id LIKE 'glow_%'
+         GROUP BY preset_id`
+      )
+      .all() as Array<{ preset_id: string; cnt: number }>;
+    const globalCirc: Record<string, number> = {};
+    for (const r of circRows) globalCirc[r.preset_id] = r.cnt;
+
+    const roll = rollRandomMysticDyeGlow(globalCirc, randomFn);
+    rolledGlow = roll.glow;
+    tierChancePct = roll.tierChancePct;
+    replacedPreviousGlow = card.aura_instance_id !== null;
+
+    createdInstanceId = `aur_${crypto.randomBytes(6).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+       VALUES (?, ?, 'aura', ?, ?)`
+    ).run(createdInstanceId, userId, rolledGlow.id, now);
+
+    db.prepare(`UPDATE cards SET aura_instance_id = ? WHERE code = ? AND owner_id = ?`).run(
+      createdInstanceId,
+      code,
+      userId
+    );
+  });
+
+  tx();
+  const state = getFullState(db, userId, now);
+  const updatedCard = state.cards.find((c) => c.code === code)!;
+  return {
+    state,
+    card: updatedCard,
+    rolledGlow,
+    createdInstanceId,
+    remainingDyes: state.inventory.mystic_dye,
+    replacedPreviousGlow,
+    tierChancePct,
+  };
 }
 
 export function updateCardPortraitTx(
@@ -2077,10 +2196,13 @@ export function getCardByCode(
          EXISTS(
            SELECT 1 FROM market_listings ml
            WHERE ml.card_code = c.code AND ml.status = 'active'
-         ) AS is_listed
+         ) AS is_listed,
+         COALESCE(cb.bond_level, 0) AS bond_level,
+         cb.custom_title AS bond_title
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+       LEFT JOIN card_bonds cb ON cb.card_code = c.code
        WHERE LOWER(c.code) = LOWER(?)`
     )
     .get(trimmed) as CardRow | undefined;
@@ -2623,16 +2745,74 @@ export function getEffectiveRosterConfig(
 // Work Shift, Anime Trivia Minigame & Cooldown Reminders (k!work, k!mg, k!rm)
 // ---------------------------------------------------------------------------
 
+export interface ClanWorkBonusInfo {
+  clanTag: string;
+  clanName: string;
+  level: number;
+  bonusPct: number;
+  bonusGold: number;
+  bonusInk: number;
+}
+
+function getIsoWeekKeyInternal(now: number): string {
+  const d = new Date(now);
+  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dayNum = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+function bumpClanWeeklyDropsInternal(db: KageraDatabase, userId: string, now: number): void {
+  const membership = db
+    .prepare(`SELECT clan_id, week_key FROM clan_members WHERE user_id = ?`)
+    .get(userId) as { clan_id: string; week_key: string } | undefined;
+  if (!membership) return;
+
+  const currentWeek = getIsoWeekKeyInternal(now);
+  if (membership.week_key === currentWeek) {
+    db.prepare(
+      `UPDATE clan_members SET weekly_drops = weekly_drops + 1 WHERE clan_id = ? AND user_id = ?`
+    ).run(membership.clan_id, userId);
+  } else {
+    db.prepare(
+      `UPDATE clan_members SET weekly_drops = 1, week_key = ? WHERE clan_id = ? AND user_id = ?`
+    ).run(currentWeek, membership.clan_id, userId);
+  }
+
+  const clan = db
+    .prepare(`SELECT week_key FROM clans WHERE id = ?`)
+    .get(membership.clan_id) as { week_key: string } | undefined;
+  if (!clan) return;
+
+  if (clan.week_key === currentWeek) {
+    db.prepare(`UPDATE clans SET weekly_drops = weekly_drops + 1, updated_at = ? WHERE id = ?`).run(
+      now,
+      membership.clan_id
+    );
+  } else {
+    db.prepare(`UPDATE clans SET weekly_drops = 1, week_key = ?, updated_at = ? WHERE id = ?`).run(
+      currentWeek,
+      now,
+      membership.clan_id
+    );
+  }
+}
+
 export function performWorkTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
-  now: number = Date.now()
+  now: number = Date.now(),
+  randomFn: () => number = Math.random
 ): {
   state: GachaState;
   payout: WorkPayout;
   ownedCardCount: number;
   fiveStarCount: number;
   workerCount: number;
+  clanBonus: ClanWorkBonusInfo | null;
+  glassStarHarvest: GlassStarHarvestResult;
 } {
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
@@ -2675,14 +2855,24 @@ export function performWorkTx(
            c.grabbed_by,
            c.grabbed_at,
            c.tag,
-           c.is_locked
+           c.is_locked,
+           COALESCE(cb.bond_level, 0) AS bond_level,
+           cb.custom_title AS bond_title
          FROM job_board_slots jb
          JOIN cards c ON c.code = jb.card_code AND c.owner_id = jb.user_id
          LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
          LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
+         LEFT JOIN card_bonds cb ON cb.card_code = c.code
          WHERE jb.user_id = ?`
       )
       .all(userId) as CardRow[];
+
+    if (workerRows.length === 0) {
+      throw new EconomyError(
+        400,
+        "Your Job Board is empty! Assign at least 1 card before working (`kjb auto` or `kjb set 1 <code>`). Higher Job Board Power raises your Glass Star Entity drop chance and unlocks Bulk yields."
+      );
+    }
 
     let workerEffortTotal = 0;
     for (const workerRow of workerRows) {
@@ -2690,9 +2880,53 @@ export function performWorkTx(
       workerEffortTotal += computeCardStats(card).effort;
     }
 
-    const payout = calculateWorkPayout(counts.total, counts.five_stars, workerEffortTotal);
+    const basePayout = calculateWorkPayout(counts.total, counts.five_stars, workerEffortTotal);
+    const glassStarHarvest = rollGlassStarEntityDrop(workerEffortTotal, randomFn);
+
+    // Apply active Collector Clan work perk when weekly upkeep is paid
+    let clanBonus: ClanWorkBonusInfo | null = null;
+    const clanRow = db
+      .prepare(
+        `SELECT c.tag, c.name, c.level, c.upkeep_paid_until
+         FROM clan_members cm
+         JOIN clans c ON c.id = cm.clan_id
+         WHERE cm.user_id = ?`
+      )
+      .get(userId) as
+      | { tag: string; name: string; level: number; upkeep_paid_until: number }
+      | undefined;
+
+    let finalGold = basePayout.gold;
+    let finalInk = basePayout.inkEssence;
+
+    if (clanRow && clanRow.upkeep_paid_until > now) {
+      const clampedLv = Math.max(1, Math.min(5, clanRow.level));
+      const bonusPct = clampedLv * 5; // Lv.1 = +5%, ..., Lv.5 = +25%
+      const bonusInk = clampedLv >= 4 ? 2 : clampedLv >= 2 ? 1 : 0;
+      const bonusGold = Math.max(1, Math.round((basePayout.gold * bonusPct) / 100));
+      finalGold += bonusGold;
+      finalInk += bonusInk;
+      clanBonus = {
+        clanTag: clanRow.tag,
+        clanName: clanRow.name,
+        level: clampedLv,
+        bonusPct,
+        bonusGold,
+        bonusInk,
+      };
+    }
+
+    const payout: WorkPayout = {
+      ...basePayout,
+      gold: finalGold,
+      inkEssence: finalInk,
+    };
+
     addItemQty(db, userId, "gold", payout.gold);
     addItemQty(db, userId, "ink_essence", payout.inkEssence);
+    if (glassStarHarvest.quantity > 0) {
+      addItemQty(db, userId, "glass_star_entity", glassStarHarvest.quantity);
+    }
     db.prepare(
       `UPDATE users SET last_work_at = ?, works_count = works_count + 1 WHERE user_id = ?`
     ).run(now, userId);
@@ -2703,16 +2937,20 @@ export function performWorkTx(
       ownedCardCount: counts.total,
       fiveStarCount: counts.five_stars,
       workerCount: workerRows.length,
+      clanBonus,
+      glassStarHarvest,
     };
   });
 
-  const { payout, ownedCardCount, fiveStarCount, workerCount } = tx();
+  const { payout, ownedCardCount, fiveStarCount, workerCount, clanBonus, glassStarHarvest } = tx();
   return {
     state: getFullState(db, userId, now),
     payout,
     ownedCardCount,
     fiveStarCount,
     workerCount,
+    clanBonus,
+    glassStarHarvest,
   };
 }
 

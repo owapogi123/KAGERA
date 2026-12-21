@@ -1,3 +1,5 @@
+import { CARD_GLOWS, type CardGlowId } from "../engine/cardGlows";
+
 export type FrameId =
   | "common_silver"
   | "retro_rpg"
@@ -42,6 +44,12 @@ export type FrameId =
   | "myth_opera_dragon"
   | "myth_sumie_brush"
   | "myth_yinyang_siren"
+  | "myth_abyssal_drift"
+  | "myth_crimson_covenant"
+  | "myth_gilded_mahakala"
+  | "myth_kitsune_ghostfire"
+  | "myth_astral_chronosphere"
+  | "myth_nocturne_starwhale"
   | "leg_magenta_hellfire"
   | "leg_void_briar"
   | "leg_sakura_plume"
@@ -74,7 +82,8 @@ export type AuraId =
   | "holographic_glint"
   | "rising_embers"
   | "sakura_drift"
-  | "crackling_lightning";
+  | "crackling_lightning"
+  | CardGlowId;
 
 export interface FrameOption {
   id: FrameId;
@@ -489,6 +498,42 @@ export const FRAMES: FrameOption[] = [
     tagline: "Split obsidian & ivory gallery frame crowned with Taijitu seal, ethereal silk tails & crimson blossoms",
     overlayUrl: "/frames/myth_yinyang_siren.png",
   },
+  {
+    id: "myth_abyssal_drift",
+    name: "Mythic · Abyssal Void Drift",
+    tagline: "Graphic ink-outlined teal-cerulean void tendrils, basalt shards, golden spores & white origami vessel",
+    overlayUrl: "/frames/myth_abyssal_drift.png",
+  },
+  {
+    id: "myth_crimson_covenant",
+    name: "Mythic · Crimson Eclipse Covenant",
+    tagline: "Engraved blood-crimson tarot frame crowned by a blazing solar eclipse, gothic ruins & golden astrolabe",
+    overlayUrl: "/frames/myth_crimson_covenant.png",
+  },
+  {
+    id: "myth_gilded_mahakala",
+    name: "Mythic · Imperial Peacock Deity",
+    tagline: "Dunhuang 24k gold-leaf temple molding with crimson-emerald peacock plumes, eclipse, bells & spirit stag",
+    overlayUrl: "/frames/myth_gilded_mahakala.png",
+  },
+  {
+    id: "myth_kitsune_ghostfire",
+    name: "Mythic · Kitsune Ghostfire Scroll",
+    tagline: "Sumi-e scroll frame ablaze with jade ghostfire, three celestial orbs, crimson nine-tails & kirikane gold",
+    overlayUrl: "/frames/myth_kitsune_ghostfire.png",
+  },
+  {
+    id: "myth_astral_chronosphere",
+    name: "Mythic · Astral Chronosphere Tide",
+    tagline: "Royal cobalt-sapphire & celestial brass clockwork astrolabe rings cresting with pearl-white cloud waves",
+    overlayUrl: "/frames/myth_astral_chronosphere.png",
+  },
+  {
+    id: "myth_nocturne_starwhale",
+    name: "Mythic · Nocturne Starwhale Astrolabe",
+    tagline: "Midnight violet watercolor & hand-etched silver filigree rings, eclipse moon & celestial starwhale",
+    overlayUrl: "/frames/myth_nocturne_starwhale.png",
+  },
 ];
 
 export function getFrameById(id: FrameId): FrameOption {
@@ -580,6 +625,11 @@ export const AURAS: AuraOption[] = [
     name: "Petal Drift",
     tagline: "Airy drifting sakura petals at margins",
   },
+  ...CARD_GLOWS.map((glow) => ({
+    id: glow.id,
+    name: glow.name,
+    tagline: `${glow.tagline} (${glow.gradientHexes.join(" → ")})`,
+  })),
 ];
 
 export function getMorphById(id: MorphId): MorphPalette {

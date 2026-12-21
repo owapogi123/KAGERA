@@ -69,13 +69,21 @@ import {
   resolveDiscordNetworkConfig,
 } from "./server/discordNetwork";
 import {
+  settleExpiredAuctionsTx,
+  settleExpiredBlackMarketTx,
+} from "./server/competitiveEconomyService";
+import {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
+  AUCTION_ACTION_BUTTON_PREFIX,
+  BLACK_MARKET_BUTTON_PREFIX,
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
+  CLAN_ACTION_BUTTON_PREFIX,
   COLLECTION_NAV_PREFIX,
   type CollectionSortMode,
   DAILY_HUB_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
+  DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
@@ -85,6 +93,8 @@ import {
   LOOKUP_SELECT_PREFIX,
   MINIGAME_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
+  MYSTIC_DYE_BUTTON_PREFIX,
+  RAID_ACTION_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
   type ReminderTarget,
@@ -93,6 +103,7 @@ import {
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  VISIT_SCENE_BUTTON_PREFIX,
   VOTE_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
   attachShopRelicsShowcaseGif,
@@ -101,18 +112,28 @@ import {
   buildReplyComponents,
   getEffectiveUserPrefix,
   handleAlbumAutoFillButton,
+  handleAuctionActionButton,
+  handleAuctionCommand,
   handleAuraCommand,
+  handleBidCommand,
+  handleBlackMarketButton,
+  handleBlackMarketCommand,
   handleBurnButton,
+  handleMysticDyeButton,
   handleBurnCommand,
   handleBuyCommand,
   handleCharInfoCommand,
   handleClaimButton,
+  handleClanActionButton,
+  handleClanCommand,
   handleCollectionCommand,
   handleCollectionNavButton,
   handleCooldownCommand,
   handleDailyCommand,
   handleDailyHubButton,
   handleDropCommand,
+  handleDuelActionButton,
+  handleDuelCommand,
   handleFrameCommand,
   handleFrameDismantleButton,
   handleFramesVaultCommand,
@@ -141,6 +162,8 @@ import {
   handleMultiBurnCommand,
   handlePrefixCommand,
   handlePrefixMessage,
+  handleRaidActionButton,
+  handleRaidCommand,
   handleRelicInvokeButton,
   handleReminderButton,
   handleRemindersCommand,
@@ -156,6 +179,8 @@ import {
   handleUseFrameCommand,
   handleUserInfoCommand,
   handleViewCommand,
+  handleVisitCommand,
+  handleVisitSceneButton,
   handleVoteButton,
   handleVoteCommand,
   handleWishlistAddCommand,
@@ -271,21 +296,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (interaction.isStringSelectMenu()) {
     if (interaction.customId.startsWith(`${LOOKUP_SELECT_PREFIX}:`)) {
       const selectedId = interaction.values[0] ?? "";
-      const result = handleLookupSelectMenu(
+      await interaction.deferUpdate();
+      const result = await handleLookupSelectMenu(
         db,
         interaction.user.id,
         interaction.customId,
         selectedId
       );
       if (!result.ok) {
-        await interaction.reply({
+        await interaction.followUp({
           content: result.ephemeralMessage ?? "Unable to look up character.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
 
-      await interaction.update({
+      await interaction.editReply({
         embeds: result.embed ? [result.embed] : [],
         files: result.attachment ? [toDiscordAttachment(result.attachment)] : [],
         components: [],
@@ -597,16 +623,20 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     }
 
     if (interaction.customId.startsWith(`${JOBBOARD_AUTOFILL_BUTTON_PREFIX}:`)) {
-      const result = handleJobBoardAutoFillButton(db, interaction.user.id, interaction.customId);
+      await interaction.deferUpdate();
+      const result = await handleJobBoardAutoFillButton(db, interaction.user.id, interaction.customId, {
+        ownerDisplayName: interaction.user.displayName ?? interaction.user.username,
+      });
       if (!result.ok || !result.reply) {
-        await interaction.reply({
+        await interaction.followUp({
           content: result.ephemeralMessage ?? "Unable to auto-fill Job Board.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
-      await interaction.update({
+      await interaction.editReply({
         embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
         components: buildReplyComponents(result.reply),
       });
       return;
@@ -643,6 +673,158 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       }
       await interaction.update({
         embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${VISIT_SCENE_BUTTON_PREFIX}:`)) {
+      const parts = interaction.customId.split(":");
+      if (parts.length !== 4 || interaction.user.id !== parts[1]) {
+        await interaction.reply({
+          content: "Open your own `kvisit` to bond with your cards.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      const result = await handleVisitSceneButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not complete Affinity Visit.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${DUEL_ACTION_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleDuelActionButton(db, interaction.user.id, interaction.customId, {
+        opponentName: interaction.user.displayName ?? interaction.user.username,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not resolve Duel action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${RAID_ACTION_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleRaidActionButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not process Raid action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${CLAN_ACTION_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleClanActionButton(db, interaction.user.id, interaction.customId, {
+        memberNames: {
+          [interaction.user.id]: interaction.user.displayName ?? interaction.user.username,
+        },
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not process Clan action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${AUCTION_ACTION_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = handleAuctionActionButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not place auction bid.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${BLACK_MARKET_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleBlackMarketButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not refresh Black Market.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${MYSTIC_DYE_BUTTON_PREFIX}:`)) {
+      const parts = interaction.customId.split(":");
+      if (parts.length !== 4 || interaction.user.id !== parts[2]) {
+        await interaction.reply({
+          content: "Only the card owner can use these Mystic Dye controls.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      const result = await handleMysticDyeButton(db, interaction.user.id, interaction.customId, {
+        allowRemoteAutoFetch: true,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not process Mystic Dye action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment
+          ? [{ attachment: result.reply.attachment.buffer, name: result.reply.attachment.filename }]
+          : [],
         components: buildReplyComponents(result.reply),
       });
       return;
@@ -934,34 +1116,34 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "charinfo") {
     const code = interaction.options.getString("code") ?? "";
-    const reply = handleCharInfoCommand(db, userId, code);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleCharInfoCommand(db, userId, code);
+    await interaction.editReply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
 
   if (cmd === "workerinfo") {
     const code = interaction.options.getString("code") ?? "";
-    const reply = handleWorkerInfoCommand(db, userId, code);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleWorkerInfoCommand(db, userId, code);
+    await interaction.editReply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
 
   if (cmd === "lookup") {
     const query = interaction.options.getString("character") ?? "";
-    const reply = handleLookupCommand(db, userId, query);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleLookupCommand(db, userId, query);
+    await interaction.editReply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
@@ -981,9 +1163,10 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (cmd === "work") {
-    const reply = handleWorkCommand(db, userId);
+    const reply = await handleWorkCommand(db, userId);
     await interaction.reply({
       embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -1052,11 +1235,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     } else if (sub === "remove") {
       args = `remove ${interaction.options.getInteger("slot", true)}`;
     }
-    const reply = handleJobBoardCommand(db, userId, args);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleJobBoardCommand(db, userId, args, {
+      ownerDisplayName: interaction.user.displayName ?? interaction.user.username,
+    });
+    await interaction.editReply({
       embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
@@ -1253,10 +1439,16 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "aura") {
     const code = interaction.options.getString("code", true);
     const aura = interaction.options.getString("aura", true);
-    const reply = handleAuraCommand(db, userId, code, aura);
-    await interaction.reply({
+    await interaction.deferReply();
+    const reply = await handleAuraCommand(db, userId, code, aura, Date.now(), {
+      allowRemoteAutoFetch: true,
+    });
+    await interaction.editReply({
       embeds: [reply.embed],
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      files: reply.attachment
+        ? [{ attachment: reply.attachment.buffer, name: reply.attachment.filename }]
+        : [],
+      components: buildReplyComponents(reply),
     });
     return;
   }
@@ -1609,6 +1801,101 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "visit") {
+    const codeArg = interaction.options.getString("code") ?? "";
+    await interaction.deferReply();
+    const reply = await handleVisitCommand(db, userId, codeArg);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "duel") {
+    const opp = interaction.options.getUser("opponent");
+    const fmt = interaction.options.getString("format") ?? "3v3";
+    const args = fmt === "top" ? "top" : opp ? `${opp.id} ${fmt}` : fmt;
+    await interaction.deferReply();
+    const reply = await handleDuelCommand(db, userId, args, {
+      channelId: interaction.channelId,
+      challengerName: interaction.user.displayName ?? interaction.user.username,
+      opponentName: opp?.displayName ?? opp?.username,
+    });
+    await interaction.editReply({
+      content: reply.content,
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "raid") {
+    const action = interaction.options.getString("action") ?? "view";
+    await interaction.deferReply();
+    const reply = await handleRaidCommand(db, interaction.guildId ?? "global", userId, action === "view" ? "" : action);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "clan") {
+    const rawArgs = interaction.options.getString("args") ?? "";
+    const toks = rawArgs.trim().split(/\s+/).filter(Boolean);
+    await interaction.deferReply();
+    const reply = await handleClanCommand(db, userId, toks, {
+      memberNames: {
+        [userId]: interaction.user.displayName ?? interaction.user.username,
+      },
+    });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "auction") {
+    const rawArgs = interaction.options.getString("args") ?? "";
+    const toks = rawArgs.trim().split(/\s+/).filter(Boolean);
+    const reply = handleAuctionCommand(db, userId, toks);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "bid") {
+    const target = interaction.options.getString("target", true);
+    const amount = interaction.options.getInteger("amount", true);
+    const reply = handleBidCommand(db, userId, [target, String(amount)]);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "blackmarket") {
+    await interaction.deferReply();
+    const reply = await handleBlackMarketCommand(db, userId);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
     });
     return;
   }
@@ -2176,7 +2463,11 @@ async function main(): Promise<void> {
       if (pollingReminders) return;
       pollingReminders = true;
       try {
-        const dueList = collectDueRemindersTx(db, Date.now());
+        const now = Date.now();
+        // Periodically settle ended Player Card Auctions & Black Market rotations
+        settleExpiredAuctionsTx(db, now);
+        settleExpiredBlackMarketTx(db, now);
+        const dueList = collectDueRemindersTx(db, now);
         for (const due of dueList) {
           const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));
           let delivered = false;

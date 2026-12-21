@@ -187,7 +187,7 @@ export function handleBannerCommand(
       ? state.banner.featuredCharacterIds
           .map((id) => getCharacterById(id).name)
           .join(", ")
-      : `All ${CHARACTERS.length} archive characters equally weighted.`;
+      : `All ${CHARACTERS.length.toLocaleString("en-US")} archive characters across Anime, Manga, Manhwa, Manhua, Ghibli & Comics — weighted by the 5-Tier Popularity Drop System (5% Ultra Popular · 11% Popular · 20% Moderate · 28% Unpopular · 36% Very Unpopular).`;
 
   const bannerList = EVENT_BANNERS.map((b) => {
     const activeTag = b.id === state.banner.id ? " **[ACTIVE]**" : "";

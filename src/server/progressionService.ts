@@ -53,7 +53,7 @@ export const QUEST_CATALOG: readonly QuestDef[] = [
     title: "Sharp Reflexes",
     description: "Claim 2 cards from drops.",
     target: 2,
-    rewards: { gold: 150, morph_vial_standard: 1 },
+    rewards: { gold: 150, swap_orb: 1 },
   },
   {
     id: "daily_work_1",

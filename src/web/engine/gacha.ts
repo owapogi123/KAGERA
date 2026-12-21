@@ -96,6 +96,8 @@ export interface OwnedCard {
   tag?: string | null;
   isLocked?: boolean;
   isListedOnMarket?: boolean;
+  bondLevel?: number;
+  bondTitle?: string | null;
 }
 
 export interface ActiveDropSlot {

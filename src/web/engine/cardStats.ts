@@ -24,6 +24,7 @@ export interface CardStats {
   qualityLabel: string;
   printBonusPercent: number;
   cosmeticEffortBonus: number;
+  bondEffortBonus: number;
 }
 
 interface StarStatProfile {
@@ -151,13 +152,17 @@ export function computeCardStats(card: OwnedCard): CardStats {
 
   const cosmeticStyleBonus = (hasFrame ? 3 : 0) + (hasMorph ? 2 : 0) + (hasAura ? 3 : 0);
   const cosmeticEffortBonus = (hasFrame ? 4 : 0) + (hasMorph ? 3 : 0) + (hasAura ? 5 : 0);
+  const bondLevel = Math.min(10, Math.max(0, Math.floor(card.bondLevel ?? 0)));
+  const bondEffortBonus = bondLevel * 3;
 
   const toughness = Math.min(100, profile.toughnessBase + printToughnessBonus);
   const quickness = Math.min(100, grabSpeed.quicknessBase + profile.quicknessBonus);
   const style = Math.min(100, profile.styleBase + printStyleBonus + cosmeticStyleBonus);
 
   const effort = Math.round(
-    profile.baseEffort * grabSpeed.multiplier * printMultiplier + cosmeticEffortBonus
+    profile.baseEffort * grabSpeed.multiplier * printMultiplier +
+      cosmeticEffortBonus +
+      bondEffortBonus
   );
 
   return {
@@ -174,5 +179,6 @@ export function computeCardStats(card: OwnedCard): CardStats {
     qualityLabel: `${card.stars}★ ${getStarLabel(card.stars, card.isNaturalMint)}`,
     printBonusPercent,
     cosmeticEffortBonus,
+    bondEffortBonus,
   };
 }

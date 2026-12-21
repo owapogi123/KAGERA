@@ -1,15 +1,21 @@
 import { type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
 import { CARD_H, CARD_W, ensureSignatureFrameLoaded, renderCardToCanvas } from "../render";
+import { getCardGlowById } from "../web/engine/cardGlows";
 import type { ArtCropConfig } from "../web/engine/cardLayout";
 import { computeCardStats } from "../web/engine/cardStats";
 import type { OwnedCard } from "../web/engine/gacha";
+import {
+  EDITORIAL_COLORS,
+  EDITORIAL_FONTS,
+  drawCelestialStar,
+  drawDiamondPip,
+  drawKageraArtBookBackdrop,
+  drawStarHairlineRule,
+} from "./kageraEditorialTheme";
 import type { LoadedNodeArtwork } from "./serverArtResolver";
 
 export const ALBUM_PNG_W = 1400;
 export const ALBUM_PNG_H = 1840;
-
-const FONT_DISPLAY = '"Bahnschrift", "Franklin Gothic Medium", "DejaVu Sans", sans-serif';
-const FONT_MONO = '"Consolas", "DejaVu Sans Mono", "Liberation Mono", monospace';
 
 export interface AlbumRenderSlotInput {
   slotNumber: number; // 1..9
@@ -26,31 +32,12 @@ export interface RenderAlbumSheetOptions {
   slots: readonly AlbumRenderSlotInput[];
 }
 
-function traceRoundedRect(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 export async function renderCollectorAlbumPng(
   options: RenderAlbumSheetOptions
 ): Promise<Buffer> {
   const W = ALBUM_PNG_W;
   const H = ALBUM_PNG_H;
 
-  // Preload any equipped bespoke signature frames across all 9 slots
   await Promise.all(
     options.slots
       .filter((s) => s.card !== null)
@@ -62,103 +49,45 @@ export async function renderCollectorAlbumPng(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  // 1. Sumi-Ink Void Base + Subtle Technical Grid
-  ctx.fillStyle = "#0B0B0D";
-  ctx.fillRect(0, 0, W, H);
+  // 1. Unified Sumi-Pine, Vermilion Silk-Ink Cloud & Celestial Filigree Art-Book Backdrop
+  drawKageraArtBookBackdrop(ctx, W, H, { archCenterRatioX: 0.5 });
 
-  ctx.save();
-  ctx.strokeStyle = "rgba(239, 236, 228, 0.04)";
-  ctx.lineWidth = 1;
-  for (let x = 40; x < W; x += 56) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, H);
-    ctx.stroke();
-  }
-  for (let y = 40; y < H; y += 56) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(W, y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 2. Crimson Editorial Diagonal Slash Accent in Header
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(W - 360, 0);
-  ctx.lineTo(W - 332, 0);
-  ctx.lineTo(W - 432, 154);
-  ctx.lineTo(W - 460, 154);
-  ctx.closePath();
-  ctx.fillStyle = "#D91B24";
-  ctx.fill();
-  ctx.restore();
-
-  // 3. Outer Bone Paper Hairline Frame + Crimson Corner Brackets
-  ctx.save();
-  traceRoundedRect(ctx, 18, 18, W - 36, H - 36, 18);
-  ctx.strokeStyle = "rgba(239, 236, 228, 0.2)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.strokeStyle = "#D91B24";
-  ctx.lineWidth = 3.5;
-  ctx.beginPath();
-  ctx.moveTo(18, 76);
-  ctx.lineTo(18, 18);
-  ctx.lineTo(96, 18);
-  ctx.moveTo(W - 18, H - 76);
-  ctx.lineTo(W - 18, H - 18);
-  ctx.lineTo(W - 96, H - 18);
-  ctx.stroke();
-  ctx.restore();
-
-  // 4. Header Typography & Vault Stats
+  // 2. Editorial Header Typography & Vault Summary
   const filledCards = options.slots.map((s) => s.card).filter((c): c is OwnedCard => c !== null);
   const totalEffort = filledCards.reduce((sum, c) => sum + computeCardStats(c).effort, 0);
   const fiveStarCount = filledCards.filter((c) => c.stars === 5).length;
 
   ctx.save();
-  ctx.fillStyle = "#D91B24";
-  ctx.fillRect(54, 48, 10, 10);
-  ctx.font = `700 16px ${FONT_MONO}`;
-  ctx.fillStyle = "#A9A497";
   ctx.textBaseline = "middle";
-  ctx.fillText("KAGERA ARCHIVE  //  3×3 COLLECTOR BINDER", 76, 53);
+  ctx.textAlign = "left";
+  ctx.font = `700 13px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillStyle = EDITORIAL_COLORS.mutedParchment;
+  ctx.fillText("K A G E R A   A R C H I V E   ·   3 × 3   C O L L E C T O R   B I N D E R", 78, 72);
 
   const title = (options.albumTitle?.trim() || `${options.ownerDisplayName}'s Showcase`).toUpperCase();
-  ctx.font = `900 44px ${FONT_DISPLAY}`;
-  ctx.fillStyle = "#EFECE4";
-  ctx.textBaseline = "top";
-  ctx.fillText(title.slice(0, 34), 54, 72, W - 460);
+  ctx.font = `700 42px ${EDITORIAL_FONTS.serif}`;
+  ctx.fillStyle = EDITORIAL_COLORS.ivory;
+  ctx.fillText(title.slice(0, 32), 78, 114, W - 460);
 
-  // Right stats badge box
   ctx.textAlign = "right";
-  ctx.font = `700 18px ${FONT_MONO}`;
-  ctx.fillStyle = "#EFECE4";
-  ctx.fillText(`${filledCards.length}/9 SLOTS  ·  ${fiveStarCount}× 5★`, W - 54, 62);
-  ctx.font = `700 15px ${FONT_MONO}`;
-  ctx.fillStyle = "#F5C84C";
-  ctx.fillText(`TOTAL EFFORT: ${totalEffort.toLocaleString("en-US")}`, W - 54, 96);
+  ctx.font = `700 16px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillStyle = EDITORIAL_COLORS.parchment;
+  ctx.fillText(`${filledCards.length} / 9  SLOTS   ·   ${fiveStarCount}× 5★`, W - 78, 86);
+  ctx.font = `700 15px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillStyle = EDITORIAL_COLORS.gold;
+  ctx.fillText(`TOTAL EFFORT  ${totalEffort.toLocaleString("en-US")}`, W - 78, 118);
   ctx.textAlign = "left";
 
-  // Header divider line
-  ctx.strokeStyle = "rgba(239, 236, 228, 0.16)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(54, 146);
-  ctx.lineTo(W - 54, 146);
-  ctx.stroke();
+  drawStarHairlineRule(ctx, 78, W - 78, 154);
   ctx.restore();
 
-  // 5. 3x3 Card Grid (each card scaled to 372 x 520 + 28px slot caption strip)
-  const cardDrawW = 372;
-  const cardDrawH = Math.round((CARD_H / CARD_W) * cardDrawW); // 521
-  const gapX = 52;
-  const gapY = 38;
+  // 3. 3x3 Card Grid (exact inset-compensated live frames & 3-layer optical glows!)
+  const cardDrawW = 354;
+  const cardDrawH = Math.round((CARD_H / CARD_W) * cardDrawW); // 496
+  const gapX = 68;
+  const gapY = 52;
   const startX = Math.round((W - (cardDrawW * 3 + gapX * 2)) / 2);
-  const startY = 178;
+  const startY = 190;
 
   for (let i = 0; i < 9; i++) {
     const slot = options.slots[i] ?? {
@@ -180,68 +109,72 @@ export async function renderCollectorAlbumPng(
         isWishlisted: slot.isWishlisted,
         artwork: slot.artwork,
         crop: slot.crop,
-        timeSec: 0.9 + i * 0.15,
+        timeSec: 0,
       });
 
-      ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-      ctx.shadowBlur = 18;
-      ctx.shadowOffsetY = 8;
-      traceRoundedRect(ctx, x, y, cardDrawW, cardDrawH, 14);
-      ctx.fillStyle = "#0D0E14";
-      ctx.fill();
-      ctx.restore();
+      const opticalGlow = getCardGlowById(slot.card.cosmetics.aura);
+      if (opticalGlow) {
+        const innerW = CARD_W - opticalGlow.params.cardInsetX * 2;
+        const innerH = CARD_H - opticalGlow.params.cardInsetY * 2;
+        const drawW = cardDrawW * (CARD_W / innerW);
+        const drawH = cardDrawH * (CARD_H / innerH);
+        const drawX = x - (drawW - cardDrawW) / 2;
+        const drawY = y - (drawH - cardDrawH) / 2;
+        ctx.drawImage(renderedCard, drawX, drawY, drawW, drawH);
+      } else {
+        ctx.save();
+        ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+        ctx.shadowBlur = 22;
+        ctx.shadowOffsetY = 8;
+        ctx.drawImage(renderedCard, x, y, cardDrawW, cardDrawH);
+        ctx.restore();
+      }
 
-      ctx.drawImage(renderedCard, x, y, cardDrawW, cardDrawH);
-
-      // Crisp corner slot number stamp
+      // Delicate editorial Roman/index numeral tucked cleanly above-left of slot
       ctx.save();
-      traceRoundedRect(ctx, x + 10, y + 10, 34, 24, 6);
-      ctx.fillStyle = "rgba(11, 11, 13, 0.86)";
-      ctx.fill();
-      ctx.strokeStyle = "#D91B24";
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.font = `700 13px ${FONT_MONO}`;
-      ctx.fillStyle = "#EFECE4";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`#${slot.slotNumber}`, x + 27, y + 22.5);
+      ctx.font = `700 12px ${EDITORIAL_FONTS.mono}`;
+      ctx.fillStyle = "rgba(221, 208, 184, 0.65)";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`0${slot.slotNumber}`, x + 2, y - 8);
       ctx.restore();
     } else {
-      // Sleek empty collector sleeve slot
+      // Minimalist art-book hairline empty sleeve (NO dashed generic SaaS box!)
       ctx.save();
-      traceRoundedRect(ctx, x, y, cardDrawW, cardDrawH, 14);
-      ctx.fillStyle = "rgba(20, 20, 26, 0.72)";
-      ctx.fill();
-      ctx.setLineDash([8, 8]);
-      ctx.strokeStyle = "rgba(239, 236, 228, 0.18)";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(8, 14, 11, 0.56)";
+      ctx.fillRect(x, y, cardDrawW, cardDrawH);
 
-      ctx.font = `700 24px ${FONT_MONO}`;
-      ctx.fillStyle = "rgba(239, 236, 228, 0.25)";
+      ctx.strokeStyle = "rgba(221, 208, 184, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, cardDrawW - 1, cardDrawH - 1);
+      ctx.strokeStyle = "rgba(221, 208, 184, 0.12)";
+      ctx.strokeRect(x + 8.5, y + 8.5, cardDrawW - 17, cardDrawH - 17);
+
+      for (const [px, py] of [
+        [x, y],
+        [x + cardDrawW, y],
+        [x, y + cardDrawH],
+        [x + cardDrawW, y + cardDrawH],
+      ]) {
+        drawDiamondPip(ctx, px, py, 3, "rgba(221, 208, 184, 0.55)");
+      }
+
+      const scx = x + cardDrawW / 2;
+      const scy = y + cardDrawH / 2;
+      drawCelestialStar(ctx, scx, scy - 26, 7, 14, "rgba(221, 208, 184, 0.42)");
+
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`SLOT #${slot.slotNumber}`, x + cardDrawW / 2, y + cardDrawH / 2 - 12);
+      ctx.font = `700 22px ${EDITORIAL_FONTS.serif}`;
+      ctx.fillStyle = "rgba(221, 208, 184, 0.52)";
+      ctx.fillText(`0${slot.slotNumber}`, scx, scy + 8);
 
-      ctx.font = `600 13px ${FONT_MONO}`;
-      ctx.fillStyle = "rgba(239, 236, 228, 0.16)";
-      ctx.fillText(`/album set ${slot.slotNumber} <code>`, x + cardDrawW / 2, y + cardDrawH / 2 + 18);
+      ctx.font = `600 12px ${EDITORIAL_FONTS.mono}`;
+      ctx.fillStyle = "rgba(221, 208, 184, 0.28)";
+      ctx.fillText(`/album set ${slot.slotNumber} <code>`, scx, scy + 38);
       ctx.restore();
     }
   }
-
-  // 6. Footer Bar
-  ctx.save();
-  ctx.font = `600 13px ${FONT_MONO}`;
-  ctx.fillStyle = "rgba(239, 236, 228, 0.45)";
-  ctx.textBaseline = "middle";
-  ctx.fillText("// KAGERA COLLECTOR BINDER · USE /album auto OR /album set <1-9> <code>", 54, H - 36);
-  ctx.textAlign = "right";
-  ctx.fillText("SUMI EDITION", W - 54, H - 36);
-  ctx.restore();
 
   return await canvas.encode("png");
 }

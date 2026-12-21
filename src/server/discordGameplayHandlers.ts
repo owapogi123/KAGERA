@@ -1,0 +1,770 @@
+import { EmbedBuilder } from "discord.js";
+import { getCharacterById } from "../web/data/characters";
+import type { KageraDatabase } from "./db";
+import type {
+  DiscordButtonSpec,
+  DiscordCommandReply,
+  DiscordInteractiveButtonResult,
+} from "./discordHandlers";
+import {
+  DEFAULT_PLAYER_ID,
+  EconomyError,
+  getCardByCode,
+  getEffectiveRosterConfig,
+  getFullState,
+  getLatestCardForUser,
+} from "./economyService";
+import {
+  renderDuelRecapGif,
+  renderRaidBossPosterPng,
+  renderVisitDossierPng,
+} from "./gameplayRenderer";
+import {
+  type DuelFormat,
+  type DuelResolutionResult,
+  VISIT_SCENES,
+  type VisitSceneId,
+  acceptDuelChallengeTx,
+  claimGuildRaidSpoilsTx,
+  createDuelChallengeTx,
+  declineDuelChallengeTx,
+  getCardBondSummary,
+  getDuelLeaderboard,
+  getDuelProfile,
+  getOrSpawnGuildRaidTx,
+  getVisitEnergyState,
+  performCardVisitTx,
+  runAiDuelTx,
+  setCardBondTitleTx,
+  strikeGuildRaidTx,
+} from "./gameplayService";
+import { type LoadedNodeArtwork, resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import type { ArtCropConfig } from "../web/engine/cardLayout";
+
+export const VISIT_SCENE_BUTTON_PREFIX = "kgr_visit";
+export const DUEL_ACTION_BUTTON_PREFIX = "kgr_duel";
+export const RAID_ACTION_BUTTON_PREFIX = "kgr_raid";
+
+const COLOR_GOLD = 0xe6c267;
+const COLOR_CRIMSON = 0xd91b24;
+const COLOR_MINT = 0x52d6a0;
+const COLOR_ERROR = 0xc92a2a;
+
+function errReply(title: string, description: string): DiscordCommandReply {
+  return {
+    ephemeral: true,
+    embed: new EmbedBuilder().setColor(COLOR_ERROR).setTitle(title).setDescription(description),
+  };
+}
+
+function formatMention(userId: string): string {
+  return /^\d{15,22}$/.test(userId) ? `<@${userId}>` : `**${userId}**`;
+}
+
+function parseUserMentionOrId(token: string | undefined): string | null {
+  if (!token) return null;
+  const m = token.trim().match(/^<@!?(\d{15,22})>$/) ?? token.trim().match(/^(\d{15,22})$/);
+  return m ? m[1] : null;
+}
+
+// ===========================================================================
+// 1. AFFINITY / VISIT SYSTEM (kvisit / kdate / /visit)
+// ===========================================================================
+
+export interface VisitCommandOptions {
+  now?: number;
+  allowRemoteAutoFetch?: boolean;
+  randomFn?: () => number;
+}
+
+async function buildVisitReplyForCard(
+  db: KageraDatabase,
+  userId: string,
+  cardCode: string,
+  options: {
+    now?: number;
+    allowRemoteAutoFetch?: boolean;
+    statusBanner?: string | null;
+    lastMomentNote?: string | null;
+    xpGained?: number | null;
+  } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const lookup = getCardByCode(db, cardCode);
+  if (!lookup) {
+    return errReply("Card Not Found", `No card with code \`[${cardCode}]\` exists in the archive.`);
+  }
+  if (lookup.ownerId !== userId) {
+    return errReply("Not Your Card", "You can only bond with cards in your own collection.");
+  }
+
+  const { card, wishlistCount } = lookup;
+  const ch = getCharacterById(card.characterId);
+  const state = getFullState(db, userId, now);
+  const bond = getCardBondSummary(db, card.code);
+  const energy = getVisitEnergyState(db, userId, now);
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, userId);
+
+  const resolved = await resolveAndLoadServerCardArtwork(
+    db,
+    card.characterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    card.customPortraitUrl,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const png = await renderVisitDossierPng({
+    card,
+    bond,
+    energy,
+    wishlistCount,
+    isWishlisted: state.wishlistedCharacterIds.includes(card.characterId),
+    artwork: resolved.artwork,
+    crop: resolved.crop,
+    lastMomentNote: options.lastMomentNote,
+    xpGained: options.xpGained,
+  });
+  const filename = `kagera-visit-${card.code}.png`;
+
+  const regenText =
+    energy.energy < energy.maxEnergy
+      ? ` · Next charge in **${Math.max(1, Math.ceil(energy.nextRegenInMs / 60_000))}m**`
+      : " · Full";
+
+  const desc = [
+    options.statusBanner ? `${options.statusBanner}\n` : null,
+    `**${ch.name}** \`[${card.code}]\` · Bond **Lv.${bond.bondLevel}** (« ${bond.activeDisplayTitle} ») · **+${bond.effortBonus} Permanent Effort**`,
+    `Visit Energy: **${energy.energy}/${energy.maxEnergy}**${regenText}`,
+  ]
+    .filter((l): l is string => l !== null)
+    .join("\n");
+
+  const embed = new EmbedBuilder()
+    .setColor(bond.bondLevel >= 5 ? COLOR_GOLD : COLOR_MINT)
+    .setTitle(`Affinity Visit · ${ch.name}`)
+    .setDescription(desc)
+    .setImage(`attachment://${filename}`)
+    .setFooter({
+      text: bond.customTitleUnlocked
+        ? `Custom Title unlocked! Use kvisit title ${card.code} <your title>`
+        : `Reach Bond Lv.5 to unlock custom titles · +3 permanent Effort per level (up to +30)`,
+    });
+
+  const buttons: DiscordButtonSpec[] = VISIT_SCENES.map((scene) => ({
+    customId: `${VISIT_SCENE_BUTTON_PREFIX}:${userId}:${card.code}:${scene.id}`,
+    label: scene.label,
+    disabled: energy.energy <= 0,
+    style: scene.id === "sparring_trial" ? "danger" : "primary",
+  }));
+
+  return {
+    embed,
+    attachment: { buffer: png, filename },
+    buttons,
+  };
+}
+
+export async function handleVisitCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string = "",
+  options: VisitCommandOptions = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const trimmed = rawArgs.trim();
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+
+  // `kvisit title <code> <new title...>`
+  if (parts[0]?.toLowerCase() === "title") {
+    const code = parts[1] ?? "";
+    const titleText = parts.slice(2).join(" ");
+    if (!code || !titleText) {
+      return errReply("Invalid Syntax", "Use `kvisit title <code> <custom title>` (unlocks at Bond Lv.5).");
+    }
+    try {
+      const updated = setCardBondTitleTx(db, userId, code, titleText, now);
+      return buildVisitReplyForCard(db, userId, updated.cardCode, {
+        now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        statusBanner: `✦ Inscribed custom Bond Title: **« ${updated.activeDisplayTitle} »**`,
+      });
+    } catch (err) {
+      if (err instanceof EconomyError) return errReply("Bond Title Error", err.message);
+      throw err;
+    }
+  }
+
+  let targetCode = parts[0] ?? "";
+  if (!targetCode) {
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply("No Cards Yet", "Claim a card with `kd` first before going on a visit!");
+    }
+    targetCode = latest.card.code;
+  }
+
+  return buildVisitReplyForCard(db, userId, targetCode, {
+    now,
+    allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+  });
+}
+
+export async function handleVisitSceneButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: VisitCommandOptions = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 4 || parts[0] !== VISIT_SCENE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Visit button." };
+  }
+  const [, ownerId, cardCode, sceneId] = parts;
+  if (ownerId !== clickingUserId) {
+    return { ok: false, ephemeralMessage: "Open your own `kvisit` to bond with your cards." };
+  }
+
+  try {
+    const res = performCardVisitTx(db, clickingUserId, cardCode, sceneId as VisitSceneId, {
+      now: options.now,
+      randomFn: options.randomFn,
+    });
+    const levelBanner = res.leveledUp
+      ? `✦ **BOND LEVEL UP! Lv.${res.previousLevel} → Lv.${res.newLevel}** (+${res.bond.effortBonus} Permanent Effort · Bonus: +${res.levelUpGoldBonus} Gold, +${res.levelUpInkBonus} Ink)`
+      : `✦ **${res.scene.label}** — Gained **+${res.xpGained} Affinity XP**${res.wasGreatMoment ? " (Cherished Moment!)" : ""}`;
+
+    const reply = await buildVisitReplyForCard(db, clickingUserId, res.card.code, {
+      now: options.now,
+      allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      statusBanner: levelBanner,
+      lastMomentNote: res.narrative,
+      xpGained: res.xpGained,
+    });
+    return { ok: true, reply };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+// ===========================================================================
+// 2. CARD DUELS / PvP & ARCHIVE CHAMPION AI (kduel / /duel)
+// ===========================================================================
+
+export interface DuelCommandOptions {
+  now?: number;
+  channelId?: string | null;
+  challengerName?: string;
+  opponentName?: string;
+  allowRemoteAutoFetch?: boolean;
+  randomFn?: () => number;
+}
+
+async function renderDuelResolutionReply(
+  db: KageraDatabase,
+  res: DuelResolutionResult,
+  nameA: string,
+  nameB: string,
+  options: { allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordCommandReply> {
+  const { recap } = res;
+  const artMap = new Map<string, { artwork: LoadedNodeArtwork | null; crop?: ArtCropConfig }>();
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, res.challengerId);
+
+  const uniqueCharIds = Array.from(
+    new Set([...recap.teamA.map((f) => f.characterId), ...recap.teamB.map((f) => f.characterId)])
+  );
+  await Promise.all(
+    uniqueCharIds.map(async (cid) => {
+      const loaded = await resolveAndLoadServerCardArtwork(
+        db,
+        cid,
+        rosterArtUrls,
+        rosterArtCrops,
+        undefined,
+        { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+      );
+      artMap.set(cid, { artwork: loaded.artwork, crop: loaded.crop });
+    })
+  );
+
+  const profA = getDuelProfile(db, res.challengerId);
+  const profB = res.isAiOpponent
+    ? { ...profA, rating: res.opponentRatingAfter }
+    : getDuelProfile(db, res.opponentId);
+
+  const gifBuffer = await renderDuelRecapGif({
+    recap,
+    nameA,
+    nameB,
+    tierA: profA.rankTier,
+    tierB: profB.rankTier,
+    ratingDeltaA: res.challengerDelta,
+    artMap,
+  });
+  const filename = `kagera-duel-${res.recap.format}.gif`;
+
+  const winnerLabel =
+    recap.winnerSide === "A"
+      ? formatMention(res.challengerId)
+      : res.isAiOpponent
+        ? "**Archive Champion AI**"
+        : formatMention(res.opponentId);
+
+  const signA = res.challengerDelta >= 0 ? "+" : "";
+  const rewardLineA =
+    res.challengerGold > 0
+      ? ` · Spoils: **+${res.challengerGold} Gold**${res.challengerInk > 0 ? `, **+${res.challengerInk} Ink**` : ""}`
+      : " · *(Daily duel reward cap reached — ELO still counts!)*";
+
+  const lines = [
+    `✦ **${winnerLabel}** claimed victory in **${recap.totalTurns} turns** (**${recap.format.toUpperCase()}**)!`,
+    `MVP: **${recap.mvpName}** (**${recap.mvpDamage.toLocaleString()} DMG**) · Total DMG: **${recap.teamADamage.toLocaleString()}** vs **${recap.teamBDamage.toLocaleString()}**`,
+    "",
+    `${formatMention(res.challengerId)}: **${res.challengerRatingAfter} ELO** (\`${signA}${res.challengerDelta}\` · ${profA.rankTier.name})${rewardLineA}`,
+  ];
+
+  if (!res.isAiOpponent) {
+    const signB = res.opponentDelta >= 0 ? "+" : "";
+    const rewardLineB =
+      res.opponentGold > 0
+        ? ` · Spoils: **+${res.opponentGold} Gold**${res.opponentInk > 0 ? `, **+${res.opponentInk} Ink**` : ""}`
+        : "";
+    lines.push(
+      `${formatMention(res.opponentId)}: **${res.opponentRatingAfter} ELO** (\`${signB}${res.opponentDelta}\` · ${profB.rankTier.name})${rewardLineB}`
+    );
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(recap.winnerSide === "A" ? COLOR_GOLD : COLOR_CRIMSON)
+    .setTitle(`Arena Duel Recap · ${recap.format.toUpperCase()}`)
+    .setDescription(lines.join("\n"))
+    .setImage(`attachment://${filename}`)
+    .setFooter({
+      text: "Squads auto-draft from your Job Board (kjb) + highest-Effort cards · Check kduel top for seasonal ranks!",
+    });
+
+  return {
+    embed,
+    attachment: { buffer: gifBuffer, filename },
+  };
+}
+
+export async function handleDuelCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string = "",
+  options: DuelCommandOptions = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+  const firstLower = (parts[0] ?? "").toLowerCase();
+
+  // `kduel top` / `kduel lb` / `kduel rank` -> Seasonal Duel Leaderboard
+  if (firstLower === "top" || firstLower === "lb" || firstLower === "leaderboard" || firstLower === "rank") {
+    const top = getDuelLeaderboard(db, 10);
+    const mine = getDuelProfile(db, userId, now);
+    const rows =
+      top.length === 0
+        ? "*No ranked duels recorded yet. Run `kduel` or `kduel @user` to claim #1!*"
+        : top
+            .map(
+              (p, i) =>
+                `\`#${String(i + 1).padStart(2, " ")}\` ${formatMention(p.userId)} — **${p.rating} ELO** (${p.rankTier.name}) · ${p.wins}W–${p.losses}L`
+            )
+            .join("\n");
+
+    const embed = new EmbedBuilder()
+      .setColor(COLOR_GOLD)
+      .setTitle("Seasonal Duel Arena Rankings")
+      .setDescription(
+        [
+          `Your Standing: **${mine.rating} ELO** (${mine.rankTier.name}) · **${mine.wins}W – ${mine.losses}L** · Best Streak: **${mine.bestStreak}**`,
+          "",
+          rows,
+        ].join("\n")
+      )
+      .setFooter({ text: "Run kduel @player [3v3|5v5] for PvP or kduel [3v3|5v5] vs Archive Champion AI!" });
+
+    return { embed };
+  }
+
+  // Detect format (3v3 default, or 5v5) and optional opponent mention
+  let format: DuelFormat = "3v3";
+  let targetOpponentId: string | null = null;
+  for (const tok of parts) {
+    const low = tok.toLowerCase();
+    if (low === "5v5" || low === "5") {
+      format = "5v5";
+      continue;
+    }
+    if (low === "3v3" || low === "3" || low === "ai" || low === "solo") {
+      continue;
+    }
+    const parsedId = parseUserMentionOrId(tok);
+    if (parsedId) targetOpponentId = parsedId;
+  }
+
+  // PvP Challenge Flow (`kduel @user [3v3|5v5]`)
+  if (targetOpponentId) {
+    try {
+      const challenge = createDuelChallengeTx(
+        db,
+        userId,
+        targetOpponentId,
+        format,
+        options.channelId ?? null,
+        now
+      );
+      const embed = new EmbedBuilder()
+        .setColor(COLOR_CRIMSON)
+        .setTitle(`Duel Challenge · ${format.toUpperCase()}`)
+        .setDescription(
+          [
+            `${formatMention(userId)} has challenged ${formatMention(targetOpponentId)} to a **${format.toUpperCase()} Tactical Card Duel**!`,
+            "",
+            "• Both fighters deploy their **Job Board + Highest-Effort** cards.",
+            "• Real **Toughness, Quickness, Style, Effort & Bond Bonus** determine every clash.",
+            "• Winner earns **ELO Rating + 120 Gold + 4 Ink Essence**!",
+          ].join("\n")
+        )
+        .setFooter({ text: "Challenge expires in 3 minutes." });
+
+      return {
+        content: formatMention(targetOpponentId),
+        embed,
+        buttons: [
+          {
+            customId: `${DUEL_ACTION_BUTTON_PREFIX}:${challenge.id}:accept`,
+            label: `Accept ${format.toUpperCase()} Duel`,
+            disabled: false,
+            style: "success",
+          },
+          {
+            customId: `${DUEL_ACTION_BUTTON_PREFIX}:${challenge.id}:decline`,
+            label: "Decline",
+            disabled: false,
+            style: "danger",
+          },
+        ],
+      };
+    } catch (err) {
+      if (err instanceof EconomyError) return errReply("Duel Error", err.message);
+      throw err;
+    }
+  }
+
+  // Solo Archive Champion AI Duel (`kduel [3v3|5v5]`)
+  try {
+    const res = runAiDuelTx(db, userId, format, { now, randomFn: options.randomFn });
+    return renderDuelResolutionReply(
+      db,
+      res,
+      options.challengerName?.trim() || "Challenger",
+      "Archive Champion",
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Duel Error", err.message);
+    throw err;
+  }
+}
+
+export async function handleDuelActionButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: DuelCommandOptions = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== DUEL_ACTION_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Duel button." };
+  }
+  const [, challengeId, action] = parts;
+
+  try {
+    if (action === "decline") {
+      const info = declineDuelChallengeTx(db, challengeId, clickingUserId);
+      return {
+        ok: true,
+        reply: {
+          embed: new EmbedBuilder()
+            .setColor(0x52525b)
+            .setTitle("Duel Declined")
+            .setDescription(
+              `${formatMention(clickingUserId)} closed the duel challenge between ${formatMention(info.challengerId)} and ${formatMention(info.opponentId)}.`
+            ),
+        },
+      };
+    }
+
+    if (action === "accept") {
+      const res = acceptDuelChallengeTx(db, challengeId, clickingUserId, {
+        now: options.now,
+        randomFn: options.randomFn,
+      });
+      const reply = await renderDuelResolutionReply(
+        db,
+        res,
+        options.challengerName?.trim() || `Collector ${res.challengerId.slice(-4)}`,
+        options.opponentName?.trim() || `Collector ${res.opponentId.slice(-4)}`,
+        { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+      );
+      return { ok: true, reply };
+    }
+
+    return { ok: false, ephemeralMessage: "Unknown duel action." };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+// ===========================================================================
+// 3. SERVER WORLD BOSS RAIDS (kraid / /raid)
+// ===========================================================================
+
+export interface RaidCommandOptions {
+  now?: number;
+  allowRemoteAutoFetch?: boolean;
+  randomFn?: () => number;
+  contributorNames?: ReadonlyMap<string, string>;
+}
+
+async function buildRaidBoardReply(
+  db: KageraDatabase,
+  guildId: string,
+  raid: ReturnType<typeof getOrSpawnGuildRaidTx>["raid"],
+  options: {
+    now?: number;
+    allowRemoteAutoFetch?: boolean;
+    statusBanner?: string | null;
+    contributorNames?: ReadonlyMap<string, string>;
+  } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, DEFAULT_PLAYER_ID);
+  const resolvedBoss = await resolveAndLoadServerCardArtwork(
+    db,
+    raid.bossCharacterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    undefined,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+
+  const posterPng = await renderRaidBossPosterPng({
+    raid,
+    bossArtwork: resolvedBoss.artwork,
+    bossCrop: resolvedBoss.crop,
+    contributorNames: options.contributorNames ?? new Map(),
+    now,
+  });
+  const filename = `kagera-raid-${raid.id}.png`;
+
+  const topLine =
+    raid.contributors.length > 0
+      ? `Top Vanguard: ${formatMention(raid.contributors[0].userId)} (**${raid.contributors[0].totalDamage.toLocaleString()} DMG**)`
+      : "No damage dealt yet — rally your server!";
+
+  const desc = [
+    options.statusBanner ? `${options.statusBanner}\n` : null,
+    `**${raid.bossName}** — *${raid.bossTitle}*`,
+    `HP: **${raid.currentHp.toLocaleString()} / ${raid.maxHp.toLocaleString()}** (${Math.round(raid.hpPct * 100)}%) · ${topLine}`,
+  ]
+    .filter((l): l is string => l !== null)
+    .join("\n");
+
+  const embed = new EmbedBuilder()
+    .setColor(raid.status === "defeated" ? COLOR_MINT : COLOR_CRIMSON)
+    .setTitle(
+      raid.status === "defeated"
+        ? `World Boss Vanquished · ${raid.bossName}`
+        : `World Boss Raid · ${raid.bossName}`
+    )
+    .setDescription(desc)
+    .setImage(`attachment://${filename}`)
+    .setFooter({
+      text: "15m strike cooldown · Uses your 5-card Job Board squad · Defeat to share Gold, Ink, Tickets & Mythic Frames!",
+    });
+
+  const safeGuild = guildId || "global";
+  const buttons: DiscordButtonSpec[] = [];
+  if (raid.status === "active") {
+    buttons.push({
+      customId: `${RAID_ACTION_BUTTON_PREFIX}:${safeGuild}:${raid.id}:strike`,
+      label: "Strike Boss (Job Board Squad)",
+      disabled: false,
+      style: "danger",
+    });
+  } else if (raid.status === "defeated") {
+    buttons.push({
+      customId: `${RAID_ACTION_BUTTON_PREFIX}:${safeGuild}:${raid.id}:claim`,
+      label: "Claim Raid Spoils",
+      disabled: false,
+      style: "success",
+    });
+    if (raid.nextRespawnAt !== null && now >= raid.nextRespawnAt) {
+      buttons.push({
+        customId: `${RAID_ACTION_BUTTON_PREFIX}:${safeGuild}:${raid.id}:spawn`,
+        label: "Summon Next Boss",
+        disabled: false,
+        style: "primary",
+      });
+    }
+  } else {
+    buttons.push({
+      customId: `${RAID_ACTION_BUTTON_PREFIX}:${safeGuild}:${raid.id}:spawn`,
+      label: "Summon World Boss",
+      disabled: false,
+      style: "primary",
+    });
+  }
+
+  return {
+    embed,
+    attachment: { buffer: posterPng, filename },
+    buttons,
+  };
+}
+
+export async function handleRaidCommand(
+  db: KageraDatabase,
+  guildId: string,
+  userId: string,
+  rawArgs: string = "",
+  options: RaidCommandOptions = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  const sub = rawArgs.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+
+  try {
+    if (sub === "attack" || sub === "strike" || sub === "hit" || sub === "fight") {
+      const strike = strikeGuildRaidTx(db, guildId, userId, {
+        now,
+        randomFn: options.randomFn,
+      });
+      const bannerParts = [
+        `⚔️ ${formatMention(userId)} unleashed a **${strike.squadSize}-card** strike for **${strike.damageDealt.toLocaleString()} DMG**${strike.wasCriticalBurst ? " (**CRITICAL BURST!**)" : ""} · **+${strike.instantGold} Gold**`,
+      ];
+      if (strike.phaseTransitionQuote) {
+        bannerParts.push(`> *"${strike.phaseTransitionQuote}"*`);
+      }
+      if (strike.dealtFinishingBlow) {
+        bannerParts.push(`✦ **FINISHING BLOW!** All raiders may now claim **Raid Spoils**!`);
+      }
+      return buildRaidBoardReply(db, guildId, strike.raid, {
+        now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        statusBanner: bannerParts.join("\n"),
+        contributorNames: options.contributorNames,
+      });
+    }
+
+    if (sub === "claim" || sub === "loot" || sub === "spoils") {
+      const { raid } = getOrSpawnGuildRaidTx(db, guildId, { now, randomFn: options.randomFn });
+      const spoils = claimGuildRaidSpoilsTx(db, raid.id, userId, {
+        now,
+        randomFn: options.randomFn,
+      });
+      const frameLine = spoils.mythicFrameDrop
+        ? `\n✦ **EXCLUSIVE MYTHIC FRAME DROP:** **${spoils.mythicFrameDrop.frameName}** added to your Frame Vault!`
+        : "";
+      return {
+        embed: new EmbedBuilder()
+          .setColor(spoils.mythicFrameDrop ? COLOR_GOLD : COLOR_MINT)
+          .setTitle(`Raid Spoils Claimed · Rank #${spoils.rank}`)
+          .setDescription(
+            [
+              `${formatMention(userId)} claimed spoils from defeating **${spoils.bossName}** (**${Math.round(spoils.sharePct)}%** server damage share):`,
+              `• **+${spoils.gold} Gold** · **+${spoils.inkEssence} Ink Essence**${spoils.tickets > 0 ? ` · **+${spoils.tickets} Drop Ticket**` : ""}${frameLine}`,
+            ].join("\n")
+          ),
+      };
+    }
+
+    if (sub === "spawn" || sub === "summon") {
+      const { raid } = getOrSpawnGuildRaidTx(db, guildId, {
+        now,
+        forceSpawn: true,
+        randomFn: options.randomFn,
+      });
+      return buildRaidBoardReply(db, guildId, raid, {
+        now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        statusBanner: `✦ A World Raid Boss has descended: **${raid.bossName}**!`,
+        contributorNames: options.contributorNames,
+      });
+    }
+
+    const { raid, newlySpawned } = getOrSpawnGuildRaidTx(db, guildId, {
+      now,
+      randomFn: options.randomFn,
+    });
+    return buildRaidBoardReply(db, guildId, raid, {
+      now,
+      allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      statusBanner: newlySpawned
+        ? `✦ A new World Raid Boss has descended: **${raid.bossName}**!`
+        : null,
+      contributorNames: options.contributorNames,
+    });
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("World Raid", err.message);
+    throw err;
+  }
+}
+
+export async function handleRaidActionButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: RaidCommandOptions = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 4 || parts[0] !== RAID_ACTION_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Raid button." };
+  }
+  const [, guildId, raidId, action] = parts;
+
+  try {
+    if (action === "strike") {
+      const reply = await handleRaidCommand(db, guildId, clickingUserId, "strike", options);
+      if (reply.ephemeral) {
+        return { ok: false, ephemeralMessage: reply.embed.toJSON().description ?? "Cannot strike right now." };
+      }
+      return { ok: true, reply };
+    }
+
+    if (action === "claim") {
+      const spoils = claimGuildRaidSpoilsTx(db, raidId, clickingUserId, {
+        now: options.now,
+        randomFn: options.randomFn,
+      });
+      const frameNote = spoils.mythicFrameDrop
+        ? `\n✦ **EXCLUSIVE MYTHIC FRAME DROP:** **${spoils.mythicFrameDrop.frameName}** added to your Frame Vault!`
+        : "";
+      return {
+        ok: false, // Send crisp celebratory ephemeral confirmation so the main Raid Poster stays visible for all other raiders to claim too!
+        ephemeralMessage: `✦ **Raid Spoils Claimed (Rank #${spoils.rank} · ${Math.round(spoils.sharePct)}% DMG):** +${spoils.gold} Gold · +${spoils.inkEssence} Ink Essence${spoils.tickets > 0 ? ` · +${spoils.tickets} Drop Ticket` : ""}${frameNote}`,
+      };
+    }
+
+    if (action === "spawn") {
+      const reply = await handleRaidCommand(db, guildId, clickingUserId, "spawn", options);
+      return { ok: true, reply };
+    }
+
+    return { ok: false, ephemeralMessage: "Unknown raid action." };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}

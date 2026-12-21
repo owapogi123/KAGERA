@@ -10,6 +10,13 @@ import {
   MORPHS,
   type MorphId,
 } from "../web/data/cosmetics";
+import {
+  CARD_GLOWS,
+  type GlowTier,
+  getCardGlowById,
+  getCardGlowsByTier,
+  isCardGlowAuraId,
+} from "../web/engine/cardGlows";
 import { isOgCode } from "../web/engine/codes";
 import type { FrameTransitionMode } from "../web/engine/frameEffects";
 import {
@@ -23,6 +30,8 @@ import {
   SHOP_CATALOG,
   type ShopItemDef,
   calculateMultiBurnPayout,
+  computeGlassStarDropOdds,
+  getRequiredGlassStarEntitiesForMorph,
   getStarUpgradeCost,
 } from "../web/engine/economy";
 import {
@@ -43,14 +52,17 @@ import {
   applyWorkshopActionTx,
   burnCardsTx,
   getCardByCode,
+  getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
   getFullState,
   getLatestCardForUser,
   purchaseShopItemTx,
+  rollMysticDyeTx,
   upgradeCardStarTx,
   upgradeCardToMaxTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import { renderJobBoardPng } from "./jobBoardRenderer";
 import {
   FRAME_RARITY_LABELS,
   type FrameRelicId,
@@ -103,7 +115,7 @@ export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
 export const JOBBOARD_AUTOFILL_BUTTON_PREFIX = "kagera_jbauto";
 export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
 
-export type ShopSectionTab = "gems" | "gem_shop" | "frames" | "consumables" | "boosters";
+export type ShopSectionTab = "gems" | "gem_shop" | "frames" | "glows" | "consumables" | "boosters";
 
 const EMBED_COLOR_PRIMARY = 0xe04f5f;
 const EMBED_COLOR_GOLD = 0xf5c84c;
@@ -356,12 +368,21 @@ export function handleTagCommand(
 // 2. Job Board / Worker Slots (k!jb / k!jobboard)
 // ---------------------------------------------------------------------------
 
-export function handleJobBoardCommand(
+export interface HandleJobBoardOptions {
+  now?: number;
+  ownerDisplayName?: string;
+  allowRemoteAutoFetch?: boolean;
+}
+
+export async function handleJobBoardCommand(
   db: KageraDatabase,
   userId: string,
   rawArgs: string = "",
-  now: number = Date.now()
-): DiscordCommandReply {
+  nowOrOptions: number | HandleJobBoardOptions = Date.now()
+): Promise<DiscordCommandReply> {
+  const opts: HandleJobBoardOptions =
+    typeof nowOrOptions === "number" ? { now: nowOrOptions } : nowOrOptions;
+  const now = opts.now ?? Date.now();
   const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? "").toLowerCase();
 
@@ -398,48 +419,92 @@ export function handleJobBoardCommand(
   }
 
   const jb = getJobBoardSummary(db, userId, now);
-  const slotLines = jb.slots.map((slot) => {
-    const label = `**Slot #${slot.slotIndex + 1}**`;
-    if (!slot.card) {
-      return `${label} — *Empty*`;
-    }
-    const ch = getCharacterById(slot.card.characterId);
-    return `${label} — **${ch.name}** \`[${slot.card.code}]\` · ${formatStars(slot.card.stars)} · **${slot.effort} Effort** (${slot.grade})`;
+  const fullState = getFullState(db, userId, now);
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, userId);
+
+  const renderSlots = await Promise.all(
+    jb.slots.map(async (slot) => {
+      if (!slot.card) {
+        return {
+          slotIndex: slot.slotIndex,
+          card: null,
+          effort: 0,
+          grade: null,
+          wishlistCount: 0,
+          isWishlisted: false,
+          artwork: null,
+        };
+      }
+      const resolved = await resolveAndLoadServerCardArtwork(
+        db,
+        slot.card.characterId,
+        rosterArtUrls,
+        rosterArtCrops,
+        slot.card.customPortraitUrl,
+        { allowRemoteAutoFetch: opts.allowRemoteAutoFetch }
+      );
+      return {
+        slotIndex: slot.slotIndex,
+        card: slot.card,
+        effort: slot.effort,
+        grade: slot.grade,
+        wishlistCount: getCharacterWishlistCountFromDb(db, slot.card.characterId),
+        isWishlisted: fullState.wishlistedCharacterIds.includes(slot.card.characterId),
+        artwork: resolved.artwork,
+        crop: resolved.crop,
+      };
+    })
+  );
+
+  const displayName = opts.ownerDisplayName?.trim() || "Collector";
+  const pngBuffer = await renderJobBoardPng({
+    ownerDisplayName: displayName,
+    assignedCount: jb.assignedCount,
+    totalEffort: jb.totalEffort,
+    projectedPayout: jb.projectedPayout,
+    slots: renderSlots,
   });
+  const filename = `kagera-jobboard-${userId}.png`;
 
   const desc = [
     actionBanner ? `${actionBanner}\n` : null,
-    `${formatOwner(userId)}'s 5-Slot Worker Team`,
-    "",
-    slotLines.join("\n"),
+    `${formatOwner(userId)}'s 5-Slot Worker Commission · \`kjb set <1-5> <code>\` · \`kjb remove <1-5>\``,
   ]
     .filter((line): line is string => line !== null)
     .join("\n");
+
+  const glassOdds = computeGlassStarDropOdds(jb.totalEffort);
+  const glassOddsField =
+    jb.assignedCount === 0
+      ? "Assign at least **1 card** to unlock `kwork` & Glass Star Entity drops."
+      : `**${Math.round(glassOdds.dropChance * 100)}%** Drop · **${Math.round(glassOdds.bulkChance * 100)}%** Bulk Surge (**${glassOdds.minYield}×–${glassOdds.maxBulkYield}×**) · *${glassOdds.tierLabel}*`;
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
     .setTitle(`Job Board · ${jb.assignedCount}/${JOB_BOARD_SLOT_COUNT}`)
     .setDescription(desc)
+    .setImage(`attachment://${filename}`)
     .addFields(
-      { name: "Team Effort", value: `**${jb.totalEffort.toLocaleString()}** Effort`, inline: true },
+      { name: "Job Board Power", value: `**${jb.totalEffort.toLocaleString()}** Power`, inline: true },
       {
         name: "Shift Bonus",
         value: `+${jb.projectedPayout.workerBonusGold} Gold · +${jb.projectedPayout.workerBonusInk} Ink`,
         inline: true,
       },
       {
-        name: "Projected Work Payout",
-        value: `**${jb.projectedPayout.gold} Gold** · **${jb.projectedPayout.inkEssence} Ink Essence**`,
+        name: "Glass Star Entity Yield (kwork)",
+        value: glassOddsField,
         inline: false,
       }
     );
 
   return {
     embed,
+    attachment: { buffer: pngBuffer, filename },
     buttons: [
       {
         customId: `${JOBBOARD_AUTOFILL_BUTTON_PREFIX}:${userId}`,
-        label: "Auto-Fill Best 5 Workers",
+        label: jb.assignedCount === 0 ? "Auto-Fill Best 5 Workers" : "Refresh Best 5 Workers",
         disabled: false,
         style: "primary",
       },
@@ -447,12 +512,12 @@ export function handleJobBoardCommand(
   };
 }
 
-export function handleJobBoardAutoFillButton(
+export async function handleJobBoardAutoFillButton(
   db: KageraDatabase,
   clickingUserId: string,
   customId: string,
-  now: number = Date.now()
-): DiscordInteractiveButtonResult {
+  nowOrOptions: number | HandleJobBoardOptions = Date.now()
+): Promise<DiscordInteractiveButtonResult> {
   const parts = customId.split(":");
   if (parts.length !== 2 || parts[0] !== JOBBOARD_AUTOFILL_BUTTON_PREFIX) {
     return { ok: false, ephemeralMessage: "Invalid Job Board button." };
@@ -461,7 +526,7 @@ export function handleJobBoardAutoFillButton(
   if (ownerId !== clickingUserId) {
     return { ok: false, ephemeralMessage: "Open your own `kjb` or `/jobboard` to auto-fill your workers." };
   }
-  const reply = handleJobBoardCommand(db, clickingUserId, "auto", now);
+  const reply = await handleJobBoardCommand(db, clickingUserId, "auto", nowOrOptions);
   if (reply.ephemeral) {
     return {
       ok: false,
@@ -954,20 +1019,24 @@ export function handleTradeButton(
 // 4. Discord Shop, Upgrade & Cosmetics (k!shop, k!buy, k!upgrade, k!frame, k!morph, k!aura)
 // ---------------------------------------------------------------------------
 
-function buildShopTabButtons(userId: string, active: ShopSectionTab): DiscordButtonSpec[] {
-  const tabs: { id: ShopSectionTab; label: string }[] = [
+function buildShopTabButtonRows(userId: string, active: ShopSectionTab): DiscordButtonSpec[][] {
+  const row1Tabs: { id: ShopSectionTab; label: string }[] = [
     { id: "gems", label: "Gems ($)" },
     { id: "gem_shop", label: "Ink & Tickets" },
     { id: "frames", label: "Frames (Gems)" },
+  ];
+  const row2Tabs: { id: ShopSectionTab; label: string }[] = [
+    { id: "glows", label: "Glows (Gems)" },
     { id: "consumables", label: "Vials & Orbs" },
     { id: "boosters", label: "Boosters" },
   ];
-  return tabs.map((t) => ({
+  const toSpec = (t: { id: ShopSectionTab; label: string }): DiscordButtonSpec => ({
     customId: `${SHOP_TAB_PREFIX}:${userId}:${t.id}`,
     label: t.label,
     disabled: t.id === active,
     style: t.id === active ? "primary" : "secondary",
-  }));
+  });
+  return [row1Tabs.map(toSpec), row2Tabs.map(toSpec)];
 }
 
 function formatShopCosts(item: ShopItemDef): string {
@@ -1028,7 +1097,38 @@ export function handleShopCommand(
 
     return {
       embed,
-      buttons: buildShopTabButtons(userId, section),
+      buttonRows: buildShopTabButtonRows(userId, section),
+    };
+  }
+
+  if (section === "glows") {
+    const commonCnt = getCardGlowsByTier("common").length;
+    const legCnt = getCardGlowsByTier("legendary").length;
+    const mythCnt = getCardGlowsByTier("mythic").length;
+    const embed = new EmbedBuilder()
+      .setColor(0x2dffc4)
+      .setAuthor({ name: "✦ KAGERA // OPTICAL CARD GLOWS (MYSTIC DYE)" })
+      .setTitle("Shop · Card Glows & Mystic Dye (Gems Only)")
+      .setDescription(
+        [
+          `${balanceLine} · **${state.inventory.mystic_dye.toLocaleString()} Mystic Dyes**`,
+          "",
+          `Optical Card Glows (**${CARD_GLOWS.length} Total:** ${commonCnt} Common · ${legCnt} Legendary · ${mythCnt} Mythic — solid & multi-stop gradients including Light→Dark White & Black) can **only** be obtained by rolling a **Mystic Dye**!`,
+          "",
+          "• **Mystic Dye (1×)** — `65 Gems` (`k!buy mystic dye`)",
+          "• **Mystic Dye Bundle (5×)** — `290 Gems` (`k!buy mystic dye bundle` · Save 11%)",
+          "",
+          "**Roll Odds per Mystic Dye:** Common **~62%** · Legendary **~28%** · Mythic **~10%** *(dynamic scarcity)*",
+          "**How to use:** `k!dye <code>` to roll a random glow onto your card (with live preview & instant Reroll button!) · `k!glow common | legendary | mythic` to browse all 54 glows.",
+          "",
+          "*Bulk buy supported: `k!buy mystic dye <amount>` or `k!buy mystic dye max`*",
+        ].join("\n")
+      )
+      .setFooter({ text: "Mystic Dyes can only be purchased using Gems." });
+
+    return {
+      embed,
+      buttonRows: buildShopTabButtonRows(userId, section),
     };
   }
 
@@ -1114,11 +1214,15 @@ export function handleShopCommand(
 
     return {
       embed,
-      buttonRows: [buildShopTabButtons(userId, section), invokeRow],
+      buttonRows: [...buildShopTabButtonRows(userId, section), invokeRow],
     };
   }
 
-  const items = SHOP_CATALOG.filter((item) => item.section === section);
+  const items = SHOP_CATALOG.filter(
+    (item) =>
+      item.section === section &&
+      !(section === "gem_shop" && (item.id === "buy_mystic_dye" || item.id === "buy_mystic_dye_bundle"))
+  );
   const sectionLabel =
     section === "gem_shop"
       ? "Ink & Tickets (Gems)"
@@ -1129,10 +1233,11 @@ export function handleShopCommand(
   const SHOP_SHORT_BUY_LABEL: Readonly<Record<string, string>> = {
     buy_ink_small: "ink",
     buy_ink_bundle: "ink bundle",
+    buy_ink_vault: "ink vault",
     buy_ticket_single: "ticket",
     buy_ticket_bundle: "ticket bundle",
-    buy_morph_vial_standard: "standard vial",
-    buy_morph_vial_mystic: "mystic vial",
+    buy_mystic_dye: "mystic dye",
+    buy_mystic_dye_bundle: "mystic dye bundle",
     buy_aura_scroll: "aura scroll",
     buy_swap_orb: "swap orb",
     buy_drop_pass: "drop pass",
@@ -1153,7 +1258,7 @@ export function handleShopCommand(
 
   return {
     embed,
-    buttons: buildShopTabButtons(userId, section),
+    buttonRows: buildShopTabButtonRows(userId, section),
   };
 }
 
@@ -1446,6 +1551,7 @@ export function handleShopTabButton(
     rawTab !== "gems" &&
     rawTab !== "gem_shop" &&
     rawTab !== "frames" &&
+    rawTab !== "glows" &&
     rawTab !== "consumables" &&
     rawTab !== "boosters"
   ) {
@@ -1457,6 +1563,8 @@ export function handleShopTabButton(
 const SHOP_ITEM_EXACT_ALIASES: Readonly<Record<string, string>> = {
   ink: "buy_ink_small",
   "ink essence": "buy_ink_small",
+  "ink bundle": "buy_ink_bundle",
+  "ink vault": "buy_ink_vault",
   essence: "buy_ink_small",
   ticket: "buy_ticket_single",
   tickets: "buy_ticket_single",
@@ -1473,14 +1581,15 @@ const SHOP_ITEM_EXACT_ALIASES: Readonly<Record<string, string>> = {
   "wishlist charm": "buy_wishlist_charm",
   "wishlist charms": "buy_wishlist_charm",
   wishlist_charm: "buy_wishlist_charm",
-  vial: "buy_morph_vial_standard",
-  vials: "buy_morph_vial_standard",
-  "morph vial": "buy_morph_vial_standard",
-  "standard vial": "buy_morph_vial_standard",
-  "standard morph vial": "buy_morph_vial_standard",
-  mystic: "buy_morph_vial_mystic",
-  "mystic vial": "buy_morph_vial_mystic",
-  "mystic morph vial": "buy_morph_vial_mystic",
+  dye: "buy_mystic_dye",
+  dyes: "buy_mystic_dye",
+  mdye: "buy_mystic_dye",
+  mysticdye: "buy_mystic_dye",
+  mysticdyes: "buy_mystic_dye",
+  "mystic dye": "buy_mystic_dye",
+  "mystic dyes": "buy_mystic_dye",
+  "dye bundle": "buy_mystic_dye_bundle",
+  "mystic dye bundle": "buy_mystic_dye_bundle",
   aura: "buy_aura_scroll",
   scroll: "buy_aura_scroll",
   scrolls: "buy_aura_scroll",
@@ -1880,6 +1989,18 @@ function getFrameShortKeyword(frameId: FrameId): string {
       return "sumiebrush";
     case "myth_yinyang_siren":
       return "yinyang";
+    case "myth_abyssal_drift":
+      return "abyssaldrift";
+    case "myth_crimson_covenant":
+      return "crimsoncovenant";
+    case "myth_gilded_mahakala":
+      return "peacockdeity";
+    case "myth_kitsune_ghostfire":
+      return "ghostfire";
+    case "myth_astral_chronosphere":
+      return "chronosphere";
+    case "myth_nocturne_starwhale":
+      return "starwhale";
     case "cls_sterling_filigree":
       return "sterling";
     case "cls_aged_bronze_rivet":
@@ -2622,18 +2743,16 @@ export function handleMorphCommand(
   let code = rawCode.trim();
   let query = rawMorphQuery.trim().toLowerCase();
 
-  // If called with no arguments (or "list"), show organized Morph Catalog + current vial inventory
+  // If called with no arguments (or "list"), show organized Morph Catalog + Glass Star Entity balance
   if (!code || (code.toLowerCase() === "list" && !query)) {
     const state = getFullState(db, userId, now);
-    const stdVials = state.inventory.morph_vial_standard;
-    const mysticVials = state.inventory.morph_vial_mystic;
+    const entities = state.inventory.glass_star_entity;
     const lines = MORPHS.map((m) => {
+      const cost = getRequiredGlassStarEntitiesForMorph(m.id as MorphId);
       const tier =
-        m.id === "default_silver"
+        cost === 0
           ? "Free Reset"
-          : m.id === "pastel_sakura" || m.id === "gameboy_classic"
-            ? "1× Mystic Vial (`k!buy mystic vial`)"
-            : "1× Standard Vial (`k!buy standard vial`)";
+          : `${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}`;
       return `• **${m.name}** — ${tier}`;
     });
     return {
@@ -2642,7 +2761,7 @@ export function handleMorphCommand(
         .setTitle("Cosmetics · Color Morphs")
         .setDescription(
           [
-            `Owned: **${stdVials}× Standard Vials** · **${mysticVials}× Mystic Vials**`,
+            `Owned: **${entities.toLocaleString()}× Glass Star ${entities === 1 ? "Entity" : "Entities"}** *(earned exclusively from Job Board \`kwork\` shifts)*`,
             "",
             ...lines,
             "",
@@ -2688,18 +2807,23 @@ export function handleMorphCommand(
   }
 
   try {
-    applyWorkshopActionTx(
+    const cost = getRequiredGlassStarEntitiesForMorph(matched.id as MorphId);
+    const after = applyWorkshopActionTx(
       db,
       userId,
       existing.card.code,
       { action: "apply_morph", morphId: matched.id as MorphId },
       now
     );
+    const costNote =
+      cost > 0
+        ? `\nSpent **${cost}× Glass Star ${cost === 1 ? "Entity" : "Entities"}** (${after.state.inventory.glass_star_entity.toLocaleString()}× remaining).`
+        : "";
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
         .setTitle(matched.id === "default_silver" ? "Morph Reset" : "Morph Applied")
-        .setDescription(`Applied **${matched.name}** to \`[${existing.card.code}]\`.`),
+        .setDescription(`Applied **${matched.name}** to \`[${existing.card.code}]\`.${costNote}`),
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Morph Error", err.message);
@@ -2707,52 +2831,258 @@ export function handleMorphCommand(
   }
 }
 
-export function handleAuraCommand(
+export const MYSTIC_DYE_BUTTON_PREFIX = "kgr_dye";
+
+function buildMysticDyeButtons(
+  userId: string,
+  cardCode: string,
+  remainingDyes: number,
+  locked = false
+): DiscordButtonSpec[] {
+  return [
+    {
+      customId: `${MYSTIC_DYE_BUTTON_PREFIX}:roll:${userId}:${cardCode}`,
+      label: locked
+        ? "Glow Kept"
+        : remainingDyes > 0
+          ? `Roll Again (1× Mystic Dye · ${remainingDyes} left)`
+          : "Out of Mystic Dyes (kbuy mysticdye)",
+      style: locked ? "secondary" : remainingDyes > 0 ? "primary" : "secondary",
+      disabled: locked || remainingDyes <= 0,
+    },
+    {
+      customId: `${MYSTIC_DYE_BUTTON_PREFIX}:keep:${userId}:${cardCode}`,
+      label: locked ? "Locked In ✓" : "Keep Glow",
+      style: "success",
+      disabled: locked,
+    },
+  ];
+}
+
+export async function handleMysticDyeRollCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawCardCode: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean; randomFn?: () => number } = {}
+): Promise<DiscordCommandReply> {
+  const now = options.now ?? Date.now();
+  let code = rawCardCode.trim().toLowerCase().replace(/^\[|\]$/g, "");
+
+  if (!code) {
+    const latest = getLatestCardForUser(db, userId);
+    if (!latest) {
+      return errReply(
+        "No Cards Owned",
+        "Claim a card first with `k!drop` before using a **Mystic Dye**."
+      );
+    }
+    code = latest.card.code;
+  }
+
+  try {
+    const res = rollMysticDyeTx(db, userId, code, { now, randomFn: options.randomFn });
+    const char = getCharacterById(res.card.characterId);
+    const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, userId);
+    const resolved = await resolveAndLoadServerCardArtwork(
+      db,
+      res.card.characterId,
+      rosterArtUrls,
+      rosterArtCrops,
+      res.card.customPortraitUrl,
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+    const wlCount = res.state.wishlistedCharacterIds.includes(res.card.characterId) ? 1 : 0;
+    const png = await renderSingleCardPng({
+      card: res.card,
+      wishlistCount: wlCount,
+      isWishlisted: wlCount > 0,
+      artwork: resolved.artwork,
+      crop: resolved.crop,
+      timeSec: 1.35,
+    });
+    const fileName = `kagera_dye_${res.card.code}_${res.rolledGlow.shortKeyword}.png`;
+
+    const tierColor =
+      res.rolledGlow.tier === "mythic"
+        ? EMBED_COLOR_GOLD
+        : res.rolledGlow.tier === "legendary"
+          ? 0xec4899
+          : 0x60a5fa;
+
+    const embed = new EmbedBuilder()
+      .setColor(tierColor)
+      .setTitle(`✦ Mystic Dye Rolled · ${res.rolledGlow.tierLabel} Glow!`)
+      .setDescription(
+        [
+          `Dyed **${char.name}** \`[${res.card.code}]\` with **${res.rolledGlow.name}**`,
+          `Style: **${res.rolledGlow.kind === "solid" ? "Solid" : "Gradient"}** · Palette: \`${res.rolledGlow.gradientHexes.join(" → ")}\``,
+          `Remaining: **${res.remainingDyes}× Mystic Dye** · Live Odds: Common **${res.tierChancePct.common}%** · Legendary **${res.tierChancePct.legendary}%** · Mythic **${res.tierChancePct.mythic}%**`,
+          res.replacedPreviousGlow
+            ? "*Your previous glow/aura was safely returned to your Cosmetic Vault.*"
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      )
+      .setImage(`attachment://${fileName}`)
+      .setFooter({ text: "Mystic Dyes are exclusively obtainable with Gems (k!buy mysticdye · 65 Gems)." });
+
+    return {
+      embed,
+      attachment: { buffer: png, filename: fileName },
+      buttons: buildMysticDyeButtons(userId, res.card.code, res.remainingDyes, false),
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Mystic Dye Error", err.message);
+    throw err;
+  }
+}
+
+export async function handleMysticDyeButton(
+  db: KageraDatabase,
+  clickerId: string,
+  customId: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 4 || parts[0] !== MYSTIC_DYE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Mystic Dye button payload." };
+  }
+  const [, action, ownerId, cardCode] = parts;
+  if (clickerId !== ownerId) {
+    return { ok: false, ephemeralMessage: "Only the card owner can use these Mystic Dye controls." };
+  }
+
+  if (action === "keep") {
+    const existing = getCardByCode(db, cardCode);
+    if (!existing || existing.ownerId !== ownerId) {
+      return { ok: false, ephemeralMessage: `Card [${cardCode}] was not found.` };
+    }
+    const glow = getCardGlowById(existing.card.cosmetics.aura);
+    const char = getCharacterById(existing.card.characterId);
+    const state = getFullState(db, ownerId, options.now ?? Date.now());
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("✦ Optical Glow Locked In")
+          .setDescription(
+            `**${char.name}** \`[${existing.card.code}]\` kept **${glow?.name ?? existing.card.cosmetics.aura}**!\nRemaining: **${state.inventory.mystic_dye}× Mystic Dye**.`
+          ),
+        buttons: buildMysticDyeButtons(ownerId, existing.card.code, state.inventory.mystic_dye, true),
+      },
+    };
+  }
+
+  if (action === "roll") {
+    const reply = await handleMysticDyeRollCommand(db, ownerId, cardCode, options);
+    return { ok: true, reply };
+  }
+
+  return { ok: false, ephemeralMessage: "Unknown Mystic Dye action." };
+}
+
+export async function handleAuraCommand(
   db: KageraDatabase,
   userId: string,
   rawCode: string,
   rawAuraQuery: string,
-  now: number = Date.now()
-): DiscordCommandReply {
-  let code = rawCode.trim();
+  now: number = Date.now(),
+  options: { allowRemoteAutoFetch?: boolean } = {}
+): Promise<DiscordCommandReply> {
+  let code = rawCode.trim().toLowerCase().replace(/^\[|\]$/g, "");
   let query = rawAuraQuery.trim().toLowerCase();
 
-  // If called with no arguments (or "list"), show organized Aura Catalog + scrolls/orbs inventory
-  if (!code || (code.toLowerCase() === "list" && !query)) {
+  // If called with no arguments (or "list" / tier name), show organized Tiered Card Glow & Aura Catalog
+  const tierArg = code.toLowerCase();
+  const isCatalogQuery =
+    !code ||
+    ((tierArg === "list" || tierArg === "common" || tierArg === "legendary" || tierArg === "mythic") &&
+      !query);
+  if (isCatalogQuery) {
     const state = getFullState(db, userId, now);
+    const dyes = state.inventory.mystic_dye;
     const scrolls = state.inventory.aura_scroll;
     const orbs = state.inventory.swap_orb;
     const storedAuras = state.cosmeticInstances.filter(
       (inst) => inst.type === "aura" && inst.equippedCardCode === null
     ).length;
-    const lines = AURAS.filter((a) => a.id !== "none").map(
-      (a) => `• **${a.name}** — ${a.tagline}`
+
+    const formatTierBlock = (tier: GlowTier, heading: string) => {
+      const list = getCardGlowsByTier(tier);
+      return [
+        heading,
+        ...list.map(
+          (g) =>
+            `• \`${g.shortKeyword}\` — **${g.name.replace(/^(Common|Legendary|Mythic)\s*·\s*/i, "")}** [${g.kind === "solid" ? "Solid" : "Gradient"}] (\`${g.gradientHexes.join(" → ")}\`)`
+        ),
+      ].join("\n");
+    };
+
+    const sections: string[] = [
+      `Owned: **${dyes}× Mystic Dyes** *(Gems-only · 65 Gems)* · **${scrolls}× Aura Scrolls** · **${orbs}× Swap Orbs** · **${storedAuras} Stored**`,
+      "",
+    ];
+
+    if (tierArg === "common" || tierArg === "legendary" || tierArg === "mythic") {
+      const label =
+        tierArg === "common"
+          ? `**Tier I · Common Glows (${getCardGlowsByTier("common").length} · Crisp Tight Optical Halo)**`
+          : tierArg === "legendary"
+            ? `**Tier II · Legendary Glows (${getCardGlowsByTier("legendary").length} · Solid & Color Hunt Gradients)**`
+            : `**Tier III · Mythic Glows (${getCardGlowsByTier("mythic").length} · Full 3-Layer Figma Volumetric Bloom)**`;
+      sections.push(formatTierBlock(tierArg, label));
+    } else {
+      const commonList = getCardGlowsByTier("common");
+      const legList = getCardGlowsByTier("legendary");
+      const mythList = getCardGlowsByTier("mythic");
+      sections.push(
+        `**Tier I · Common Glows (${commonList.length}):** ${commonList.map((g) => `\`${g.shortKeyword}\``).join(" · ")}`,
+        "",
+        `**Tier II · Legendary Glows (${legList.length}):** ${legList.map((g) => `\`${g.shortKeyword}\``).join(" · ")}`,
+        "",
+        `**Tier III · Mythic Glows (${mythList.length}):** ${mythList.map((g) => `\`${g.shortKeyword}\``).join(" · ")}`,
+        "",
+        `**Classic Auras (4):** \`holographic\` · \`embers\` · \`lightning\` · \`sakura\``,
+        "",
+        "Inspect full palettes: `kglow common` · `kglow legendary` · `kglow mythic`"
+      );
+    }
+
+    sections.push(
+      "",
+      "**How to obtain Glows:** Buy **Mystic Dye** with Gems (`kbuy mysticdye` · 65 Gems), then roll onto any card with `kdye <code>`!",
+      "Equip stored vault glow: `kglow <code> <keyword>` · Remove: `kglow <code> remove` (1× Swap Orb)"
     );
+
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("Cosmetics · Living Auras & Glows")
-        .setDescription(
-          [
-            `Owned: **${scrolls}× Aura Scrolls** · **${orbs}× Swap Orbs** · **${storedAuras} Stored Auras**`,
-            "",
-            ...lines,
-            "",
-            "Apply: `k!aura [code] <aura>` (1× Aura Scroll or stored aura) · Remove: `k!aura [code] remove` (1× Swap Orb)",
-          ].join("\n")
-        ),
+        .setTitle("Cosmetics · Optical Card Glows & Mystic Dye")
+        .setDescription(sections.join("\n")),
     };
   }
 
-  // Allow `k!aura holographic` or `k!aura remove` targeting latest owned card automatically
-  if (code && !query) {
+  // Direct `kglow <code>` (no second arg) or `kglow <code> roll|dye` rolls a Mystic Dye!
+  if (code && (!query || query === "roll" || query === "dye" || query === "mysticdye")) {
     const directCard = getCardByCode(db, code);
-    if (!directCard || directCard.ownerId !== userId) {
-      const latest = getLatestCardForUser(db, userId);
-      if (latest) {
-        query = code.toLowerCase();
-        code = latest.card.code;
-      }
+    if (directCard && directCard.ownerId === userId) {
+      return handleMysticDyeRollCommand(db, userId, code, {
+        now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
+    }
+    if (code === "roll" || code === "dye" || code === "mysticdye") {
+      return handleMysticDyeRollCommand(db, userId, "", {
+        now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
+    }
+    const latest = getLatestCardForUser(db, userId);
+    if (latest) {
+      query = code.toLowerCase();
+      code = latest.card.code;
     }
   }
 
@@ -2767,8 +3097,8 @@ export function handleAuraCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("Aura Unbound")
-          .setDescription(`Removed aura from \`[${existing.card.code}]\` (1× Swap Orb).`),
+          .setTitle("Glow / Aura Unbound")
+          .setDescription(`Removed glow/aura from \`[${existing.card.code}]\` (1× Swap Orb) and returned it to your Vault.`),
       };
     }
 
@@ -2779,9 +3109,12 @@ export function handleAuraCommand(
 
     const ownedMatch = unequippedAuras.find((inst) => {
       const def = AURAS.find((a) => a.id === inst.presetId);
+      const glowMeta = getCardGlowById(inst.presetId);
       return (
         !query ||
         inst.id.toLowerCase() === query ||
+        inst.presetId.toLowerCase() === query ||
+        (glowMeta?.shortKeyword.toLowerCase() === query) ||
         inst.presetId.toLowerCase().includes(query) ||
         (def?.name.toLowerCase().includes(query) ?? false)
       );
@@ -2799,21 +3132,37 @@ export function handleAuraCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("Aura Equipped")
-          .setDescription(`Equipped **${auraName}** onto \`[${existing.card.code}]\`.`),
+          .setTitle("Stored Glow / Aura Equipped")
+          .setDescription(`Equipped **${auraName}** from your Vault onto \`[${existing.card.code}]\`.`),
       };
+    }
+
+    const glowByKeyword = CARD_GLOWS.find(
+      (g) =>
+        g.shortKeyword.toLowerCase() === query ||
+        g.id.toLowerCase() === query ||
+        g.name.toLowerCase().includes(query)
+    );
+    if (glowByKeyword && isCardGlowAuraId(glowByKeyword.id)) {
+      return errReply(
+        "Mystic Dye Required",
+        `**${glowByKeyword.name}** is an Optical Card Glow and cannot be inscribed directly.\nGlows can **only** be obtained by rolling a **Mystic Dye** (Gems-only): buy via \`kbuy mysticdye\` (65 Gems), then run \`kdye ${existing.card.code}\`!`
+      );
     }
 
     const auraDef = AURAS.find(
       (a) =>
         a.id !== "none" &&
+        !isCardGlowAuraId(a.id) &&
         (a.id.toLowerCase() === query ||
           a.name.toLowerCase().includes(query) ||
           a.id.toLowerCase().includes(query))
     );
     if (!auraDef || auraDef.id === "none") {
-      const names = AURAS.filter((a) => a.id !== "none").map((a) => `\`${a.name}\``).join(", ");
-      return errReply("Aura Not Found", `Auras: ${names}`);
+      return errReply(
+        "Glow / Aura Not Found",
+        `Roll a random Optical Card Glow with \`kdye ${existing.card.code}\` (1× Mystic Dye · 65 Gems), browse with \`kglow common|legendary|mythic\`, or use a Classic Aura (\`holographic\`, \`embers\`, \`lightning\`, \`sakura\`).`
+      );
     }
 
     applyWorkshopActionTx(
@@ -2826,7 +3175,7 @@ export function handleAuraCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("Aura Inscribed")
+        .setTitle("Classic Aura Inscribed")
         .setDescription(
           `Inscribed **${auraDef.name}** onto \`[${existing.card.code}]\` (1× Aura Scroll).`
         ),

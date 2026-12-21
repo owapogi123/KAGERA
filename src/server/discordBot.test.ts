@@ -77,20 +77,25 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 44 required KAGERA slash commands", () => {
+test("registers all 51 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "album",
     "announce",
+    "auction",
     "aura",
     "banner",
+    "bid",
+    "blackmarket",
     "burn",
     "buy",
     "charinfo",
+    "clan",
     "collection",
     "cooldown",
     "daily",
     "drop",
+    "duel",
     "event",
     "frame",
     "frames",
@@ -108,6 +113,7 @@ test("registers all 44 required KAGERA slash commands", () => {
     "multiburn",
     "prefix",
     "quests",
+    "raid",
     "rank",
     "reminders",
     "sell",
@@ -119,6 +125,7 @@ test("registers all 44 required KAGERA slash commands", () => {
     "useframe",
     "userinfo",
     "view",
+    "visit",
     "vote",
     "welcome",
     "wishlist",
@@ -381,8 +388,16 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   assert.equal(cardDims.height, CARD_H);
   const viewJson = viewReply.embed.toJSON();
   assert.match(viewJson.description ?? "", new RegExp(`<@${ownerId}>`));
-  const cosField = viewJson.fields?.find((f) => f.name === "Cosmetics");
-  assert.match(cosField?.value ?? "", /Carved Hinoki Cedar/i);
+  // kview stays minimal — Cosmetics & Wishlists live in Character Info (kci), not kview!
+  assert.equal(viewJson.fields?.find((f) => f.name === "Cosmetics"), undefined);
+  assert.equal(viewJson.fields?.find((f) => f.name === "Wishlists"), undefined);
+
+  const ciReply = await handlePrefixMessage(db, strangerId, `k!ci ${cardCode1}`, {
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(ciReply);
+  assert.match(ciReply.embed.toJSON().description ?? "", /Carved Hinoki Cedar/i);
+  assert.match(ciReply.embed.toJSON().description ?? "", /Wishlists: \*\*\d+\*\*/i);
 
   // /inventory Wallet stays clean & Cosmetics tab shows the physical Frame equipped on [cardCode1]
   const invReply = handleInventoryCommand(db, ownerId, t0 + 86_400_000 + 4500);
@@ -746,8 +761,8 @@ test("k! prefix commands share exact SQLite state and 600x840 renderer with slas
   db.close();
 });
 
-test("all 12 flagship + 18 Sovereign Reliquary characters ship with loadable bundled portraits and full roster has 90 characters", async () => {
-  assert.equal(CHARACTERS.length, 90);
+test("all 12 flagship + 18 Sovereign Reliquary characters ship with loadable bundled portraits and full roster has 1,000+ characters", async () => {
+  assert.ok(CHARACTERS.length >= 1000, `Expected 1,000+ roster, got ${CHARACTERS.length}`);
   const bundledSet = new Set<string>([
     ...CORE_BUNDLED_CHARACTER_IDS,
     ...SOVEREIGN_RELIQUARY_CHARACTER_IDS,
@@ -799,10 +814,10 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
   assert.equal(partialReply.selectMenu.options.length, 1);
   assert.equal(partialReply.selectMenu.options[0].value, "gojo");
 
-  // Series search ("jujutsu") -> shows all 10 Jujutsu Kaisen characters to choose from
+  // Series search ("jujutsu") -> shows all matching Jujutsu Kaisen characters (capped at 25)
   const seriesReply = await handlePrefixMessage(db, userId, "k!wa jujutsu", { now: t0 + 200 });
   assert.ok(seriesReply?.selectMenu);
-  assert.equal(seriesReply.selectMenu.options.length, 10);
+  assert.ok(seriesReply.selectMenu.options.length >= 10);
 
   // Blank k!wa -> capped cleanly at Discord's 25-option select menu limit across the 72-character roster
   const blankReply = await handlePrefixMessage(db, userId, "k!wa", { now: t0 + 300 });
@@ -954,10 +969,22 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.match(pingText, /<@101010101010101010>.*Drop.*ready/i);
   assert.doesNotMatch(pingText, /[⏰🔔🔕🃏✊💼🎮🎁✅⏳]/);
 
-  // k!work pays real Gold + Ink and enters 1h cooldown
+  // k!work requires at least 1 card assigned on the Job Board first
+  const workEmpty = await handlePrefixMessage(db, userId, "k!work", { now: t0 + 350 });
+  assert.equal(workEmpty?.ephemeral, true);
+  assert.equal(workEmpty?.embed.toJSON().title, "Job Board Required");
+
+  // Assign the claimed card to the Job Board -> k!work succeeds with 960x440 Glass Star Harvest PNG & 1h cooldown
+  await handlePrefixMessage(db, userId, "k!jb auto", {
+    now: t0 + 380,
+    allowRemoteAutoFetch: false,
+  });
+
   const workOk = await handlePrefixMessage(db, userId, "k!work", { now: t0 + 400 });
   assert.ok(workOk);
-  assert.equal(workOk.embed.toJSON().title, "Work Complete");
+  assert.match(workOk.embed.toJSON().title ?? "", /^Work Complete/);
+  assert.ok(workOk.attachment);
+  assert.deepEqual(readPngDimensions(workOk.attachment!.buffer), { width: 680, height: 1020 });
   const workCd = await handlePrefixMessage(db, userId, "k!w", { now: t0 + 500 });
   assert.equal(workCd?.ephemeral, true);
   assert.equal(workCd?.embed.toJSON().title, "Work On Cooldown");
@@ -1047,6 +1074,10 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
     uiBurnPrompt.buttons![0].customId,
     t0 + 2_000 + GRAB_COOLDOWN_MS + 2_100
   );
+  await handlePrefixMessage(db, userId, "k!jb auto", {
+    now: t0 + 2_000 + GRAB_COOLDOWN_MS + 2_500,
+    allowRemoteAutoFetch: false,
+  });
   await handlePrefixMessage(db, userId, "k!work", { now: t0 + 2_000 + GRAB_COOLDOWN_MS + 3_000 });
   await handlePrefixMessage(db, userId, "k!wa satoru gojo", {
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 4_000,
@@ -1176,34 +1207,41 @@ test("k!lu / klu character lookup shows real series, wishlists, star-tier claime
   assert.equal(claim2.ok, true);
   assert.equal(claim2.claimedCard!.characterId, "gojo");
 
-  // Unique partial query "klu gojo" resolves immediately with live counts & bundled portrait attachment
-  const lookupGojo = await handlePrefixMessage(db, playerA, "klu gojo", { now: t0 + 700 });
+  // Unique partial query "klu gojo" resolves immediately with minimal 960x440 lookup card PNG
+  const lookupGojo = await handlePrefixMessage(db, playerA, "klu gojo", {
+    now: t0 + 700,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(lookupGojo);
   assert.equal(lookupGojo.embed.toJSON().title, "Character Lookup");
   assert.equal(lookupGojo.selectMenu, undefined);
   assert.ok(lookupGojo.attachment);
+  assert.equal(lookupGojo.attachment.buffer.readUInt32BE(16), 680, "klu vertical mobile UI width must be 680");
+  assert.equal(lookupGojo.attachment.buffer.readUInt32BE(20), 1020, "klu vertical mobile UI height must be 1020");
   const desc = lookupGojo.embed.toJSON().description ?? "";
-  assert.match(desc, /Character: \*\*Satoru Gojo\*\*/);
-  assert.match(desc, /Series: \*\*Jujutsu Kaisen\*\*/);
-  assert.match(desc, /Wishlists: \*\*2\*\*/);
-  assert.match(desc, /Total: \*\*2\*\* · Prints: \*\*2\*\*/);
-  assert.match(desc, /★★★★★ Mint — \*\*1\*\* \(1 Natural\)/);
-  assert.match(desc, /★☆☆☆☆ 1-Star — \*\*1\*\*/);
+  assert.match(desc, /\*\*Satoru Gojo\*\* · \*Jujutsu Kaisen\*/);
+  assert.match(desc, /Wishlists: \*\*2\*\* · Claimed: \*\*2\*\* · Prints: \*\*2\*\*/);
 
-  // Multi-match query ("klu jujutsu") shows numbered list + select menu picker
-  const multi = await handlePrefixMessage(db, playerA, "klu jujutsu", { now: t0 + 800 });
+  // Multi-match query ("klu jujutsu") shows clean compact list + select menu picker
+  const multi = await handlePrefixMessage(db, playerA, "klu jujutsu", {
+    now: t0 + 800,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(multi?.selectMenu);
-  assert.equal(multi.selectMenu.options.length, 10);
+  assert.ok(multi.selectMenu.options.length >= 10);
 
-  // Stranger cannot hijack picker; owner picks Toji Fushiguro -> shows exact Toji lookup
+  // Stranger cannot hijack picker; owner picks Toji Fushiguro -> shows exact Toji lookup PNG
   assert.equal(
-    handleLookupSelectMenu(db, playerB, multi.selectMenu.customId, "toji").ok,
+    (await handleLookupSelectMenu(db, playerB, multi.selectMenu.customId, "toji", { allowRemoteAutoFetch: false })).ok,
     false
   );
-  const picked = handleLookupSelectMenu(db, playerA, multi.selectMenu.customId, "toji");
+  const picked = await handleLookupSelectMenu(db, playerA, multi.selectMenu.customId, "toji", {
+    allowRemoteAutoFetch: false,
+  });
   assert.equal(picked.ok, true);
   assert.ok(picked.attachment);
-  assert.match(picked.embed?.toJSON().description ?? "", /Character: \*\*Toji Fushiguro\*\*/);
+  assert.equal(picked.attachment.buffer.readUInt32BE(16), 680);
+  assert.match(picked.embed?.toJSON().description ?? "", /\*\*Toji Fushiguro\*\*/);
   assert.match(picked.embed?.toJSON().description ?? "", /Wishlists: \*\*0\*\*/);
 
   db.close();
@@ -1271,12 +1309,12 @@ test("k!ci / kci / /charinfo displays character name, series, drop time/dropper,
   const tGrab = tDrop + 4200;
 
   // Empty collection returns clean ephemeral guidance
-  const emptyReply = handleCharInfoCommand(db, grabberId, "");
+  const emptyReply = await handleCharInfoCommand(db, grabberId, "", { allowRemoteAutoFetch: false });
   assert.equal(emptyReply.ephemeral, true);
   assert.equal(emptyReply.embed.toJSON().title, "No Cards Yet");
 
   // Unknown card code returns clean ephemeral not-found error
-  const missingReply = handleCharInfoCommand(db, grabberId, "zzz");
+  const missingReply = await handleCharInfoCommand(db, grabberId, "zzz", { allowRemoteAutoFetch: false });
   assert.equal(missingReply.ephemeral, true);
   assert.equal(missingReply.embed.toJSON().title, "Card Not Found");
 
@@ -1304,19 +1342,23 @@ test("k!ci / kci / /charinfo displays character name, series, drop time/dropper,
   // Run 'kci <code>' via custom prefix 'k'
   const ciByCode = await handlePrefixMessage(db, grabberId, `kci ${code.toUpperCase()}`, {
     now: tGrab + 1000,
+    allowRemoteAutoFetch: false,
   });
   assert.ok(ciByCode);
   assert.equal(ciByCode.embed.toJSON().title, "Character Info");
   assert.ok(ciByCode.attachment);
+  assert.equal(ciByCode.attachment.buffer.readUInt32BE(16), 680, "kci vertical mobile UI width must be 680");
+  assert.equal(ciByCode.attachment.buffer.readUInt32BE(20), 1020, "kci vertical mobile UI height must be 1020");
   const desc = ciByCode.embed.toJSON().description ?? "";
-  assert.match(desc, /Character: \*\*Satoru Gojo\*\*/);
-  assert.match(desc, /Series: \*\*Jujutsu Kaisen\*\*/);
+  assert.match(desc, /\*\*Satoru Gojo\*\*/);
   assert.match(desc, new RegExp(`Dropped: <t:${Math.floor(tDrop / 1000)}:F> \\(<t:${Math.floor(tDrop / 1000)}:R>\\) · by <@${dropperId}>`));
-  assert.match(desc, new RegExp(`Grabbed: <t:${Math.floor(tGrab / 1000)}:F> \\(<t:${Math.floor(tGrab / 1000)}:R>\\) · by <@${grabberId}>`));
-  assert.match(desc, /Grab Time: \*\*4\.2s\*\*/);
+  assert.match(desc, new RegExp(`Grabbed: <t:${Math.floor(tGrab / 1000)}:F> \\(<t:${Math.floor(tGrab / 1000)}:R>\\) · by <@${grabberId}> \\(\\*\\*4\\.2s\\*\\*\\)`));
 
   // Blank 'kci' defaults to Grabber's most recently grabbed card
-  const ciLatest = await handlePrefixMessage(db, grabberId, "kci", { now: tGrab + 2000 });
+  const ciLatest = await handlePrefixMessage(db, grabberId, "kci", {
+    now: tGrab + 2000,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(ciLatest);
   assert.equal(ciLatest.embed.toJSON().title, "Character Info");
   assert.match(ciLatest.embed.toJSON().description ?? "", new RegExp(`\\[${code}\\]`));
@@ -1339,7 +1381,7 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   await handlePrefixMessage(db, player, "k!prefix k", { now: tDrop1 - 1000 });
 
   // Empty collection returns clean ephemeral guidance
-  const emptyWi = handleWorkerInfoCommand(db, player, "");
+  const emptyWi = await handleWorkerInfoCommand(db, player, "", { allowRemoteAutoFetch: false });
   assert.equal(emptyWi.ephemeral, true);
   assert.equal(emptyWi.embed.toJSON().title, "No Cards Yet");
 
@@ -1354,14 +1396,17 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   const mintCode = mintClaim.claimedCard!.code;
   updateRosterArtTx(db, DEFAULT_PLAYER_ID, mintClaim.claimedCard!.characterId, "/portraits/guts.png", tDrop1);
 
-  const mintWi = await handlePrefixMessage(db, player, "kwi", { now: tDrop1 + 2000 });
+  const mintWi = await handlePrefixMessage(db, player, "kwi", {
+    now: tDrop1 + 2000,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(mintWi);
   assert.equal(mintWi.embed.toJSON().title, "Worker Info");
   assert.ok(mintWi.attachment);
+  assert.equal(mintWi.attachment.buffer.readUInt32BE(16), 680, "kwi vertical mobile UI width must be 680");
+  assert.equal(mintWi.attachment.buffer.readUInt32BE(20), 1020, "kwi vertical mobile UI height must be 1020");
   const mintDesc = mintWi.embed.toJSON().description ?? "";
-  assert.match(mintDesc, /Rank: \*\*S\+\*\* · Effort: \*\*196\*\*/);
-  assert.match(mintDesc, /Toughness — \*\*100\*\* \/ 100 \(`S\+`\) · 5★ Natural Mint/);
-  assert.match(mintDesc, /Quickness — \*\*100\*\* \/ 100 \(`S\+`\) · Grab: 1\.1s \(`S` Lightning\)/);
+  assert.match(mintDesc, /Rank \*\*S\+\*\* · \*\*196 Effort\*\*/);
 
   // Drop 1★ Worn after drop+grab cooldown and grab slowly (20s -> Late D)
   const tDrop2 = tDrop1 + 10 * 60 * 1000;
@@ -1374,16 +1419,19 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   assert.equal(wornClaim.ok, true);
   const wornCode = wornClaim.claimedCard!.code;
 
-  const wornWi = await handlePrefixMessage(db, player, `kwi ${wornCode}`, { now: tDrop2 + 21_000 });
+  const wornWi = await handlePrefixMessage(db, player, `kwi ${wornCode}`, {
+    now: tDrop2 + 21_000,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(wornWi);
   const wornDesc = wornWi.embed.toJSON().description ?? "";
-  assert.match(wornDesc, /Rank: \*\*D\*\* · Effort: \*\*27\*\*/);
-  assert.match(wornDesc, /Toughness — \*\*24\*\* \/ 100 \(`D`\) · 1★ Worn/);
-  assert.match(wornDesc, /Quickness — \*\*32\*\* \/ 100 \(`D`\) · Grab: 20\.0s \(`D` Late\)/);
+  assert.match(wornDesc, /Rank \*\*D\*\* · \*\*27 Effort\*\*/);
 
   // Inspecting earlier Mint card by code still works accurately
-  const mintByCode = handleWorkerInfoCommand(db, player, mintCode);
-  assert.match(mintByCode.embed.toJSON().description ?? "", /Effort: \*\*196\*\*/);
+  const mintByCode = await handleWorkerInfoCommand(db, player, mintCode, {
+    allowRemoteAutoFetch: false,
+  });
+  assert.match(mintByCode.embed.toJSON().description ?? "", /\*\*196 Effort\*\*/);
 
   db.close();
 });

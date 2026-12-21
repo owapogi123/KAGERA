@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRAMES } from "../data/cosmetics";
+import { AURAS, FRAMES } from "../data/cosmetics";
+import {
+  CARD_GLOWS,
+  buildGlowCssBoxShadow,
+  getCardGlowById,
+  getCardGlowsByTier,
+  getRecommendedGlowForFrame,
+} from "./cardGlows";
 import { CARD_H, CARD_W } from "./cardLayout";
 import {
   computeFrameTransitionEnvelope,
@@ -78,4 +85,33 @@ test("frame transition particles are deterministic and remain inside card bounds
   // Endpoints should cleanly settle with zero lingering particles
   assert.equal(computeFrameTransitionParticles("pixel_shrine", "preview", 0).length, 0);
   assert.equal(computeFrameTransitionParticles("pixel_shrine", "apply", 1).length, 0);
+});
+
+test("all 54 Common, Legendary & Mythic optical card glows register in AURAS, mix solid/gradient & niche/popular, export 3-layer CSS params, and sync across every frame", () => {
+  assert.equal(CARD_GLOWS.length, 54);
+  assert.equal(getCardGlowsByTier("common").length, 18);
+  assert.equal(getCardGlowsByTier("legendary").length, 18);
+  assert.equal(getCardGlowsByTier("mythic").length, 18);
+  assert.ok(CARD_GLOWS.filter((g) => g.kind === "solid").length >= 12);
+  assert.ok(CARD_GLOWS.filter((g) => g.kind === "gradient").length >= 30);
+  assert.ok(CARD_GLOWS.filter((g) => g.popularity === "niche").length >= 12);
+  assert.ok(CARD_GLOWS.filter((g) => g.popularity === "popular").length >= 20);
+
+  const auraIds = new Set(AURAS.map((a) => a.id));
+  const keywords = new Set<string>();
+  for (const glow of CARD_GLOWS) {
+    assert.ok(auraIds.has(glow.id), `Expected ${glow.id} to be registered in AURAS`);
+    assert.ok(!keywords.has(glow.shortKeyword), `Duplicate shortKeyword ${glow.shortKeyword}`);
+    keywords.add(glow.shortKeyword);
+
+    const { shadow1, shadow2, shadow3 } = glow.params;
+    assert.ok(shadow1.blur < shadow2.blur && shadow2.blur < shadow3.blur, "3-layer blur must scale exponentially");
+    assert.ok(shadow1.spread < shadow2.spread && shadow2.spread < shadow3.spread, "3-layer spread must scale outward");
+    assert.match(buildGlowCssBoxShadow(glow), /0px 0px \d+px \d+px rgba\(/);
+  }
+
+  for (const frame of FRAMES) {
+    const rec = getRecommendedGlowForFrame(frame.id);
+    assert.ok(getCardGlowById(rec), `Expected valid synchronized glow for frame ${frame.id}`);
+  }
 });

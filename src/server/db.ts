@@ -297,8 +297,171 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       PRIMARY KEY (guild_id, milestone_level)
     );
 
+    CREATE TABLE IF NOT EXISTS card_bonds (
+      card_code TEXT PRIMARY KEY,
+      bond_xp INTEGER NOT NULL DEFAULT 0 CHECK (bond_xp >= 0),
+      bond_level INTEGER NOT NULL DEFAULT 0 CHECK (bond_level >= 0 AND bond_level <= 10),
+      visits_count INTEGER NOT NULL DEFAULT 0 CHECK (visits_count >= 0),
+      custom_title TEXT,
+      last_visited_at INTEGER,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_visit_energy (
+      user_id TEXT PRIMARY KEY,
+      energy INTEGER NOT NULL DEFAULT 3 CHECK (energy >= 0 AND energy <= 3),
+      last_regen_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS duel_profiles (
+      user_id TEXT PRIMARY KEY,
+      rating INTEGER NOT NULL DEFAULT 1000,
+      wins INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+      losses INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+      win_streak INTEGER NOT NULL DEFAULT 0 CHECK (win_streak >= 0),
+      best_streak INTEGER NOT NULL DEFAULT 0 CHECK (best_streak >= 0),
+      daily_reward_day TEXT,
+      daily_reward_count INTEGER NOT NULL DEFAULT 0 CHECK (daily_reward_count >= 0),
+      last_duel_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS duel_challenges (
+      id TEXT PRIMARY KEY,
+      challenger_id TEXT NOT NULL,
+      opponent_id TEXT NOT NULL,
+      channel_id TEXT,
+      format TEXT NOT NULL CHECK (format IN ('3v3', '5v5')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'declined', 'expired')),
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_raids (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      boss_id TEXT NOT NULL,
+      boss_name TEXT NOT NULL,
+      boss_title TEXT NOT NULL,
+      boss_series TEXT NOT NULL,
+      boss_character_id TEXT NOT NULL,
+      max_hp INTEGER NOT NULL CHECK (max_hp > 0),
+      current_hp INTEGER NOT NULL CHECK (current_hp >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'defeated', 'expired')),
+      spawned_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      defeated_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_raid_damage (
+      raid_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      total_damage INTEGER NOT NULL DEFAULT 0 CHECK (total_damage >= 0),
+      strikes_count INTEGER NOT NULL DEFAULT 0 CHECK (strikes_count >= 0),
+      last_strike_at INTEGER NOT NULL DEFAULT 0,
+      claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1)),
+      claimed_reward_json TEXT,
+      PRIMARY KEY (raid_id, user_id),
+      FOREIGN KEY (raid_id) REFERENCES guild_raids(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS clans (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      tag TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      crest_emblem TEXT NOT NULL DEFAULT 'kamon_pine',
+      leader_id TEXT NOT NULL,
+      level INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1 AND level <= 5),
+      treasury_gold INTEGER NOT NULL DEFAULT 0 CHECK (treasury_gold >= 0),
+      treasury_ink INTEGER NOT NULL DEFAULT 0 CHECK (treasury_ink >= 0),
+      weekly_drops INTEGER NOT NULL DEFAULT 0 CHECK (weekly_drops >= 0),
+      week_key TEXT NOT NULL,
+      upkeep_paid_until INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS clan_members (
+      clan_id TEXT NOT NULL,
+      user_id TEXT NOT NULL UNIQUE,
+      role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('leader', 'officer', 'member')),
+      contributed_gold INTEGER NOT NULL DEFAULT 0 CHECK (contributed_gold >= 0),
+      contributed_ink INTEGER NOT NULL DEFAULT 0 CHECK (contributed_ink >= 0),
+      weekly_drops INTEGER NOT NULL DEFAULT 0 CHECK (weekly_drops >= 0),
+      week_key TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (clan_id, user_id),
+      FOREIGN KEY (clan_id) REFERENCES clans(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS card_auctions (
+      id TEXT PRIMARY KEY,
+      card_code TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      start_price INTEGER NOT NULL CHECK (start_price >= 25),
+      listing_fee_burned INTEGER NOT NULL DEFAULT 0 CHECK (listing_fee_burned >= 0),
+      current_bid INTEGER NOT NULL DEFAULT 0 CHECK (current_bid >= 0),
+      highest_bidder_id TEXT,
+      bid_count INTEGER NOT NULL DEFAULT 0 CHECK (bid_count >= 0),
+      overtime_count INTEGER NOT NULL DEFAULT 0 CHECK (overtime_count >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'settled', 'expired', 'cancelled')),
+      created_at INTEGER NOT NULL,
+      ends_at INTEGER NOT NULL,
+      settled_at INTEGER,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE,
+      FOREIGN KEY (seller_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS black_market_slots (
+      id TEXT PRIMARY KEY,
+      cycle_id TEXT NOT NULL,
+      slot_letter TEXT NOT NULL CHECK (slot_letter IN ('A', 'B', 'C', 'D')),
+      slot_label TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      stars INTEGER NOT NULL CHECK (stars >= 1 AND stars <= 5),
+      print_number INTEGER NOT NULL CHECK (print_number >= 1),
+      frame_preset_id TEXT,
+      aura_preset_id TEXT,
+      currency TEXT NOT NULL CHECK (currency IN ('gold', 'gems', 'ink_essence')),
+      min_bid INTEGER NOT NULL CHECK (min_bid > 0),
+      current_bid INTEGER NOT NULL DEFAULT 0 CHECK (current_bid >= 0),
+      highest_bidder_id TEXT,
+      bid_count INTEGER NOT NULL DEFAULT 0 CHECK (bid_count >= 0),
+      overtime_count INTEGER NOT NULL DEFAULT 0 CHECK (overtime_count >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'settled', 'expired')),
+      minted_card_code TEXT,
+      created_at INTEGER NOT NULL,
+      ends_at INTEGER NOT NULL,
+      settled_at INTEGER,
+      UNIQUE (cycle_id, slot_letter)
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_audit_log (
+      id TEXT PRIMARY KEY,
+      actor TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_user_id TEXT NOT NULL,
+      details_json TEXT NOT NULL,
+      reason TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_clan_members_user ON clan_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_card_auctions_status ON card_auctions(status, ends_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_card_auctions_card ON card_auctions(card_code, status);
+    CREATE INDEX IF NOT EXISTS idx_black_market_status ON black_market_slots(status, ends_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_black_market_cycle ON black_market_slots(cycle_id, slot_letter);
+
     CREATE INDEX IF NOT EXISTS idx_relic_rolls_user ON frame_relic_rolls(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_guild_member_xp_rank ON guild_member_xp(guild_id, xp DESC, updated_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_duel_profiles_rating ON duel_profiles(rating DESC, wins DESC);
+    CREATE INDEX IF NOT EXISTS idx_guild_raids_lookup ON guild_raids(guild_id, spawned_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_guild_raid_damage_rank ON guild_raid_damage(raid_id, total_damage DESC);
 
     CREATE INDEX IF NOT EXISTS idx_cards_owner ON cards(owner_id, dropped_at DESC);
     CREATE INDEX IF NOT EXISTS idx_cosmetic_owner ON cosmetic_instances(owner_id, type);

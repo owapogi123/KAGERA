@@ -6,6 +6,11 @@ import {
   getFrameById,
   getMorphById,
 } from "../data/cosmetics";
+import {
+  type GlowCanvasContextLike,
+  composeCardWithOpticalGlow,
+  getCardGlowById,
+} from "./cardGlows";
 import { type ArtCropConfig, CARD_H, CARD_W, computeFullArtFitRect } from "./cardLayout";
 import { isOgCode } from "./codes";
 import {
@@ -1230,10 +1235,24 @@ export function renderPixelCard(
   } = options;
   const morph = getMorphById(card.cosmetics.morph);
 
-  ctx.save();
-  ctx.clearRect(0, 0, CARD_W, CARD_H);
-  traceRoundedRect(ctx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
-  ctx.clip();
+  const opticalGlow = getCardGlowById(card.cosmetics.aura);
+
+  let targetCtx = ctx;
+  let scratchCanvas: HTMLCanvasElement | null = null;
+  if (opticalGlow && typeof document !== "undefined") {
+    scratchCanvas = document.createElement("canvas");
+    scratchCanvas.width = CARD_W;
+    scratchCanvas.height = CARD_H;
+    const sctx = scratchCanvas.getContext("2d");
+    if (sctx) {
+      targetCtx = sctx;
+    }
+  }
+
+  targetCtx.save();
+  targetCtx.clearRect(0, 0, CARD_W, CARD_H);
+  traceRoundedRect(targetCtx, 0, 0, CARD_W, CARD_H, CARD_RADIUS);
+  targetCtx.clip();
 
   if (frameTransition && frameTransition.progress < 1) {
     const env = computeFrameTransitionEnvelope(frameTransition.progress, frameTransition.mode);
@@ -1255,8 +1274,8 @@ export function renderPixelCard(
         rosterArtCrops
       );
       if (fromBase) {
-        ctx.globalAlpha = 1;
-        ctx.drawImage(fromBase, 0, 0);
+        targetCtx.globalAlpha = 1;
+        targetCtx.drawImage(fromBase, 0, 0);
       }
     }
 
@@ -1269,19 +1288,19 @@ export function renderPixelCard(
         rosterArtCrops
       );
       if (toBase) {
-        ctx.globalAlpha = env.frameBlend;
-        ctx.drawImage(toBase, 0, 0);
-        ctx.globalAlpha = 1;
+        targetCtx.globalAlpha = env.frameBlend;
+        targetCtx.drawImage(toBase, 0, 0);
+        targetCtx.globalAlpha = 1;
       }
     }
 
-    drawDynamicSparkleAndRimGlint(ctx, toCard, timeSec);
-    drawRefinedAura(ctx, toCard.cosmetics.aura, morph, timeSec);
+    drawDynamicSparkleAndRimGlint(targetCtx, toCard, timeSec);
+    drawRefinedAura(targetCtx, toCard.cosmetics.aura, morph, timeSec);
 
     const effectFrameId: FrameId =
       frameTransition.mode === "remove" ? frameTransition.fromFrame : frameTransition.toFrame;
     drawFrameTransitionOverlay(
-      ctx as unknown as SharedCanvas2DContext,
+      targetCtx as unknown as SharedCanvas2DContext,
       effectFrameId,
       frameTransition.mode,
       frameTransition.progress
@@ -1295,15 +1314,26 @@ export function renderPixelCard(
       rosterArtCrops
     );
     if (base) {
-      ctx.drawImage(base, 0, 0);
+      targetCtx.drawImage(base, 0, 0);
     }
 
     // Lightweight dynamic overlays: 5★ top glint, #1-#9 gold sparkle, and subtle animated aura
-    drawDynamicSparkleAndRimGlint(ctx, card, timeSec);
-    drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);
+    drawDynamicSparkleAndRimGlint(targetCtx, card, timeSec);
+    drawRefinedAura(targetCtx, card.cosmetics.aura, morph, timeSec);
   }
 
-  ctx.restore();
+  targetCtx.restore();
+
+  if (opticalGlow && scratchCanvas) {
+    composeCardWithOpticalGlow(
+      ctx as unknown as GlowCanvasContextLike,
+      scratchCanvas,
+      opticalGlow,
+      CARD_W,
+      CARD_H,
+      CARD_RADIUS
+    );
+  }
 }
 
 /**

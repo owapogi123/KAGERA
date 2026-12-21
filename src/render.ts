@@ -19,6 +19,11 @@ import {
 } from "./web/engine/cardLayout";
 import { isOgCode } from "./web/engine/codes";
 import {
+  type GlowCanvasContextLike,
+  composeCardWithOpticalGlow,
+  getCardGlowById,
+} from "./web/engine/cardGlows";
+import {
   type FrameTransitionMode,
   computeFrameTransitionEnvelope,
 } from "./web/engine/frameEffects";
@@ -1336,6 +1341,25 @@ export function renderCardToCanvas(options: RenderNodeCardOptions): Canvas {
   drawRefinedAura(ctx, card.cosmetics.aura, morph, timeSec);
 
   ctx.restore();
+
+  // Tiered 3-Layer Optical Card Glow (Common / Legendary / Mythic — exact 600x840 outer bloom)
+  const opticalGlow = getCardGlowById(card.cosmetics.aura);
+  if (opticalGlow) {
+    const glowCanvas = createCanvas(CARD_W, CARD_H);
+    const gctx = glowCanvas.getContext("2d");
+    gctx.imageSmoothingEnabled = true;
+    gctx.imageSmoothingQuality = "high";
+    composeCardWithOpticalGlow(
+      gctx as unknown as GlowCanvasContextLike,
+      canvas,
+      opticalGlow,
+      CARD_W,
+      CARD_H,
+      CARD_RADIUS
+    );
+    return glowCanvas;
+  }
+
   return canvas;
 }
 

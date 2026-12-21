@@ -1,3 +1,6 @@
+import expandedRosterRaw from "./expandedRosterData.json";
+import type { MediaOrigin, PopularityTier } from "../engine/dropRates";
+
 export type BgScene =
   | "void_sky"
   | "moon_shrine"
@@ -34,11 +37,17 @@ export interface CharacterDef {
   portraitUrl: string;
   bgScene: BgScene;
   bgColors: [string, string, string]; // top, mid, accent
+  /** System popularity tier controlling drop-rate weighting (Ultra Popular 5% -> Very Unpopular 36%) */
+  popularityTier?: PopularityTier;
+  /** Media origin across Anime, Manga, Manhwa, Manhua, Studio Ghibli & Comics */
+  mediaOrigin?: MediaOrigin;
+  /** Numeric popularity/favourites signal used for sorting & telemetry */
+  popularityScore?: number;
   /** Optional limited-time event metadata (no stars, no print number, edition date plaque) */
   limitedEdition?: LimitedEditionMeta;
 }
 
-export const CHARACTERS: CharacterDef[] = [
+const CORE_CHARACTERS_BASE: CharacterDef[] = [
   {
     id: "gojo",
     name: "Satoru Gojo",
@@ -252,6 +261,155 @@ export const CHARACTERS: CharacterDef[] = [
   { id: "san", name: "San", shortName: "SAN", series: "Princess Mononoke", portraitUrl: "/portraits/san.png", bgScene: "moon_shrine", bgColors: ["#0B1F1D", "#19423D", "#2DD4BF"] },
 ];
 
+type ExpandedRosterTuple = [
+  string, // id
+  string, // name
+  string, // series
+  MediaOrigin, // mediaOrigin
+  PopularityTier, // popularityTier
+  number, // popularityScore
+  string, // portraitUrl
+];
+
+interface ExpandedRosterPayload {
+  existingPortraitBackfill: Record<string, { img: string; favs: number }>;
+  expanded: ExpandedRosterTuple[];
+}
+
+const EXPANDED_DATA = expandedRosterRaw as unknown as ExpandedRosterPayload;
+
+const CORE_MEDIA_BY_SERIES: Readonly<Record<string, MediaOrigin>> = {
+  "Solo Leveling": "manhwa",
+  "Omniscient Reader's Viewpoint": "manhwa",
+  "Tower of God": "manhwa",
+  Noblesse: "manhwa",
+  "Howl's Moving Castle": "ghibli",
+  "Spirited Away": "ghibli",
+  "Princess Mononoke": "ghibli",
+  Berserk: "manga",
+  Vagabond: "manga",
+};
+
+const CORE_ULTRA_IDS = new Set([
+  "gojo",
+  "frieren",
+  "levi",
+  "makima",
+  "toji",
+  "killua",
+  "sukuna",
+  "jinwoo",
+  "yuta",
+  "zerotwo",
+  "denji",
+  "guts",
+  "luffy",
+  "zoro",
+  "itachi",
+  "kakashi",
+  "eren",
+  "mikasa",
+  "light",
+  "lawliet",
+  "lelouch",
+  "kaneki",
+  "ichigo",
+  "aizen",
+  "tanjiro",
+  "gon",
+  "kurapika",
+  "hisoka",
+  "dokja",
+  "violet",
+  "howl",
+  "haku",
+  "musashi",
+  "alucard",
+  "gilgamesh",
+  "mob",
+]);
+
+const MEDIA_PALETTES: Readonly<Record<MediaOrigin, Array<{ scene: BgScene; colors: [string, string, string] }>>> = {
+  anime: [
+    { scene: "void_sky", colors: ["#0E1630", "#1E3060", "#42E8FF"] },
+    { scene: "crimson_domain", colors: ["#21080E", "#4D111C", "#FF4A4A"] },
+    { scene: "indigo_mist", colors: ["#13162B", "#262D54", "#6CE0E8"] },
+    { scene: "cherry_dusk", colors: ["#26101B", "#52203A", "#F9A8D4"] },
+  ],
+  manga: [
+    { scene: "eclipse_cliff", colors: ["#1C0A0E", "#421418", "#E0513A"] },
+    { scene: "wall_dusk", colors: ["#18181B", "#323338", "#D4D4D8"] },
+    { scene: "blood_moon", colors: ["#1F090E", "#4A121C", "#EF4444"] },
+  ],
+  manhwa: [
+    { scene: "shadow_dungeon", colors: ["#110E24", "#251E4A", "#8C5EFF"] },
+    { scene: "storm_grid", colors: ["#0B1530", "#18326B", "#60A5FA"] },
+    { scene: "moon_shrine", colors: ["#0D1A26", "#1D3652", "#38BDF8"] },
+  ],
+  manhua: [
+    { scene: "moon_shrine", colors: ["#0F1A24", "#1E3B4A", "#5EFCE8"] },
+    { scene: "sunset_city", colors: ["#26150E", "#522E19", "#F5C84C"] },
+    { scene: "starry_meadow", colors: ["#0E2418", "#1E4D32", "#4ADE80"] },
+  ],
+  comics: [
+    { scene: "sunset_city", colors: ["#290F12", "#5C1E24", "#FACC15"] },
+    { scene: "storm_grid", colors: ["#0D1833", "#1A3263", "#60A5FA"] },
+    { scene: "crimson_domain", colors: ["#1C060A", "#4A0E17", "#E11D48"] },
+    { scene: "wall_dusk", colors: ["#181B24", "#2F3647", "#94A3B8"] },
+  ],
+  ghibli: [
+    { scene: "starry_meadow", colors: ["#14203B", "#263B5E", "#7BE8B4"] },
+    { scene: "moon_shrine", colors: ["#0B1F1D", "#19423D", "#2DD4BF"] },
+  ],
+};
+
+function hashSlug(slug: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i += 1) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function hydrateCoreCharacter(ch: CharacterDef): CharacterDef {
+  const backfill = EXPANDED_DATA.existingPortraitBackfill?.[ch.id];
+  const portraitUrl = ch.portraitUrl || backfill?.img || "";
+  const mediaOrigin: MediaOrigin = CORE_MEDIA_BY_SERIES[ch.series] ?? "anime";
+  const favs = backfill?.favs ?? (CORE_ULTRA_IDS.has(ch.id) ? 24_000 : 5_500);
+  const popularityTier: PopularityTier = CORE_ULTRA_IDS.has(ch.id) ? "ultra_popular" : "popular";
+  return {
+    ...ch,
+    portraitUrl,
+    mediaOrigin,
+    popularityTier,
+    popularityScore: favs,
+  };
+}
+
+function hydrateExpandedCharacter(row: ExpandedRosterTuple): CharacterDef {
+  const [id, name, series, mediaOrigin, popularityTier, popularityScore, portraitUrl] = row;
+  const palettes = MEDIA_PALETTES[mediaOrigin] ?? MEDIA_PALETTES.anime;
+  const pal = palettes[hashSlug(id) % palettes.length];
+  return {
+    id,
+    name,
+    shortName: name.toUpperCase().slice(0, 22),
+    series,
+    portraitUrl,
+    bgScene: pal.scene,
+    bgColors: pal.colors,
+    mediaOrigin,
+    popularityTier,
+    popularityScore,
+  };
+}
+
+export const CHARACTERS: CharacterDef[] = [
+  ...CORE_CHARACTERS_BASE.map(hydrateCoreCharacter),
+  ...(EXPANDED_DATA.expanded ?? []).map(hydrateExpandedCharacter),
+];
+
 export const SOVEREIGN_RELIQUARY_CHARACTER_IDS = [
   "ciel",
   "vanitas",
@@ -311,8 +469,43 @@ export const LIMITED_CHARACTERS: CharacterDef[] = [
 
 export const ALL_CHARACTERS: CharacterDef[] = [...CHARACTERS, ...LIMITED_CHARACTERS];
 
+const CHARACTER_BY_ID = new Map<string, CharacterDef>(
+  ALL_CHARACTERS.map((c) => [c.id, c])
+);
+
 export function getCharacterById(id: string): CharacterDef {
-  return ALL_CHARACTERS.find((c) => c.id === id) ?? CHARACTERS[0];
+  return CHARACTER_BY_ID.get(id) ?? CHARACTERS[0];
+}
+
+export function getRosterBreakdownByTier(): Record<PopularityTier, number> {
+  const counts: Record<PopularityTier, number> = {
+    ultra_popular: 0,
+    popular: 0,
+    moderate: 0,
+    unpopular: 0,
+    very_unpopular: 0,
+  };
+  for (const ch of CHARACTERS) {
+    const t: PopularityTier = ch.popularityTier ?? "moderate";
+    counts[t] += 1;
+  }
+  return counts;
+}
+
+export function getRosterBreakdownByMedia(): Record<MediaOrigin, number> {
+  const counts: Record<MediaOrigin, number> = {
+    anime: 0,
+    manga: 0,
+    manhwa: 0,
+    manhua: 0,
+    comics: 0,
+    ghibli: 0,
+  };
+  for (const ch of CHARACTERS) {
+    const m: MediaOrigin = ch.mediaOrigin ?? "anime";
+    counts[m] += 1;
+  }
+  return counts;
 }
 
 export function getLimitedCharacterById(id: string): CharacterDef | null {

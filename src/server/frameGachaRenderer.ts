@@ -1,4 +1,4 @@
-import { type Image, type SKRSContext2D, createCanvas, loadImage } from "@napi-rs/canvas";
+import { type Canvas, type Image, type SKRSContext2D, createCanvas, loadImage } from "@napi-rs/canvas";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +23,130 @@ export const RELIC_REVEAL_GIF_H = 500;
 const relicIconCache = new Map<FrameRelicId, Image | null>();
 const frameOverlayCache = new Map<string, Image | null>();
 let cachedShopShowcaseGif: Buffer | null = null;
+
+// ===========================================================================
+// PRE-BAKED PERIODIC 128×128 FLUID TURBULENCE TABLES (100% SEAMLESS LOOP)
+// ===========================================================================
+
+const TILE_SIZE = 128;
+const TILE_MASK = TILE_SIZE - 1;
+
+function hash2D(ix: number, iy: number, seed: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function periodicValueNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period;
+  const y = v * period;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  // Quintic smoothstep for zero grid crease artifacts
+  const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+
+  const ix0 = ((x0 % period) + period) % period;
+  const iy0 = ((y0 % period) + period) % period;
+  const ix1 = (ix0 + 1) % period;
+  const iy1 = (iy0 + 1) % period;
+
+  const n00 = hash2D(ix0, iy0, seed);
+  const n10 = hash2D(ix1, iy0, seed);
+  const n01 = hash2D(ix0, iy1, seed);
+  const n11 = hash2D(ix1, iy1, seed);
+
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function buildPeriodicTile(
+  octaves: Array<{ period: number; weight: number; seed: number; ridged?: boolean }>
+): Float32Array {
+  const out = new Float32Array(TILE_SIZE * TILE_SIZE);
+  let totalWeight = 0;
+  for (const o of octaves) totalWeight += o.weight;
+
+  for (let y = 0; y < TILE_SIZE; y++) {
+    const v = y / TILE_SIZE;
+    for (let x = 0; x < TILE_SIZE; x++) {
+      const u = x / TILE_SIZE;
+      let sum = 0;
+      for (const o of octaves) {
+        let n = periodicValueNoise(u, v, o.period, o.seed);
+        if (o.ridged) {
+          n = 1 - Math.abs(n * 2 - 1);
+          n = n * n;
+        }
+        sum += n * o.weight;
+      }
+      out[y * TILE_SIZE + x] = sum / totalWeight;
+    }
+  }
+  return out;
+}
+
+// 1) Broad rolling fluid displacement field
+const FLOW_TILE_X = buildPeriodicTile([
+  { period: 4, weight: 0.55, seed: 11 },
+  { period: 8, weight: 0.30, seed: 23 },
+  { period: 16, weight: 0.15, seed: 37 },
+]);
+const FLOW_TILE_Y = buildPeriodicTile([
+  { period: 4, weight: 0.55, seed: 53 },
+  { period: 8, weight: 0.30, seed: 71 },
+  { period: 16, weight: 0.15, seed: 89 },
+]);
+// 2) Tall jagged anime flame tongues (higher frequency for distinct licking fire spires!)
+const FLAME_TILE = buildPeriodicTile([
+  { period: 8, weight: 0.44, seed: 101 },
+  { period: 16, weight: 0.36, seed: 131 },
+  { period: 32, weight: 0.20, seed: 173 },
+]);
+// 3) Sharp ridged liquid-ink shadow veins (carves dramatic pitch-black fire tongues inside blazing crimson!)
+const INK_RIDGE_TILE = buildPeriodicTile([
+  { period: 8, weight: 0.48, seed: 211, ridged: true },
+  { period: 16, weight: 0.34, seed: 241, ridged: true },
+  { period: 32, weight: 0.18, seed: 277, ridged: true },
+]);
+
+function sampleTile(tile: Float32Array, x: number, y: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const ix0 = x0 & TILE_MASK;
+  const iy0 = y0 & TILE_MASK;
+  const ix1 = (ix0 + 1) & TILE_MASK;
+  const iy1 = (iy0 + 1) & TILE_MASK;
+
+  const row0 = iy0 << 7;
+  const row1 = iy1 << 7;
+  const a = tile[row0 + ix0];
+  const b = tile[row0 + ix1];
+  const c = tile[row1 + ix0];
+  const d = tile[row1 + ix1];
+  const top = a + (b - a) * fx;
+  const bot = c + (d - c) * fx;
+  return top + (bot - top) * fy;
+}
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+// ===========================================================================
+// ASSET LOADING HELPERS
+// ===========================================================================
 
 async function loadPublicRelicIcon(relicId: FrameRelicId): Promise<Image | null> {
   if (relicIconCache.has(relicId)) return relicIconCache.get(relicId) ?? null;
@@ -69,120 +193,30 @@ function roundRect(ctx: SKRSContext2D, x: number, y: number, w: number, h: numbe
   ctx.closePath();
 }
 
-function drawGoldLeafFlake(
+function drawFourPointSpark(
   ctx: SKRSContext2D,
   x: number,
   y: number,
-  size: number,
-  angle: number,
-  alpha: number,
-  fill = "#C99E44"
-) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.moveTo(-size * 0.65, -size * 0.35);
-  ctx.lineTo(size * 0.55, -size * 0.52);
-  ctx.lineTo(size * 0.72, size * 0.42);
-  ctx.lineTo(-size * 0.48, size * 0.58);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawInkPetal(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  size: number,
-  angle: number,
-  fill: string,
-  stroke: string,
+  r: number,
+  color: string,
   alpha: number
 ) {
+  if (alpha <= 0.02 || r <= 0.4) return;
   ctx.save();
   ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.globalAlpha = clamp01(alpha);
+  ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(0, -size);
-  ctx.bezierCurveTo(size * 0.58, -size * 0.32, size * 0.46, size * 0.55, 0, size);
-  ctx.bezierCurveTo(-size * 0.32, size * 0.42, -size * 0.44, -size * 0.32, 0, -size);
+  ctx.moveTo(0, -r);
+  ctx.quadraticCurveTo(r * 0.16, -r * 0.16, r, 0);
+  ctx.quadraticCurveTo(r * 0.16, r * 0.16, 0, r);
+  ctx.quadraticCurveTo(-r * 0.16, r * 0.16, -r, 0);
+  ctx.quadraticCurveTo(-r * 0.16, -r * 0.16, 0, -r);
   ctx.closePath();
-  ctx.fillStyle = fill;
   ctx.fill();
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 0.75;
-  ctx.stroke();
   ctx.restore();
 }
 
-function drawBrushArcStroke(
-  ctx: SKRSContext2D,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-  startAng: number,
-  endAng: number,
-  color: string,
-  maxWidth: number
-) {
-  const segs = 44;
-  ctx.save();
-  ctx.lineCap = "round";
-  for (let i = 0; i < segs; i++) {
-    const t0 = i / segs;
-    const t1 = (i + 1) / segs;
-    const a0 = startAng + (endAng - startAng) * t0;
-    const a1 = startAng + (endAng - startAng) * t1;
-    const taper = Math.sin(((t0 + t1) / 2) * Math.PI);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(0.5, maxWidth * taper);
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a0) * rx, cy + Math.sin(a0) * ry);
-    ctx.lineTo(cx + Math.cos(a1) * rx, cy + Math.sin(a1) * ry);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/**
- * Draws organic handmade Japanese washi paper fibers & faint sumi paper specks inside a card.
- */
-function drawWashiTexture(ctx: SKRSContext2D, x: number, y: number, w: number, h: number, seed: number) {
-  ctx.save();
-  // Subtle deckle fiber lines
-  ctx.strokeStyle = "rgba(88, 74, 54, 0.055)";
-  ctx.lineWidth = 0.8;
-  for (let i = 0; i < 26; i++) {
-    const h1 = ((Math.sin((i + seed * 31) * 12.9898) * 43758.5453) % 1 + 1) % 1;
-    const h2 = ((Math.sin((i + seed * 17) * 78.233) * 19341.213) % 1 + 1) % 1;
-    const fx = x + h1 * w;
-    const fy = y + h2 * h;
-    const len = 10 + (i % 5) * 6;
-    const ang = (h1 - 0.5) * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(fx, fy);
-    ctx.lineTo(fx + Math.cos(ang) * len, fy + Math.sin(ang) * len);
-    ctx.stroke();
-  }
-  // Tiny handmade washi mineral flecks
-  ctx.fillStyle = "rgba(42, 34, 24, 0.065)";
-  for (let i = 0; i < 18; i++) {
-    const h1 = ((Math.sin((i + seed * 53) * 41.23) * 24634.6345) % 1 + 1) % 1;
-    const h2 = ((Math.sin((i + seed * 29) * 93.17) * 15731.743) % 1 + 1) % 1;
-    ctx.fillRect(x + h1 * w, y + h2 * h, 1.3, 1.3);
-  }
-  ctx.restore();
-}
-
-/**
- * Computes a point traveling clockwise around a sharp woodblock scroll border at progress u in [0, 1).
- */
 function rectPerimeterPoint(
   x: number,
   y: number,
@@ -202,7 +236,7 @@ function rectPerimeterPoint(
   return { px: x, py: y + h - dist };
 }
 
-function drawBrushBorderTraveler(
+function drawBorderTraveler(
   ctx: SKRSContext2D,
   x: number,
   y: number,
@@ -210,16 +244,16 @@ function drawBrushBorderTraveler(
   h: number,
   u: number,
   colorRgb: string,
-  tailLen = 0.14
+  tailLen = 0.16
 ) {
   ctx.save();
-  const steps = 14;
+  const steps = 16;
   for (let s = 0; s < steps; s++) {
     const p0 = rectPerimeterPoint(x, y, w, h, u - (s / steps) * tailLen);
     const p1 = rectPerimeterPoint(x, y, w, h, u - ((s + 1) / steps) * tailLen);
-    const alpha = Math.pow(1 - s / steps, 1.7) * 0.88;
+    const alpha = Math.pow(1 - s / steps, 1.65) * 0.92;
     ctx.strokeStyle = `rgba(${colorRgb}, ${alpha.toFixed(3)})`;
-    ctx.lineWidth = 2.8 * (1 - s / steps) + 0.5;
+    ctx.lineWidth = 2.6 * (1 - s / steps) + 0.5;
     ctx.beginPath();
     ctx.moveTo(p0.px, p0.py);
     ctx.lineTo(p1.px, p1.py);
@@ -228,252 +262,373 @@ function drawBrushBorderTraveler(
   ctx.restore();
 }
 
+function drawBookCoverShimmer(
+  ctx: SKRSContext2D,
+  bw: number,
+  bh: number,
+  phase01: number,
+  tintRgba: string
+) {
+  ctx.save();
+  roundRect(ctx, -bw * 0.37, -bh * 0.42, bw * 0.74, bh * 0.84, 6);
+  ctx.clip();
+  ctx.globalCompositeOperation = "lighter";
+  const sweep = -1.2 + phase01 * 2.4;
+  const sx = sweep * bw;
+  const g = ctx.createLinearGradient(sx - 34, -bh * 0.5, sx + 34, bh * 0.5);
+  g.addColorStop(0, "rgba(255,255,255,0)");
+  g.addColorStop(0.5, tintRgba);
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+  ctx.restore();
+}
+
 // ===========================================================================
-// BESPOKE SUMI-E INK WASH PER-RELIC LIVING ANIMATIONS (ZERO AI NEON SLOP!)
+// FLUID SAKUGA ANIME AURA VFX SHADER (COMMON · LEGENDARY · MYTHIC)
+// Directly replicates Black Clover's billowing organic ink-and-fire anime aura!
+// ===========================================================================
+
+const AURA_BUF_W = 156;
+const AURA_BUF_H = 156;
+
+interface SakugaBufferPool {
+  backCanvas: Canvas;
+  backCtx: SKRSContext2D;
+  backImg: ReturnType<SKRSContext2D["createImageData"]>;
+  frontCanvas: Canvas;
+  frontCtx: SKRSContext2D;
+  frontImg: ReturnType<SKRSContext2D["createImageData"]>;
+}
+
+function createSakugaBufferPool(): SakugaBufferPool {
+  const backCanvas = createCanvas(AURA_BUF_W, AURA_BUF_H);
+  const backCtx = backCanvas.getContext("2d");
+  const backImg = backCtx.createImageData(AURA_BUF_W, AURA_BUF_H);
+
+  const frontCanvas = createCanvas(AURA_BUF_W, AURA_BUF_H);
+  const frontCtx = frontCanvas.getContext("2d");
+  const frontImg = frontCtx.createImageData(AURA_BUF_W, AURA_BUF_H);
+
+  return { backCanvas, backCtx, backImg, frontCanvas, frontCtx, frontImg };
+}
+
+/**
+ * Generates BOTH the roaring behind-book sakuga flame-aura AND the subtle foreground
+ * edge-licking flame tendrils in a single high-speed typed-array pass (zero GC churn!).
+ */
+function renderSakugaFluidAura(
+  pool: SakugaBufferPool,
+  relicId: FrameRelicId,
+  phase01: number,
+  floatNormY: number,
+  intensity = 1
+): void {
+  const backData = pool.backImg.data;
+  const frontData = pool.frontImg.data;
+  const W = AURA_BUF_W;
+  const H = AURA_BUF_H;
+  const tau = phase01 * Math.PI * 2;
+  const surge = 0.5 + 0.5 * Math.sin(tau);
+
+  // Book normalized half-size inside the aura stage (matches 2D/2.5D cover footprint)
+  const bookHalfW = 0.245;
+  const bookHalfH = 0.365;
+
+  // Seamless integer-period upward scrolling speeds (100% mathematically seamless loop!)
+  const tSlow = phase01 * TILE_SIZE * 1;
+  const tFast = phase01 * TILE_SIZE * (relicId === "relic_common" ? 2 : 3);
+  const tDetail = phase01 * TILE_SIZE * 2;
+  const swayX = Math.sin(tau) * 4.5;
+
+  for (let py = 0; py < H; py++) {
+    const ny = (py / (H - 1)) * 2 - 1; // -1 (top) .. +1 (bottom)
+    const relY = ny - floatNormY;
+
+    // Dramatic upward flame lift + pointed-tip taper so top flame spires never flat-clip at the chamber roof!
+    const upwardFactor = clamp01((0.55 - relY) / 1.45);
+    const edgeFadeY = ny < 0 ? smoothstep(0.97, 0.62, -ny) : smoothstep(0.98, 0.76, ny);
+
+    for (let px = 0; px < W; px++) {
+      const idx = (py * W + px) << 2;
+      const nx = (px / (W - 1)) * 2 - 1;
+      const edgeFadeX = smoothstep(1.0, 0.78, Math.abs(nx));
+      const chamberMask = edgeFadeX * edgeFadeY;
+
+      if (chamberMask <= 0.005) {
+        backData[idx + 3] = 0;
+        frontData[idx + 3] = 0;
+        continue;
+      }
+
+      // Signed distance to the floating Grimoire rectangle
+      const dx = Math.abs(nx) - bookHalfW;
+      const dy = Math.abs(relY) - bookHalfH;
+      const outX = dx > 0 ? dx : 0;
+      const outY = dy > 0 ? dy : 0;
+      // Stretch upward vertical distance so flame tongues erupt tall above the grimoire (like Image 2!)
+      const topStretch = relY < -bookHalfH ? 1.72 : relY < 0.1 ? 1.24 : 0.92;
+      const distOut = Math.hypot(outX * 1.05, outY / topStretch);
+
+      const edgeProxInside = Math.min(Math.abs(dx), Math.abs(dy));
+      const isInsideBook = dx < 0 && dy < 0;
+
+      // ANISOTROPIC SAKUGA FLAME UVs:
+      // High horizontal frequency + stretched vertical axis = TALL, SHARP, SEPARATED FLAME TONGUES!
+      let uBase = (nx * 0.5 + 0.5) * TILE_SIZE;
+      let vBase = (ny * 0.5 + 0.5) * TILE_SIZE;
+
+      if (relicId === "relic_legendary") {
+        // Spiraling upward wind-spirit flame spires!
+        uBase = uBase * 1.75 - ny * 22 + Math.sin(ny * 3.4 + tau) * 6.5;
+        vBase = vBase * 0.58;
+      } else if (relicId === "relic_mythic") {
+        // Violent narrow vertical Anti-Magic flame & black-ink spires (exact Image 2 anatomy!)
+        uBase = uBase * 1.92 + swayX * 0.45;
+        vBase = vBase * 0.54;
+      } else {
+        // Graceful slender golden mana wisps rising off the Common tome
+        uBase = uBase * 1.55 + swayX * 0.3;
+        vBase = vBase * 0.68;
+      }
+
+      // Double domain-warped curl advection (organic anime licking tips & tearing smoke!)
+      const qx = sampleTile(FLOW_TILE_X, uBase * 0.62, vBase * 0.95 + tSlow) - 0.5;
+      const qy = sampleTile(FLOW_TILE_Y, uBase * 0.62 + 41, vBase * 0.95 + tSlow + 23) - 0.5;
+
+      const warpX = relicId === "relic_mythic" ? 36 : relicId === "relic_legendary" ? 32 : 18;
+      const warpY = relicId === "relic_mythic" ? 26 : relicId === "relic_legendary" ? 24 : 14;
+      const wu = uBase + qx * warpX;
+      const wv = vBase + qy * warpY;
+
+      // Multi-scale vertical flame tongues
+      const f1 = sampleTile(FLAME_TILE, wu * 0.95, wv * 0.90 + tFast);
+      const f2 = sampleTile(FLAME_TILE, wu * 1.65 - qy * 20, wv * 1.25 + tDetail + 53);
+      const flameSpike = clamp01(f1 * 0.62 + f2 * 0.38);
+
+      // Sharp ridged dark-ink core veins (creates Image 2's pitch-black liquid fire tongues!)
+      const ink1 = sampleTile(INK_RIDGE_TILE, wu * 0.95 + qy * 16, wv * 0.85 + tFast + 31);
+      const ink2 = sampleTile(INK_RIDGE_TILE, wu * 1.55 - qx * 18, wv * 1.15 + tDetail + 71);
+      const inkCore = clamp01(ink1 * 0.65 + ink2 * 0.35);
+
+      if (relicId === "relic_mythic") {
+        // =================================================================
+        // MYTHIC — ASTA'S FIVE-LEAF ANTI-MAGIC INFERNO (EXACT IMAGE 2!)
+        // Violent rising pitch-black ink-flames rimmed in searing blood-crimson!
+        // =================================================================
+        // Warped flame-spire distance: high flameSpike shoots tall jagged spears far outward;
+        // low flameSpike carves deep dark canyons right back toward the book!
+        const spireReach = (0.14 + Math.pow(flameSpike, 1.45) * (0.46 + 0.24 * upwardFactor)) * (0.94 + 0.08 * surge) * intensity;
+        const energy = clamp01((1.0 - distOut / Math.max(0.08, spireReach)) * chamberMask);
+
+        // Glowing luminous crimson-rose energy mist pooling right at the bottom base (Image 2 floor glow!)
+        const bottomGlow =
+          smoothstep(0.28, 0.88, ny) *
+          smoothstep(0.92, 0.14, Math.abs(nx)) *
+          (0.35 + 0.65 * f1) *
+          chamberMask;
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+
+        if (energy > 0.06) {
+          // Outer smoldering dark crimson -> blazing scarlet-red fire rim (TRUE crimson, NOT bubblegum pink!)
+          const fireBand = smoothstep(0.06, 0.42, energy);
+          const hotEdge = Math.exp(-Math.pow((energy - 0.30) / 0.11, 2));
+
+          r = 95 + 160 * fireBand;
+          g = 2 + 16 * fireBand + 34 * hotEdge;
+          b = 8 + 20 * fireBand + 26 * hotEdge;
+
+          // SIGNATURE IMAGE 2 PITCH-BLACK LIQUID ANTI-MAGIC FLAMES!
+          // Wide, bold pitch-black vertical flame columns & tearing black shadows INSIDE the blazing crimson!
+          const blackTongue =
+            smoothstep(0.36, 0.62, inkCore * 0.72 + (1 - f2) * 0.38) *
+            smoothstep(0.18, 0.56, energy);
+          // Even deep near the upper/side billows, preserve dramatic black smoke silhouettes outlined in red!
+          const upperBlackSmoke =
+            smoothstep(0.32, 0.68, f1) *
+            smoothstep(0.24, 0.66, energy) *
+            (0.45 + 0.55 * upwardFactor) *
+            smoothstep(0.38, 0.64, ink1);
+          const totalInk = clamp01(Math.max(blackTongue, upperBlackSmoke) * 1.15);
+
+          r = r * (1 - totalInk * 0.97) + 5 * totalInk;
+          g = g * (1 - totalInk * 0.99) + 1 * totalInk;
+          b = b * (1 - totalInk * 0.96) + 4 * totalInk;
+
+          // Searing scarlet-crimson core ignition tightly hugging the book's edge (making the book blaze!)
+          const bookRim = Math.exp(-(distOut * distOut) / 0.0045) * (0.6 + 0.4 * f2);
+          r = Math.min(255, r + bookRim * 245);
+          g = Math.min(255, g + bookRim * 28);
+          b = Math.min(255, b + bookRim * 36);
+
+          // Razor-crisp anime cel crimson edge along the outer perimeter of the black tongues
+          const celRim = Math.exp(-Math.pow((totalInk - 0.52) / 0.14, 2)) * smoothstep(0.18, 0.5, energy);
+          r = Math.min(255, r + celRim * 210);
+          g = Math.min(255, g + celRim * 14);
+          b = Math.min(255, b + celRim * 24);
+
+          a = clamp01(smoothstep(0.06, 0.24, energy) * 0.98);
+        }
+
+        if (bottomGlow > 0.04) {
+          const bm = bottomGlow * 0.52;
+          r = Math.min(255, r + bm * 238);
+          g = Math.min(255, g + bm * 28);
+          b = Math.min(255, b + bm * 74);
+          a = Math.min(1, a + bm * 0.58);
+        }
+
+        backData[idx] = r | 0;
+        backData[idx + 1] = g | 0;
+        backData[idx + 2] = b | 0;
+        backData[idx + 3] = (a * 255) | 0;
+
+        // FOREGROUND EDGE-LICK PASS: jagged black-and-crimson fire licks curling over ONLY the outer border of the book!
+        const cloverSafe = smoothstep(0.19, 0.33, Math.hypot(nx, relY + 0.02));
+        const edgeBand = isInsideBook
+          ? smoothstep(0.105, 0.0, edgeProxInside) * cloverSafe
+          : smoothstep(0.15, 0.0, distOut);
+        const fgTongue = smoothstep(0.54, 0.78, flameSpike * 0.65 + inkCore * 0.50) * edgeBand * chamberMask;
+        if (fgTongue > 0.06) {
+          const isBlackCore = inkCore > 0.52;
+          frontData[idx] = isBlackCore ? 8 : 255;
+          frontData[idx + 1] = isBlackCore ? 1 : 22;
+          frontData[idx + 2] = isBlackCore ? 4 : 38;
+          frontData[idx + 3] = (clamp01(fgTongue * (isBlackCore ? 0.92 : 0.76)) * 255) | 0;
+        } else {
+          frontData[idx + 3] = 0;
+        }
+      } else if (relicId === "relic_legendary") {
+        // =================================================================
+        // LEGENDARY — YUNO'S FOUR-LEAF EMERALD WIND SPIRIT SAKUGA AURA!
+        // Tall, jagged, spiraling emerald-jade & solar-gold anime wind flames!
+        // =================================================================
+        const spireReach = (0.12 + Math.pow(flameSpike, 1.48) * (0.42 + 0.22 * upwardFactor)) * (0.94 + 0.08 * surge) * intensity;
+        const energy = clamp01((1.0 - distOut / Math.max(0.08, spireReach)) * chamberMask);
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+
+        if (energy > 0.07) {
+          const mid = smoothstep(0.07, 0.48, energy);
+          const hot = smoothstep(0.52, 0.94, energy);
+
+          // Deep viridian -> electric emerald -> incandescent chartreuse-gold crests!
+          r = 4 + 54 * mid + 184 * hot;
+          g = 68 + 168 * mid + 19 * hot;
+          b = 34 + 86 * mid + 72 * hot;
+
+          // Deep forest-emerald dark wind pockets carved INSIDE the emerald flames (same anime cel depth as Image 2!)
+          const darkWind =
+            smoothstep(0.42, 0.68, inkCore * 0.75 + (1 - f2) * 0.35) *
+            smoothstep(0.20, 0.62, energy);
+          r = r * (1 - darkWind * 0.88) + 2 * darkWind;
+          g = g * (1 - darkWind * 0.78) + 34 * darkWind;
+          b = b * (1 - darkWind * 0.80) + 18 * darkWind;
+
+          // Razor-bright gold-emerald cel rim outlining the dark wind currents
+          const celRim = Math.exp(-Math.pow((darkWind - 0.48) / 0.14, 2)) * smoothstep(0.18, 0.55, energy);
+          r = Math.min(255, r + celRim * 145);
+          g = Math.min(255, g + celRim * 225);
+          b = Math.min(255, b + celRim * 110);
+
+          // Hot emerald-gold ignition hugging the Four-Leaf Grimoire's outer rim
+          const bookRim = Math.exp(-(distOut * distOut) / 0.0045) * (0.55 + 0.45 * f2);
+          r = Math.min(255, r + bookRim * 165);
+          g = Math.min(255, g + bookRim * 245);
+          b = Math.min(255, b + bookRim * 112);
+
+          a = clamp01(smoothstep(0.07, 0.26, energy) * 0.96);
+        }
+
+        const bottomGlow =
+          smoothstep(0.32, 0.9, ny) *
+          smoothstep(0.92, 0.16, Math.abs(nx)) *
+          (0.35 + 0.65 * f1) *
+          chamberMask;
+        if (bottomGlow > 0.05) {
+          const bm = bottomGlow * 0.38;
+          r = Math.min(255, r + bm * 124);
+          g = Math.min(255, g + bm * 245);
+          b = Math.min(255, b + bm * 148);
+          a = Math.min(1, a + bm * 0.46);
+        }
+
+        backData[idx] = r | 0;
+        backData[idx + 1] = g | 0;
+        backData[idx + 2] = b | 0;
+        backData[idx + 3] = (a * 255) | 0;
+
+        // Subtle foreground emerald-gold wind wisps licking ONLY the outer border (Four-Leaf Clover 100% untouched!)
+        const cloverSafe = smoothstep(0.20, 0.34, Math.hypot(nx, relY));
+        const edgeBand = isInsideBook
+          ? smoothstep(0.09, 0.0, edgeProxInside) * cloverSafe
+          : smoothstep(0.14, 0.0, distOut);
+        const fgWind = smoothstep(0.58, 0.82, flameSpike * 0.72 + inkCore * 0.36) * edgeBand * chamberMask;
+        if (fgWind > 0.07) {
+          frontData[idx] = 178;
+          frontData[idx + 1] = 255;
+          frontData[idx + 2] = 186;
+          frontData[idx + 3] = (clamp01(fgWind * 0.68) * 255) | 0;
+        } else {
+          frontData[idx + 3] = 0;
+        }
+      } else {
+        // =================================================================
+        // COMMON — TWIN-CRESCENT GOLD GRIMOIRE (REFINED RISING GOLD WISPS!)
+        // =================================================================
+        const spireReach = (0.07 + Math.pow(flameSpike, 1.55) * (0.24 + 0.14 * upwardFactor)) * (0.95 + 0.06 * surge) * intensity;
+        const energy = clamp01((1.0 - distOut / Math.max(0.06, spireReach)) * chamberMask);
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+
+        if (energy > 0.09) {
+          const mid = smoothstep(0.09, 0.56, energy);
+          const hot = smoothstep(0.58, 0.95, energy);
+          r = 138 + 104 * mid + 13 * hot;
+          g = 86 + 104 * mid + 46 * hot;
+          b = 20 + 48 * mid + 88 * hot;
+          a = clamp01(smoothstep(0.09, 0.36, energy) * 0.80);
+        }
+
+        backData[idx] = r | 0;
+        backData[idx + 1] = g | 0;
+        backData[idx + 2] = b | 0;
+        backData[idx + 3] = (a * 255) | 0;
+        frontData[idx + 3] = 0;
+      }
+    }
+  }
+
+  pool.backCtx.putImageData(pool.backImg, 0, 0);
+  pool.frontCtx.putImageData(pool.frontImg, 0, 0);
+}
+
+// ===========================================================================
+// BLACK CLOVER 2D/2.5D GRIMOIRE SAKUGA STAGE CHOREOGRAPHY
 // ===========================================================================
 
 interface RelicStageGeometry {
   cx: number;
   cy: number;
+  stageW: number;
+  stageH: number;
   iconSize: number;
 }
 
-/**
- * 1) COMMON — SUMI-E ASTRAL ORRERY (墨円相)
- * Living Motion: Calligraphic rotating sumi-ink & indigo brush arcs sweeping behind & in front,
- * 3 fluttering hand-inked paper ofuda talismans gliding in 3D elliptical orbit,
- * gentle indigo ai-zome ink-wash compass breath, rising ink droplets & gold-leaf flecks.
- */
-function drawSumieCommonStage(
+function drawSakugaGrimoireStage(
   ctx: SKRSContext2D,
-  icon: Image | null,
-  g: RelicStageGeometry,
-  phase01: number,
-  intensity = 1
-) {
-  const tau = phase01 * Math.PI * 2;
-  const breath = 0.5 + 0.5 * Math.sin(tau);
-  const floatY = Math.sin(tau) * 4.5 * intensity;
-  const tilt = Math.sin(tau) * 0.042 * intensity;
-  const r = g.iconSize * 0.52;
-
-  // Soft watercolor indigo ai-zome ink-wash pool behind compass core (matte pigment wash!)
-  const wash = ctx.createRadialGradient(g.cx, g.cy + floatY, 4, g.cx, g.cy + floatY, r * 1.15);
-  wash.addColorStop(0, `rgba(38, 72, 128, ${(0.18 + 0.09 * breath).toFixed(3)})`);
-  wash.addColorStop(0.55, `rgba(26, 48, 86, ${(0.08 + 0.04 * breath).toFixed(3)})`);
-  wash.addColorStop(1, "rgba(26, 48, 86, 0)");
-  ctx.fillStyle = wash;
-  ctx.beginPath();
-  ctx.arc(g.cx, g.cy + floatY, r * 1.15, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Subtle sumi-ink shadow ground ellipse under levitating Enso
-  ctx.fillStyle = `rgba(18, 16, 18, ${(0.11 + 0.05 * (1 - breath)).toFixed(3)})`;
-  ctx.beginPath();
-  ctx.ellipse(g.cx, g.cy + g.iconSize * 0.52, r * 0.68, 5.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 3D inclined calligraphic brush-arc ring (back pass vs front pass)
-  const drawBrushOrbit = (frontPass: boolean) => {
-    ctx.save();
-    ctx.translate(g.cx, g.cy + floatY);
-    ctx.rotate(-0.34 + Math.sin(tau) * 0.05);
-    drawBrushArcStroke(
-      ctx,
-      0,
-      0,
-      r * 1.12,
-      r * 0.31,
-      frontPass ? 0.08 : Math.PI + 0.08,
-      frontPass ? Math.PI - 0.08 : Math.PI * 2 - 0.08,
-      frontPass ? "rgba(22, 36, 68, 0.72)" : "rgba(22, 36, 68, 0.24)",
-      frontPass ? 3.2 : 1.8
-    );
-    ctx.restore();
-  };
-
-  // 3 fluttering hand-inked paper ofuda talismans gliding on 3D inclined orbit!
-  const drawOrbitingOfuda = (frontPass: boolean) => {
-    const tiltAng = -0.34 + Math.sin(tau) * 0.05;
-    const rx = r * 1.12;
-    const ry = r * 0.31;
-    for (let i = 0; i < 3; i++) {
-      const a = tau + (i * Math.PI * 2) / 3;
-      const isFront = Math.sin(a) >= 0;
-      if (isFront !== frontPass) continue;
-
-      const lx = Math.cos(a) * rx;
-      const ly = Math.sin(a) * ry;
-      const px = g.cx + lx * Math.cos(tiltAng) - ly * Math.sin(tiltAng);
-      const py = g.cy + floatY + lx * Math.sin(tiltAng) + ly * Math.cos(tiltAng);
-      const depth = 0.74 + 0.32 * ((Math.sin(a) + 1) / 2);
-      const cw = 11 * depth;
-      const ch = 17 * depth;
-
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(Math.cos(a) * 0.25);
-      ctx.globalAlpha = isFront ? 0.96 : 0.42;
-      ctx.fillStyle = "#FBF6EA";
-      ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
-      ctx.strokeStyle = "#161518";
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(-cw / 2, -ch / 2, cw, ch);
-      // Tiny red hanko seal + sumi brush stroke inside talisman
-      ctx.fillStyle = "#C91E24";
-      ctx.fillRect(-2 * depth, -ch * 0.34, 4 * depth, 4 * depth);
-      ctx.strokeStyle = "#1B1A1E";
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(0, -ch * 0.06);
-      ctx.lineTo(0, ch * 0.34);
-      ctx.stroke();
-      ctx.restore();
-    }
-  };
-
-  // Back pass
-  drawBrushOrbit(false);
-  drawOrbitingOfuda(false);
-
-  // Rising pine-soot ink specks & flat kinpaku gold-leaf flakes
-  for (let m = 0; m < 6; m++) {
-    const p = (phase01 + m * 0.167) % 1;
-    const mx = g.cx + Math.sin(p * Math.PI * 2 + m * 1.9) * (r * 0.88);
-    const my = g.cy + r * 0.82 - p * (r * 1.72);
-    const alpha = Math.sin(p * Math.PI) * 0.8;
-    if (m % 2 === 0) {
-      drawGoldLeafFlake(ctx, mx, my, 3.2, p * Math.PI * 2 + m, alpha, "#C59A3E");
-    } else {
-      ctx.fillStyle = `rgba(22, 20, 24, ${alpha.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(mx, my, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Draw Sumi-e Astral Orrery Relic with slow Zen gyroscopic sway
-  if (icon) {
-    ctx.save();
-    ctx.translate(g.cx, g.cy + floatY);
-    ctx.rotate(tilt);
-    ctx.drawImage(icon, -g.iconSize / 2, -g.iconSize / 2, g.iconSize, g.iconSize);
-    ctx.restore();
-  }
-
-  // Front pass (calligraphic ink arc & ofuda passing cleanly IN FRONT!)
-  drawBrushOrbit(true);
-  drawOrbitingOfuda(true);
-}
-
-/**
- * 2) LEGENDARY — SUMI-E HIGANBANA MIRROR (彼岸花鏡)
- * Living Motion: Authentic top-pivot hanging shrine lantern pendulum swing pivoting from the
- * brushed black-ink torii branch, flowing sumi-ink & vermilion smoke wisps, drifting hand-brushed
- * spider-lily petals & hammered gold-leaf kinpaku flakes, and concentric sumi-ink water ripples!
- */
-function drawSumieLegendaryStage(
-  ctx: SKRSContext2D,
-  icon: Image | null,
-  g: RelicStageGeometry,
-  phase01: number,
-  intensity = 1
-) {
-  const tau = phase01 * Math.PI * 2;
-  const pulse = 0.5 + 0.5 * Math.sin(tau);
-  const swing = Math.sin(tau) * 0.064 * intensity;
-  const lift = Math.cos(tau * 2) * 1.8 * intensity;
-  const r = g.iconSize * 0.52;
-
-  // Expanding concentric sumi-ink & vermilion water ripples beneath swinging tassel
-  const pedY = g.cy + g.iconSize * 0.52;
-  for (let k = 0; k < 2; k++) {
-    const rp = (phase01 + k * 0.5) % 1;
-    ctx.save();
-    ctx.strokeStyle =
-      k === 0
-        ? `rgba(26, 22, 24, ${((1 - rp) * 0.34).toFixed(3)})`
-        : `rgba(196, 30, 38, ${((1 - rp) * 0.36).toFixed(3)})`;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.ellipse(g.cx, pedY, r * (0.28 + rp * 0.72), 3 + rp * 6.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Subtle vermilion-ink sun wash behind the mirror (authentic watercolor pigment stain on washi!)
-  const sunWash = ctx.createRadialGradient(g.cx, g.cy + 4, 8, g.cx, g.cy + 4, r * 1.15);
-  sunWash.addColorStop(0, `rgba(202, 34, 42, ${(0.18 + 0.08 * pulse).toFixed(3)})`);
-  sunWash.addColorStop(0.6, `rgba(166, 28, 34, ${(0.07 + 0.04 * pulse).toFixed(3)})`);
-  sunWash.addColorStop(1, "rgba(166, 28, 34, 0)");
-  ctx.fillStyle = sunWash;
-  ctx.beginPath();
-  ctx.arc(g.cx, g.cy + 4, r * 1.15, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Flowing hand-brushed sumi-ink & vermilion mist curls weaving behind mirror
-  ctx.save();
-  for (let s = 0; s < 2; s++) {
-    ctx.beginPath();
-    const baseY = g.cy + 14 + s * 16;
-    for (let sx = -r * 1.12; sx <= r * 1.12; sx += 5) {
-      const norm = sx / (r * 1.12);
-      const env = 1 - norm * norm;
-      const wave = Math.sin(norm * Math.PI * 2.1 - tau + s * 1.8) * 12 * env;
-      if (sx === -r * 1.12) ctx.moveTo(g.cx + sx, baseY + wave);
-      else ctx.lineTo(g.cx + sx, baseY + wave);
-    }
-    ctx.strokeStyle =
-      s === 0
-        ? `rgba(28, 24, 26, ${(0.22 + 0.08 * pulse).toFixed(3)})`
-        : `rgba(198, 32, 38, ${(0.26 + 0.1 * pulse).toFixed(3)})`;
-    ctx.lineWidth = s === 0 ? 3.0 : 1.7;
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Back drifting hand-inked spider-lily petals
-  for (let p = 0; p < 3; p++) {
-    const prog = (phase01 + p * 0.333) % 1;
-    const px = g.cx + Math.sin(prog * Math.PI * 2 + p * 2.1) * (r * 0.88);
-    const py = g.cy + r * 0.88 - prog * (r * 1.82);
-    const alpha = Math.sin(prog * Math.PI) * 0.62;
-    drawInkPetal(ctx, px, py, 5.2, prog * Math.PI * 2 + p, "#B81D25", "#1C1819", alpha);
-  }
-
-  // Draw Sumi-e Higanbana Mirror with true top-pivot hanging shrine pendulum sway!
-  if (icon) {
-    const pivotY = g.cy - g.iconSize * 0.37 + lift;
-    ctx.save();
-    ctx.translate(g.cx, pivotY);
-    ctx.rotate(swing);
-    ctx.drawImage(icon, -g.iconSize / 2, -g.iconSize * 0.13, g.iconSize, g.iconSize);
-    ctx.restore();
-  }
-
-  // Foreground drifting vermilion higanbana petals & flat hammered gold-leaf kinpaku flakes
-  for (let p = 0; p < 6; p++) {
-    const prog = (phase01 + 0.14 + p * 0.167) % 1;
-    const px = g.cx + Math.cos(prog * Math.PI * 2 + p * 1.4) * (r * 0.86);
-    const py = g.cy + r * 0.85 - prog * (r * 1.78);
-    const alpha = Math.sin(prog * Math.PI) * 0.92;
-    if (p % 2 === 0) {
-      drawInkPetal(ctx, px, py, 6.0, -prog * Math.PI * 2 + p, "#D4222A", "#141214", alpha);
-    } else {
-      drawGoldLeafFlake(ctx, px, py, 3.8, prog * Math.PI * 2 + p, alpha, "#CE9F3E");
-    }
-  }
-}
-
-/**
- * 3) MYTHIC — SUMI-E SOVEREIGN ECLIPSE (覇蝕)
- * Living Motion: Swirling pine-soot sumi-ink & hammered gold-leaf kintsugi eclipse vortex
- * RIGHT INSIDE THE HOLLOW CENTER behind the ceremonial katana, expanding calligraphic brush-stroke
- * shockwaves, crisp iaijutsu silver-white blade glint sweeping vertically up the katana,
- * vermilion hanko pulse, and opposing drifting ivory-gold plumes vs raw black ink feathers & splatters!
- */
-function drawSumieMythicStage(
-  ctx: SKRSContext2D,
+  pool: SakugaBufferPool,
+  relicId: FrameRelicId,
   icon: Image | null,
   g: RelicStageGeometry,
   phase01: number,
@@ -481,179 +636,148 @@ function drawSumieMythicStage(
 ) {
   const tau = phase01 * Math.PI * 2;
   const surge = 0.5 + 0.5 * Math.sin(tau);
-  const floatY = Math.sin(tau) * 5.2 * intensity;
-  const scaleBreath = 1 + 0.028 * Math.sin(tau) * intensity;
-  const r = g.iconSize * 0.52;
+  const floatPx =
+    Math.sin(tau) * (relicId === "relic_mythic" ? 5.0 : relicId === "relic_legendary" ? 4.4 : 3.6) * intensity;
+  const floatNormY = (floatPx / g.stageH) * 2;
+  const breatheTilt = Math.sin(tau) * (relicId === "relic_mythic" ? 0.018 : 0.014) * intensity;
+  const breatheScale = 1 + Math.sin(tau) * (relicId === "relic_mythic" ? 0.016 : 0.012) * intensity;
 
-  // Dramatic asymmetric sumi-ink brush wash shadow on right half & subtle gold-leaf warmth on left
-  const leftWash = ctx.createRadialGradient(
-    g.cx - 26,
-    g.cy + floatY,
-    4,
-    g.cx - 26,
-    g.cy + floatY,
-    r * 1.05
-  );
-  leftWash.addColorStop(0, `rgba(206, 158, 62, ${(0.22 + 0.1 * surge).toFixed(3)})`);
-  leftWash.addColorStop(1, "rgba(206, 158, 62, 0)");
-  ctx.fillStyle = leftWash;
-  ctx.beginPath();
-  ctx.arc(g.cx - 26, g.cy + floatY, r * 1.05, 0, Math.PI * 2);
-  ctx.fill();
+  const bh = g.iconSize;
+  const bw = Math.round(bh * (420 / 520));
 
-  const rightWash = ctx.createRadialGradient(
-    g.cx + 26,
-    g.cy + floatY,
-    4,
-    g.cx + 26,
-    g.cy + floatY,
-    r * 1.1
-  );
-  rightWash.addColorStop(0, `rgba(18, 16, 20, ${(0.2 + 0.08 * surge).toFixed(3)})`);
-  rightWash.addColorStop(1, "rgba(18, 16, 20, 0)");
-  ctx.fillStyle = rightWash;
-  ctx.beginPath();
-  ctx.arc(g.cx + 26, g.cy + floatY, r * 1.1, 0, Math.PI * 2);
-  ctx.fill();
+  // 1. Render per-pixel Domain-Warped Fluid Sakuga Aura (back + foreground edge-lick passes)
+  renderSakugaFluidAura(pool, relicId, phase01, floatNormY, intensity);
 
-  // Expanding calligraphic black-ink & kintsugi gold-leaf shockwave brush rings!
-  for (let ring = 0; ring < 2; ring++) {
-    const p = (phase01 + ring * 0.5) % 1;
-    const rad = r * (0.44 + p * 0.82);
-    const alpha = Math.pow(1 - p, 1.5) * 0.55;
-    drawBrushArcStroke(
-      ctx,
-      g.cx,
-      g.cy + floatY,
-      rad,
-      rad,
-      tau * 0.4 + ring * Math.PI,
-      tau * 0.4 + ring * Math.PI + Math.PI * 1.35,
-      ring === 0
-        ? `rgba(20, 18, 22, ${alpha.toFixed(3)})`
-        : `rgba(198, 150, 54, ${(alpha * 1.15).toFixed(3)})`,
-      3.4 * (1 - p) + 0.6
-    );
-  }
-
-  // LIVE HOLLOW-RING ECLIPSE VORTEX shining cleanly inside the transparent Enso center behind the katana!
+  // 2. Composite roaring BACK fluid sakuga aura cleanly across the stage
   ctx.save();
-  ctx.translate(g.cx, g.cy + floatY + 2);
-  const portalR = g.iconSize * 0.19;
-  // Subtle crimson-gold solar eclipse disk inside hollow center
-  const eclipseG = ctx.createRadialGradient(0, 0, 2, 0, 0, portalR);
-  eclipseG.addColorStop(0, `rgba(202, 30, 38, ${(0.24 + 0.14 * surge).toFixed(3)})`);
-  eclipseG.addColorStop(0.55, `rgba(198, 152, 58, ${(0.22 + 0.12 * surge).toFixed(3)})`);
-  eclipseG.addColorStop(1, "rgba(18, 16, 20, 0)");
-  ctx.fillStyle = eclipseG;
-  ctx.beginPath();
-  ctx.arc(0, 0, portalR, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Rotating calligraphic ink-and-gold vortex tendrils inside the hollow ring
-  drawBrushArcStroke(
-    ctx,
-    0,
-    0,
-    portalR * 0.72,
-    portalR * 0.72,
-    tau,
-    tau + Math.PI * 1.25,
-    `rgba(20, 18, 22, ${(0.45 + 0.2 * surge).toFixed(3)})`,
-    2.6
-  );
-  drawBrushArcStroke(
-    ctx,
-    0,
-    0,
-    portalR * 0.52,
-    portalR * 0.52,
-    -tau + 1.2,
-    -tau + 1.2 + Math.PI * 1.15,
-    `rgba(206, 156, 52, ${(0.65 + 0.25 * surge).toFixed(3)})`,
-    2.2
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(
+    pool.backCanvas,
+    g.cx - g.stageW / 2,
+    g.cy - g.stageH / 2,
+    g.stageW,
+    g.stageH
   );
   ctx.restore();
 
-  // Draw Sumi-e Sovereign Eclipse Relic with rhythmic power-surge levitation
+  // 3. Draw crisp 2D/2.5D anime illustrated Grimoire (zero boxy 3D brick, zero muddy lines crossing cover!)
   if (icon) {
     ctx.save();
-    ctx.translate(g.cx, g.cy + floatY);
-    ctx.scale(scaleBreath, scaleBreath);
-    ctx.drawImage(icon, -g.iconSize / 2, -g.iconSize / 2, g.iconSize, g.iconSize);
+    ctx.translate(g.cx, g.cy + floatPx);
+    ctx.rotate(breatheTilt);
+    ctx.scale(breatheScale, breatheScale);
 
-    // Razor-sharp iaijutsu metallic-white & gold gleam sweeping cleanly up the ceremonial katana blade!
-    const sweepY = (0.36 - phase01 * 0.58) * g.iconSize;
+    // Subtle colored backlight bleed hugging the exact silhouette
+    ctx.shadowColor =
+      relicId === "relic_mythic"
+        ? "rgba(245, 16, 36, 0.95)"
+        : relicId === "relic_legendary"
+          ? "rgba(38, 240, 128, 0.85)"
+          : "rgba(242, 194, 96, 0.50)";
+    ctx.shadowBlur = relicId === "relic_mythic" ? 26 : relicId === "relic_legendary" ? 22 : 14;
+    ctx.drawImage(icon, -bw / 2, -bh / 2, bw, bh);
+    ctx.shadowBlur = 0;
+
+    // Clean diagonal anime specular gleam sweeping across the cover
+    const shimmerColor =
+      relicId === "relic_mythic"
+        ? "rgba(255, 62, 82, 0.24)"
+        : relicId === "relic_legendary"
+          ? "rgba(228, 255, 186, 0.26)"
+          : "rgba(255, 234, 168, 0.24)";
+    drawBookCoverShimmer(ctx, bw, bh, phase01, shimmerColor);
+    ctx.restore();
+  }
+
+  // 4. Composite subtle FOREGROUND flame/ink edge-lick tendrils so book sits INSIDE the aura!
+  if (relicId !== "relic_common") {
     ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    const bladeFlash = ctx.createRadialGradient(0, sweepY, 0.5, 0, sweepY, g.iconSize * 0.11);
-    bladeFlash.addColorStop(0, "rgba(255, 250, 232, 0.85)");
-    bladeFlash.addColorStop(0.5, "rgba(222, 178, 86, 0.35)");
-    bladeFlash.addColorStop(1, "rgba(222, 178, 86, 0)");
-    ctx.fillStyle = bladeFlash;
-    ctx.beginPath();
-    ctx.ellipse(0, sweepY, g.iconSize * 0.045, g.iconSize * 0.11, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Subtle crimson hanko pulse on the square seal near the katana hilt
-    const hankoY = -g.iconSize * 0.24;
-    ctx.strokeStyle = `rgba(210, 30, 38, ${(0.25 + 0.45 * surge).toFixed(3)})`;
-    ctx.lineWidth = 1.4;
-    const hSize = 16 + surge * 5;
-    ctx.strokeRect(-hSize / 2, hankoY - hSize / 2, hSize, hSize);
-    ctx.restore();
-  }
-
-  // Opposing living brushwork currents: hammered gold-leaf flakes (left) vs jet-black sumi ink plumes (right)
-  for (let i = 0; i < 4; i++) {
-    const p = (phase01 + i * 0.25) % 1;
-    const alpha = Math.sin(p * Math.PI) * 0.88;
-
-    // Left: fluttering hammered gold-leaf kinpaku flake
-    const lx = g.cx - r * (0.48 + (i % 2) * 0.32) + Math.sin(p * Math.PI * 2 + i) * 9;
-    const ly = g.cy + r * 0.8 - p * (r * 1.72);
-    drawGoldLeafFlake(ctx, lx, ly, 4.4, p * Math.PI * 2 + i, alpha, "#C99A3B");
-
-    // Right: drifting raw black sumi-ink feather & crimson ink drop
-    const p2 = (p + 0.32) % 1;
-    const a2 = Math.sin(p2 * Math.PI) * 0.88;
-    const rx = g.cx + r * (0.48 + (i % 2) * 0.32) + Math.cos(p2 * Math.PI * 2 + i) * 9;
-    const ry = g.cy + r * 0.82 - p2 * (r * 1.76);
-    drawInkPetal(
-      ctx,
-      rx,
-      ry,
-      5.6,
-      0.5 + Math.sin(tau + i) * 0.35,
-      i % 2 === 0 ? "#171519" : "#C91E24",
-      "#0E0D10",
-      a2
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(
+      pool.frontCanvas,
+      g.cx - g.stageW / 2,
+      g.cy - g.stageH / 2,
+      g.stageW,
+      g.stageH
     );
+    ctx.restore();
   }
-}
 
-function drawRelicChoreographyById(
-  ctx: SKRSContext2D,
-  relicId: FrameRelicId,
-  icon: Image | null,
-  geom: RelicStageGeometry,
-  phase01: number,
-  intensity = 1
-) {
-  if (relicId === "relic_common") {
-    drawSumieCommonStage(ctx, icon, geom, phase01, intensity);
-  } else if (relicId === "relic_legendary") {
-    drawSumieLegendaryStage(ctx, icon, geom, phase01, intensity);
+  // 5. Tier-specific fine rising sakuga embers & wind motes (strictly orbiting OUTSIDE the central emblem!)
+  if (relicId === "relic_legendary") {
+    // Ascending luminous emerald & solar-gold wind mana sparks swirling OUTSIDE the cover
+    for (let i = 0; i < 14; i++) {
+      const p = (phase01 + i / 14) % 1;
+      const alpha = Math.sin(p * Math.PI) * 0.95;
+      const side = i % 2 === 0 ? -1 : 1;
+      const offsetOut = bw * 0.52 + (i % 4) * 10 + Math.sin(p * Math.PI * 2 + i) * 10;
+      const mx = g.cx + side * offsetOut;
+      const my = g.cy + g.stageH * 0.44 - p * (g.stageH * 0.88);
+      drawFourPointSpark(
+        ctx,
+        mx,
+        my,
+        2.3 + (i % 3) * 1.1,
+        i % 3 === 0 ? "#FFF8B8" : i % 3 === 1 ? "#7CFFAE" : "#FFFFFF",
+        alpha
+      );
+    }
+  } else if (relicId === "relic_mythic") {
+    // Rising crimson anime fire-embers & tiny solid ash streaks drifting along the flame flanks!
+    for (let i = 0; i < 16; i++) {
+      const p = (phase01 + i / 16) % 1;
+      const alpha = Math.sin(p * Math.PI) * (0.78 + 0.22 * surge);
+      const side = i % 2 === 0 ? -1 : 1;
+      const offsetOut = bw * 0.48 + (i % 4) * 11 + Math.sin(p * Math.PI * 3 + i * 1.7) * 12;
+      const ex = g.cx + side * offsetOut;
+      const ey = g.cy + g.stageH * 0.46 - p * (g.stageH * 0.92);
+      if (i % 3 === 0) {
+        // Tapered rising incandescent scarlet flame-wisp streak (ZERO hollow ovals!)
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(Math.sin(p * Math.PI * 2 + i) * 0.22);
+        ctx.globalAlpha = alpha * 0.92;
+        const wg = ctx.createLinearGradient(0, -6, 0, 6);
+        wg.addColorStop(0, "rgba(255, 190, 170, 0.95)");
+        wg.addColorStop(0.5, "rgba(255, 24, 48, 0.90)");
+        wg.addColorStop(1, "rgba(12, 0, 4, 0)");
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.5);
+        ctx.quadraticCurveTo(2.4, 0, 0, 6.5);
+        ctx.quadraticCurveTo(-2.4, 0, 0, -6.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else {
+        drawFourPointSpark(
+          ctx,
+          ex,
+          ey,
+          2.0 + (i % 3) * 1.0,
+          i % 2 === 0 ? "#FF1E3C" : "#FF96A6",
+          alpha
+        );
+      }
+    }
   } else {
-    drawSumieMythicStage(ctx, icon, geom, phase01, intensity);
+    // Common: gentle rising champagne-gold mana motes flanking the tome
+    for (let i = 0; i < 8; i++) {
+      const p = (phase01 + i / 8) % 1;
+      const alpha = Math.sin(p * Math.PI) * 0.82;
+      const side = i % 2 === 0 ? -1 : 1;
+      const mx = g.cx + side * (bw * 0.48 + (i % 3) * 9) + Math.sin(p * Math.PI * 2 + i) * 6;
+      const my = g.cy + g.stageH * 0.40 - p * (g.stageH * 0.80);
+      drawFourPointSpark(ctx, mx, my, 2.1 + (i % 3) * 0.9, i % 2 === 0 ? "#FFE8A3" : "#EAB952", alpha);
+    }
   }
 }
 
 /**
- * Renders a seamlessly looping Sumi-e Washi Collector's Scroll animated GIF (820x370, 28 frames)
- * showcasing the 3 authentic Japanese Sumi-e Frame Relics — warm handmade washi paper cards inside
- * a stark pine-soot sumi obsidian gallery, each with bespoke living ink brushwork & gold-leaf motion!
+ * Renders a seamlessly looping Black Clover Grimoire Collector's Showcase animated GIF (820x370, 28 frames)
+ * with 2D/2.5D illustrated Grimoires and real-time domain-warped fluid sakuga anime aura VFX.
  */
 export async function renderFrameRelicsShopShowcaseGif(
   options: { forceRegenerate?: boolean; frameCount?: number } = {}
@@ -665,12 +789,14 @@ export async function renderFrameRelicsShopShowcaseGif(
   const icons = await Promise.all(FRAME_RELICS.map((r) => loadPublicRelicIcon(r.id)));
   const W = RELIC_SHOP_GIF_W;
   const H = RELIC_SHOP_GIF_H;
-  const frameCount = Math.max(12, Math.min(32, options.frameCount ?? 28));
+  const frameCount = Math.max(12, Math.min(36, options.frameCount ?? 28));
 
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
+
+  const auraPool = createSakugaBufferPool();
 
   const cardW = 248;
   const cardH = 304;
@@ -682,182 +808,192 @@ export async function renderFrameRelicsShopShowcaseGif(
     const tau = phase01 * Math.PI * 2;
     const pulse = 0.5 + 0.5 * Math.sin(tau);
 
-    // 1. Stark Pine-Soot Sumi-Ink Obsidian Gallery Surround (#0D0C0E)
-    ctx.fillStyle = "#0D0C0E";
+    // 1. Deep Obsidian Grimoire Gallery Surround
+    ctx.fillStyle = "#060509";
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle gold-leaf architectural frame lines on obsidian surround
-    ctx.strokeStyle = "rgba(206, 166, 92, 0.14)";
+    ctx.strokeStyle = "rgba(218, 178, 96, 0.14)";
     ctx.lineWidth = 1;
     ctx.strokeRect(8, 8, W - 16, H - 16);
 
-    // Top gallery editorial header with vermilion Hanko square stamp
-    ctx.fillStyle = "#C91E24";
+    // Top gallery editorial header
+    ctx.fillStyle = "#E11D38";
     ctx.fillRect(startX, 17, 9, 13);
     ctx.font = `800 13.5px ${FONT_DISPLAY}`;
-    ctx.fillStyle = "#F2ECE0";
+    ctx.fillStyle = "#F5F0E4";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("KAGERA  //  SUMI-E FRAME RELICS", startX + 16, 24);
+    ctx.fillText("KAGERA  //  GRIMOIRE FRAME RELICS", startX + 16, 24);
 
-    // Pulsing vermilion seal indicator on top-right
-    ctx.fillStyle = `rgba(201, 30, 36, ${(0.55 + 0.45 * pulse).toFixed(3)})`;
+    ctx.fillStyle = `rgba(225, 29, 56, ${(0.55 + 0.45 * pulse).toFixed(3)})`;
     ctx.fillRect(W - startX - 162, 21, 6, 6);
     ctx.font = `700 10.5px ${FONT_MONO}`;
-    ctx.fillStyle = "rgba(242, 236, 224, 0.72)";
+    ctx.fillStyle = "rgba(242, 236, 224, 0.76)";
     ctx.textAlign = "right";
     ctx.fillText("LIVE DYNAMIC SCARCITY", W - startX, 24);
 
-    ctx.strokeStyle = "rgba(242, 236, 224, 0.14)";
+    ctx.strokeStyle = "rgba(242, 236, 224, 0.12)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(startX, 39);
     ctx.lineTo(W - startX, 39);
     ctx.stroke();
 
-    // 2. Render each of the 3 Handmade Japanese Washi Scroll Relic Cards
+    // 2. Render each of the 3 Grimoire Chambers
     FRAME_RELICS.forEach((relic, idx) => {
       const x = startX + idx * (cardW + gap);
       const y = cardY;
+      const footH = 60;
+      const stageH = cardH - footH;
       const cx = x + cardW / 2;
-      const cy = y + 132;
-      const iconSize = relic.id === "relic_mythic" ? 194 : 186;
+      const cy = y + stageH / 2 + 8;
+      const iconSize = 152;
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(x, y, cardW, cardH);
       ctx.clip();
 
-      // Authentic warm handmade Japanese Washi Paper surface (subtle tint per tier — ZERO neon!)
-      const washiGrad = ctx.createLinearGradient(x, y, x, y + cardH);
+      // Deep pitch-obsidian stage so fluid anime sakuga flames blaze with maximum anime contrast!
+      const bgGrad = ctx.createRadialGradient(cx, cy, 8, cx, cy, cardW * 0.85);
       if (relic.id === "relic_common") {
-        // Cool Kyoto ivory-white washi
-        washiGrad.addColorStop(0, "#F5F1E7");
-        washiGrad.addColorStop(1, "#E8E1D2");
+        bgGrad.addColorStop(0, "#19120B");
+        bgGrad.addColorStop(0.7, "#0B0806");
+        bgGrad.addColorStop(1, "#060505");
       } else if (relic.id === "relic_legendary") {
-        // Warm aged shrine mulberry washi
-        washiGrad.addColorStop(0, "#F5EEE1");
-        washiGrad.addColorStop(1, "#E7DBC8");
+        bgGrad.addColorStop(0, "#072014");
+        bgGrad.addColorStop(0.65, "#030D08");
+        bgGrad.addColorStop(1, "#020604");
       } else {
-        // Imperial kinpaku gold-dusted parchment washi
-        washiGrad.addColorStop(0, "#F6EFE0");
-        washiGrad.addColorStop(0.55, "#ECE2CD");
-        washiGrad.addColorStop(1, "#E4D5B8");
+        bgGrad.addColorStop(0, "#1C0208");
+        bgGrad.addColorStop(0.6, "#090003");
+        bgGrad.addColorStop(1, "#030001");
       }
-      ctx.fillStyle = washiGrad;
+      ctx.fillStyle = bgGrad;
       ctx.fillRect(x, y, cardW, cardH);
 
-      // Subtle paper fiber grain
-      drawWashiTexture(ctx, x, y, cardW, cardH, idx + 1);
+      // FLUID SAKUGA ANIME AURA + 2D/2.5D ILLUSTRATED GRIMOIRE
+      drawSakugaGrimoireStage(
+        ctx,
+        auraPool,
+        relic.id,
+        icons[idx],
+        { cx, cy, stageW: cardW, stageH: stageH + 8, iconSize },
+        phase01,
+        1
+      );
 
-      // Faint inner woodblock scroll pinstripe margin
-      ctx.strokeStyle =
-        relic.id === "relic_mythic" ? "rgba(182, 134, 46, 0.45)" : "rgba(22, 20, 24, 0.22)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 6, y + 6, cardW - 12, cardH - 68);
-
-      // BESPOKE PER-RELIC LIVING SUMI-E INK CHOREOGRAPHY
-      drawRelicChoreographyById(ctx, relic.id, icons[idx], { cx, cy, iconSize }, phase01, 1);
-
-      // Top Traditional Woodblock Hanko Chop Badge (ZERO glossy pills!)
-      const badgeW = 94;
-      const badgeH = 19;
-      const badgeX = x + 12;
-      const badgeY = y + 11;
-      ctx.fillStyle =
-        relic.id === "relic_common"
-          ? "#1E3A6E"
-          : relic.id === "relic_legendary"
-            ? "#B81D24"
-            : "#141216";
+      // Top Tier Stamp Badge (clean translucent obsidian backing so flames peek gracefully behind it)
+      const badgeW = 90;
+      const badgeH = 18;
+      const badgeX = x + 10;
+      const badgeY = y + 10;
+      ctx.fillStyle = "rgba(8, 7, 11, 0.82)";
       ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
-      ctx.strokeStyle = relic.id === "relic_mythic" ? "#C99A3B" : "#F5F0E4";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(badgeX + 1.5, badgeY + 1.5, badgeW - 3, badgeH - 3);
+      ctx.strokeStyle =
+        relic.id === "relic_common"
+          ? "#D8AC56"
+          : relic.id === "relic_legendary"
+            ? "#34D399"
+            : "#FF244C";
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(badgeX + 0.5, badgeY + 0.5, badgeW - 1, badgeH - 1);
 
       ctx.font = `800 9.5px ${FONT_MONO}`;
-      ctx.fillStyle = relic.id === "relic_mythic" ? "#F3D382" : "#F7F2E6";
+      ctx.fillStyle =
+        relic.id === "relic_common"
+          ? "#F6DBA0"
+          : relic.id === "relic_legendary"
+            ? "#A7F3D0"
+            : "#FF9EB0";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(relic.tierLabel, badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
 
-      // Subtle Japanese woodblock tier chop on top-right
+      // Top-right Grimoire Classification
       ctx.font = `700 9.5px ${FONT_MONO}`;
-      ctx.fillStyle = "rgba(22, 20, 24, 0.55)";
+      ctx.fillStyle =
+        relic.id === "relic_common"
+          ? "rgba(236, 202, 130, 0.78)"
+          : relic.id === "relic_legendary"
+            ? "rgba(154, 255, 198, 0.86)"
+            : "rgba(255, 136, 158, 0.90)";
       ctx.textAlign = "right";
       ctx.fillText(
-        relic.id === "relic_common" ? "I · INK" : relic.id === "relic_legendary" ? "II · SHRINE" : "III · CROWN",
-        x + cardW - 12,
+        relic.id === "relic_common" ? "I · TOME" : relic.id === "relic_legendary" ? "II · 4-LEAF" : "III · 5-LEAF",
+        x + cardW - 10,
         badgeY + badgeH / 2 + 0.5
       );
 
-      // Bottom Stark Sumi-Ink Woodblock Nameplate Bar
-      const footH = 60;
+      // Bottom Obsidian Nameplate Bar
       const footY = y + cardH - footH;
-      ctx.fillStyle = "#111013";
+      ctx.fillStyle = "#0B0A0F";
       ctx.fillRect(x, footY, cardW, footH);
 
-      // Sharp vermilion/gold lacquer divider line between washi paper and ink nameplate
       ctx.fillStyle =
         relic.id === "relic_common"
-          ? "#2E5494"
+          ? "#D8AC56"
           : relic.id === "relic_legendary"
-            ? "#C91E24"
-            : "#C99A3B";
+            ? "#10B981"
+            : "#E11D3F";
       ctx.fillRect(x, footY, cardW, 2.5);
 
-      // Relic Title
       ctx.font = `800 15px ${FONT_DISPLAY}`;
-      ctx.fillStyle = "#F4EFE2";
+      ctx.fillStyle = "#F6F2E8";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(relic.name.toUpperCase(), cx, footY + 21);
 
-      // Clean woodblock cost stamp
       const costText =
         relic.cost.slug === "gold"
           ? `${relic.cost.quantity.toLocaleString("en-US")} GOLD`
           : `${relic.cost.quantity.toLocaleString("en-US")} GEMS`;
       ctx.font = `800 10.5px ${FONT_MONO}`;
       ctx.fillStyle =
-        relic.cost.slug === "gold"
-          ? "#E8BE62"
-          : relic.id === "relic_mythic"
-            ? "#F2D280"
-            : "#F07C74";
+        relic.id === "relic_common"
+          ? "#EBC36A"
+          : relic.id === "relic_legendary"
+            ? "#6EE7B7"
+            : "#FF6B86";
       ctx.fillText(`✦  ${costText}  ✦`, cx, footY + 43);
 
       ctx.restore();
 
-      // Crisp exterior ink-woodblock frame border
+      // Exterior chamber frame border
       ctx.strokeStyle =
-        relic.id === "relic_mythic" ? "rgba(206, 162, 70, 0.85)" : "rgba(242, 236, 224, 0.25)";
-      ctx.lineWidth = relic.id === "relic_mythic" ? 1.8 : 1.2;
+        relic.id === "relic_common"
+          ? "rgba(216, 172, 86, 0.42)"
+          : relic.id === "relic_legendary"
+            ? "rgba(52, 211, 153, 0.65)"
+            : "rgba(255, 36, 76, 0.85)";
+      ctx.lineWidth = relic.id === "relic_mythic" ? 1.8 : 1.3;
       ctx.strokeRect(x, y, cardW, cardH);
 
-      // Smooth calligraphic perimeter ink/gold traveler hugging the exact scroll border!
+      // Smooth magical energy border travelers hugging each Grimoire chamber
       if (relic.id === "relic_common") {
-        drawBrushBorderTraveler(ctx, x, y, cardW, cardH, phase01, "46, 84, 148", 0.14);
+        drawBorderTraveler(ctx, x, y, cardW, cardH, phase01, "232, 188, 96", 0.14);
       } else if (relic.id === "relic_legendary") {
-        drawBrushBorderTraveler(ctx, x, y, cardW, cardH, phase01, "201, 30, 36", 0.15);
-        drawBrushBorderTraveler(ctx, x, y, cardW, cardH, (phase01 + 0.5) % 1, "201, 154, 59", 0.1);
+        drawBorderTraveler(ctx, x, y, cardW, cardH, phase01, "52, 238, 148", 0.18);
+        drawBorderTraveler(ctx, x, y, cardW, cardH, (phase01 + 0.5) % 1, "246, 224, 108", 0.14);
       } else {
-        drawBrushBorderTraveler(ctx, x, y, cardW, cardH, phase01, "218, 172, 74", 0.18);
-        drawBrushBorderTraveler(ctx, x, y, cardW, cardH, (phase01 + 0.5) % 1, "201, 30, 36", 0.14);
+        drawBorderTraveler(ctx, x, y, cardW, cardH, phase01, "255, 24, 68", 0.22);
+        drawBorderTraveler(ctx, x, y, cardW, cardH, (phase01 + 0.5) % 1, "178, 12, 42", 0.18);
       }
     });
 
     return ctx.getImageData(0, 0, W, H).data;
   };
 
-  // Sample 3 key phases for a super clean, banding-free 256-color palette
-  const sample0 = drawFrameAt(0);
-  const sample1 = drawFrameAt(0.33);
-  const sample2 = drawFrameAt(0.66);
-  const combined = new Uint8ClampedArray(sample0.length * 3);
-  combined.set(sample0, 0);
-  combined.set(sample1, sample0.length);
-  combined.set(sample2, sample0.length * 2);
+  // Sample 4 evenly spaced loop phases to build a vivid 256-color palette (gold + emerald + black/crimson-rose!)
+  const s0 = drawFrameAt(0);
+  const s1 = drawFrameAt(0.25);
+  const s2 = drawFrameAt(0.5);
+  const s3 = drawFrameAt(0.75);
+  const combined = new Uint8ClampedArray(s0.length * 4);
+  combined.set(s0, 0);
+  combined.set(s1, s0.length);
+  combined.set(s2, s0.length * 2);
+  combined.set(s3, s0.length * 3);
   const palette = quantize(combined, 256, { format: "rgb565" });
 
   const gif = GIFEncoder();
@@ -885,18 +1021,17 @@ export function clearRelicShowcaseCache(): void {
 }
 
 const BAND_COLORS: Record<FrameRarityBand, string> = {
-  standard: "#4B7AC4",
-  refined: "#C99A3B",
-  signature: "#D91B24",
-  crown_mythic: "#E5B95C",
-  sovereign_1of1: "#FF3B5C",
+  standard: "#D8AC56",
+  refined: "#E8C568",
+  signature: "#34D399",
+  crown_mythic: "#F5C84C",
+  sovereign_1of1: "#FF244C",
 };
 
 /**
- * Renders a Sumi-e Relic Invocation → Frame Reveal animated GIF (400x500, 22 frames):
- * Opens on handmade Japanese washi paper with the invoked Sumi-e Relic accelerating inside a
- * spinning calligraphic Enso seal → dramatic vermilion-ink slash flash → unveils the won Frame
- * on stark pine-soot obsidian with gold-leaf flecks and live dynamic odds plaque.
+ * Renders a Grimoire Awakening → Frame Reveal animated GIF (400x500, 22 frames):
+ * Opens with the invoked 2D/2.5D Black Clover Grimoire blazing inside a roaring sakuga fluid aura
+ * → dramatic energy flash → unveils the won Collector Frame.
  */
 export async function renderRelicInvocationRevealGif(input: {
   relic: FrameRelicDef;
@@ -911,7 +1046,7 @@ export async function renderRelicInvocationRevealGif(input: {
   const frameOverlay = frameMeta.overlayUrl
     ? await loadFrameOverlayOrPortrait(frameMeta.overlayUrl)
     : null;
-  const samplePortrait = await loadFrameOverlayOrPortrait("/characters/gojo.png");
+  const samplePortrait = await loadFrameOverlayOrPortrait("/portraits/gojo.png");
 
   const W = RELIC_REVEAL_GIF_W;
   const H = RELIC_REVEAL_GIF_H;
@@ -923,65 +1058,50 @@ export async function renderRelicInvocationRevealGif(input: {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
+  const auraPool = createSakugaBufferPool();
+
   const drawStep = (idx: number): Uint8ClampedArray => {
     const p = idx / Math.max(1, frameCount - 1);
     const tau = p * Math.PI * 2;
 
     if (p < 0.46) {
-      // Phase 1: Warm Japanese Washi paper stage with accelerating Sumi-e Relic & spinning Enso ink seal
-      const washi = ctx.createLinearGradient(0, 0, 0, H);
-      washi.addColorStop(0, "#F5EFE3");
-      washi.addColorStop(1, "#E5DAC5");
-      ctx.fillStyle = washi;
+      // Phase 1: Pitch-obsidian chamber with accelerating fluid sakuga Grimoire aura
+      const bg = ctx.createRadialGradient(W / 2, H * 0.46, 14, W / 2, H * 0.46, W * 0.85);
+      if (relic.id === "relic_common") {
+        bg.addColorStop(0, "#1D140B");
+        bg.addColorStop(1, "#060504");
+      } else if (relic.id === "relic_legendary") {
+        bg.addColorStop(0, "#082416");
+        bg.addColorStop(1, "#020704");
+      } else {
+        bg.addColorStop(0, "#24020B");
+        bg.addColorStop(1, "#040001");
+      }
+      ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
-      drawWashiTexture(ctx, 0, 0, W, H, 9);
 
       const charge = p / 0.46;
-      const accelPhase = (charge * charge * 1.7) % 1;
+      const accelPhase = (charge * charge * 1.6) % 1;
       const scale = 1 + charge * 0.14;
-      const jitter = charge > 0.65 ? Math.sin(idx * 27) * (charge - 0.65) * 8 : 0;
+      const jitter = charge > 0.62 ? Math.sin(idx * 27) * (charge - 0.62) * 8 : 0;
 
       ctx.save();
       ctx.translate(W / 2 + jitter, H * 0.46);
       ctx.scale(scale, scale);
       ctx.translate(-W / 2, -H * 0.46);
-      drawRelicChoreographyById(
+      drawSakugaGrimoireStage(
         ctx,
+        auraPool,
         relic.id,
         relicIcon,
-        { cx: W / 2, cy: H * 0.46, iconSize: 226 },
+        { cx: W / 2, cy: H * 0.46, stageW: 340, stageH: 340, iconSize: 196 },
         accelPhase,
-        1 + charge * 0.75
+        1 + charge * 0.5
       );
       ctx.restore();
-
-      // Tightening calligraphic pine-soot & vermilion brush seal ring
-      const shrinkR = Math.max(30, 165 - charge * 92);
-      drawBrushArcStroke(
-        ctx,
-        W / 2,
-        H * 0.46,
-        shrinkR,
-        shrinkR,
-        charge * Math.PI * 2.2,
-        charge * Math.PI * 2.2 + Math.PI * 1.55,
-        `rgba(18, 16, 20, ${(0.35 + charge * 0.55).toFixed(3)})`,
-        3.5 + charge * 2
-      );
-      drawBrushArcStroke(
-        ctx,
-        W / 2,
-        H * 0.46,
-        shrinkR - 8,
-        shrinkR - 8,
-        -charge * Math.PI * 1.8,
-        -charge * Math.PI * 1.8 + Math.PI * 1.15,
-        `rgba(201, 30, 36, ${(0.25 + charge * 0.6).toFixed(3)})`,
-        2.2
-      );
     } else {
-      // Phase 2: Stark Sumi-Ink Obsidian Gallery unveiling the Frame with gold-leaf & vermilion brush accents
-      ctx.fillStyle = "#0E0D11";
+      // Phase 2: Obsidian Vault unveiling the unlocked Collector Frame
+      ctx.fillStyle = "#08070C";
       ctx.fillRect(0, 0, W, H);
 
       const revealP = Math.min(1, (p - 0.46) / 0.54);
@@ -992,18 +1112,13 @@ export async function renderRelicInvocationRevealGif(input: {
       const cx = (W - cardW) / 2;
       const cy = 62;
 
-      // Rotating calligraphic gold-leaf & ink ring behind unveiled card
-      drawBrushArcStroke(
-        ctx,
-        W / 2,
-        cy + cardH / 2,
-        166,
-        186,
-        tau * 0.5,
-        tau * 0.5 + Math.PI * 1.45,
-        `${bandColor}66`,
-        3.2
-      );
+      // Subtle radiant backdrop bloom matching won rarity band
+      const halo = ctx.createRadialGradient(W / 2, cy + cardH / 2, 24, W / 2, cy + cardH / 2, 210);
+      halo.addColorStop(0, `${bandColor}48`);
+      halo.addColorStop(0.6, `${bandColor}18`);
+      halo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, W, H);
 
       ctx.save();
       ctx.translate(W / 2, cy + cardH / 2);
@@ -1013,7 +1128,7 @@ export async function renderRelicInvocationRevealGif(input: {
       roundRect(ctx, cx, cy, cardW, cardH, 10);
       ctx.save();
       ctx.clip();
-      ctx.fillStyle = "#16151B";
+      ctx.fillStyle = "#14131A";
       ctx.fillRect(cx, cy, cardW, cardH);
       if (samplePortrait) {
         ctx.globalAlpha = 0.34;
@@ -1041,38 +1156,32 @@ export async function renderRelicInvocationRevealGif(input: {
         ctx.fillText(frameMeta.name.toUpperCase(), W / 2, cy + cardH / 2, cardW - 32);
       }
 
-      // Orbiting hammered gold-leaf kinpaku flakes & vermilion petals
-      for (let i = 0; i < 6; i++) {
-        const a = tau + (i * Math.PI) / 3;
+      for (let i = 0; i < 8; i++) {
+        const a = tau + (i * Math.PI) / 4;
         const sx = W / 2 + Math.cos(a) * 144;
         const sy = cy + cardH / 2 + Math.sin(a) * 168;
-        drawGoldLeafFlake(ctx, sx, sy, 4.5 + (i % 2) * 2, a, 0.92, i % 2 === 0 ? bandColor : "#F5EFE0");
+        drawFourPointSpark(ctx, sx, sy, 4.5 + (i % 2) * 2.2, i % 2 === 0 ? bandColor : "#FFFFFF", 0.92);
       }
       ctx.restore();
     }
 
-    // Dramatic ink-and-vermilion brush slash flash at p = 0.46
+    // Dramatic sakuga burst flash at p = 0.46
     const flashDist = Math.abs(p - 0.46);
     if (flashDist < 0.14) {
-      const flashAlpha = Math.pow(1 - flashDist / 0.14, 1.4) * 0.92;
-      ctx.fillStyle = `rgba(246, 238, 222, ${flashAlpha.toFixed(3)})`;
+      const flashAlpha = Math.pow(1 - flashDist / 0.14, 1.35) * 0.94;
+      const flashColor =
+        relic.id === "relic_legendary"
+          ? `rgba(182, 255, 208, ${flashAlpha.toFixed(3)})`
+          : relic.id === "relic_mythic"
+            ? `rgba(255, 36, 76, ${flashAlpha.toFixed(3)})`
+            : `rgba(255, 238, 198, ${flashAlpha.toFixed(3)})`;
+      ctx.fillStyle = flashColor;
       ctx.fillRect(0, 0, W, H);
-      // Razor-tapered diagonal vermilion ink iaijutsu katana slash across flash!
-      ctx.save();
-      ctx.fillStyle = `rgba(201, 30, 36, ${flashAlpha.toFixed(3)})`;
-      const thick = 9 * (1 - flashDist / 0.14) + 2;
-      ctx.beginPath();
-      ctx.moveTo(16, H * 0.79);
-      ctx.quadraticCurveTo(W * 0.48, H * 0.44 - thick, W - 16, H * 0.17);
-      ctx.quadraticCurveTo(W * 0.52, H * 0.46 + thick, 16, H * 0.79);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
     }
 
-    // Top Woodblock Header Plaque
+    // Top Plaque
     ctx.save();
-    ctx.fillStyle = "#111014";
+    ctx.fillStyle = "#0D0C12";
     ctx.fillRect(18, 14, W - 36, 28);
     ctx.strokeStyle = bandColor;
     ctx.lineWidth = 1.2;
@@ -1083,18 +1192,18 @@ export async function renderRelicInvocationRevealGif(input: {
     ctx.textBaseline = "middle";
     ctx.fillText(
       p < 0.46
-        ? `INVOKING ${relic.tierLabel} · ${relic.name.toUpperCase()}...`
+        ? `UNSEALING ${relic.tierLabel} GRIMOIRE...`
         : `✦ ${FRAME_RARITY_LABELS[band].toUpperCase()} FRAME UNLOCKED ✦`,
       W / 2,
       28.5
     );
 
-    // Bottom Woodblock Result Plaque
-    ctx.fillStyle = "#111014";
+    // Bottom Plaque
+    ctx.fillStyle = "#0D0C12";
     ctx.fillRect(18, H - 76, W - 36, 60);
     ctx.fillStyle = bandColor;
     ctx.fillRect(18, H - 76, W - 36, 2.5);
-    ctx.strokeStyle = "rgba(242, 236, 224, 0.25)";
+    ctx.strokeStyle = "rgba(242, 236, 224, 0.22)";
     ctx.lineWidth = 1;
     ctx.strokeRect(18, H - 76, W - 36, 60);
 
@@ -1102,7 +1211,7 @@ export async function renderRelicInvocationRevealGif(input: {
     ctx.font = `800 17px ${FONT_DISPLAY}`;
     ctx.fillStyle = "#F4EFE2";
     ctx.fillText(
-      p < 0.46 ? "UNSEALING SUMI-E RELIC..." : frameMeta.name.toUpperCase(),
+      p < 0.46 ? "AWAKENING GRIMOIRE..." : frameMeta.name.toUpperCase(),
       W / 2,
       H - 53,
       W - 56

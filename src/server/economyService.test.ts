@@ -17,6 +17,7 @@ import {
   calculateWorkPayout,
   computeEffectiveDailyStreak,
   computeEffectiveMonthlyProgress,
+  computeGlassStarDropOdds,
   computeNextDailyStreak,
   formatMonthLabel,
   formatStreakMultiplier,
@@ -26,9 +27,12 @@ import {
   getDailyStreakWindowRemainingMs,
   getNewlyUnlockedMonthlyTiers,
   getNextMonthlyMilestone,
+  getRequiredGlassStarEntitiesForMorph,
   getStarUpgradeCost,
   getUtcMonthKey,
+  rollGlassStarEntityDrop,
 } from "../web/engine/economy";
+import { assignJobBoardSlotTx } from "./socialService";
 import { KAGERA_DEC_2026_ID } from "../web/data/characters";
 import { selectLowStarDuplicateBurnTargets } from "../web/engine/gacha";
 import { openKageraDatabase } from "./db";
@@ -203,10 +207,7 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
         assert.equal(res.state.inventory.tickets, 0);
         assert.equal(res.state.inventory.ink_essence, 0);
         assert.equal(res.state.inventory.wishlist_charm, masterTier.rewards.wishlist_charm);
-        assert.equal(
-          res.state.inventory.morph_vial_standard,
-          masterTier.rewards.morph_vial_standard
-        );
+        assert.equal(res.state.inventory.swap_orb, masterTier.rewards.swap_orb);
       } else if (day === 20) {
         assert.deepEqual(
           res.unlockedMonthlyTiers.map((t) => t.id),
@@ -214,7 +215,10 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
         );
         assert.deepEqual(res.state.monthlyClaimedTiers, ["master", "supreme"]);
         assert.equal(res.state.inventory.gems, 0);
-        assert.equal(res.state.inventory.swap_orb, supremeTier.rewards.swap_orb);
+        assert.equal(
+          res.state.inventory.swap_orb,
+          (masterTier.rewards.swap_orb ?? 0) + (supremeTier.rewards.swap_orb ?? 0)
+        );
         assert.equal(res.state.inventory.drop_pass, supremeTier.rewards.drop_pass);
       } else if (day === 30) {
         assert.deepEqual(
@@ -226,7 +230,13 @@ test("monthly daily prizes count 10 -> 20 -> 30 for Master, Supreme, Extra Supre
         assert.equal(res.state.inventory.tickets, 0);
         assert.equal(res.state.inventory.ink_essence, 0);
         assert.equal(res.state.inventory.aura_scroll, extraTier.rewards.aura_scroll);
-        assert.equal(res.state.inventory.morph_vial_mystic, extraTier.rewards.morph_vial_mystic);
+        assert.equal(
+          res.state.inventory.swap_orb,
+          (masterTier.rewards.swap_orb ?? 0) +
+            (supremeTier.rewards.swap_orb ?? 0) +
+            (extraTier.rewards.swap_orb ?? 0)
+        );
+        assert.equal(res.state.inventory.glass_star_entity, 0);
       } else {
         // Day 31 must NOT re-grant any monthly tier
         assert.deepEqual(res.unlockedMonthlyTiers, []);
@@ -437,7 +447,10 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
     assert.equal(stateWithFrame.cosmeticInstances.length, 1);
     assert.equal(stateWithFrame.cosmeticInstances[0].equippedCardCode, null);
 
-    purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_morph_vial_standard", t0 + DAILY_COOLDOWN_MS + 30);
+    // Morph currency is Glass Star Entity (earned exclusively via Job Board kwork, NOT bought in shop)
+    assignJobBoardSlotTx(db, DEFAULT_PLAYER_ID, 0, cardCode, t0 + DAILY_COOLDOWN_MS + 25);
+    const workHarvest = performWorkTx(db, DEFAULT_PLAYER_ID, t0 + DAILY_COOLDOWN_MS + 30, () => 0.1);
+    assert.ok(workHarvest.glassStarHarvest.quantity >= 1);
     purchaseShopItemTx(db, DEFAULT_PLAYER_ID, "buy_swap_orb", t0 + DAILY_COOLDOWN_MS + 40);
 
     // Equip owned Frame onto card
@@ -458,7 +471,8 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400
     );
 
-    // Applying a Standard Morph consumes 1 Standard Morph Vial
+    // Applying a Standard Morph consumes 1 Glass Star Entity (strictly exclusive morph currency)
+    const entitiesBefore = workHarvest.state.inventory.glass_star_entity;
     const morphed = applyWorkshopActionTx(
       db,
       DEFAULT_PLAYER_ID,
@@ -467,9 +481,12 @@ test("shop crafting and workshop cosmetics enforce physical instances, morph via
       t0 + DAILY_COOLDOWN_MS + 70
     );
     assert.equal(morphed.card.cosmetics.morph, "cyber_neon");
-    assert.equal(morphed.state.inventory.morph_vial_standard, 0);
+    assert.equal(
+      morphed.state.inventory.glass_star_entity,
+      entitiesBefore - getRequiredGlassStarEntitiesForMorph("cyber_neon")
+    );
 
-    // Applying a Mystic Morph without a Mystic Vial fails
+    // Applying a Rare/Mystic Morph (2x Glass Star Entities) fails without enough entities
     assert.throws(
       () =>
         applyWorkshopActionTx(
@@ -545,17 +562,38 @@ test("wishlist charm, wishlist toggle, and safe art URL validation work as expec
   }
 });
 
-test("work shift scales with owned cards, minigame awards real rewards, and reminders fire exactly once per cooldown", () => {
+test("work shift requires Job Board workers, scales Glass Star Entity odds & bulk by Job Board power, minigame awards real rewards, and reminders fire once per cooldown", () => {
   const db = openKageraDatabase(":memory:");
   try {
     const t0 = 1_700_000_000_000;
     const userId = "collector_rm_1";
 
-    // Work with 0 cards gives base payout (60 Gold, 0 Ink) and enforces 1h cooldown
-    const w1 = performWorkTx(db, userId, t0);
-    assert.deepEqual(w1.payout, calculateWorkPayout(0, 0));
-    assert.equal(w1.state.inventory.gold, 60);
-    assert.equal(w1.state.inventory.ink_essence, 0);
+    // Power-scaled Glass Star Entity odds verify fair low-power & guaranteed high-power Bulk yields
+    const lowOdds = computeGlassStarDropOdds(90);
+    const highOdds = computeGlassStarDropOdds(1350);
+    assert.ok(lowOdds.dropChance >= 0.45 && lowOdds.dropChance < 0.7);
+    assert.equal(highOdds.dropChance, 1);
+    assert.ok(highOdds.bulkChance > 0.7 && highOdds.minYield >= 2 && highOdds.maxBulkYield >= 5);
+    const bulkSample = rollGlassStarEntityDrop(1350, () => 0.3);
+    assert.ok(bulkSample.quantity >= 3 && bulkSample.isBulk);
+
+    // Empty Job Board MUST reject kwork cleanly!
+    assert.throws(
+      () => performWorkTx(db, userId, t0),
+      (err: unknown) =>
+        err instanceof EconomyError && err.statusCode === 400 && /Job Board is empty/i.test(err.message)
+    );
+
+    // Drop, claim, and assign 1 card to Job Board -> unlocks work & Glass Star Entity harvesting!
+    performThreeCardDropTx(db, userId, { now: t0 - 10_000, randomFn: () => 0.25 });
+    const claimed = claimDropSlotTx(db, userId, 0, t0 - 5_000);
+    assignJobBoardSlotTx(db, userId, 0, claimed.claimedCard.code, t0 - 2_000);
+
+    const w1 = performWorkTx(db, userId, t0, () => 0.15);
+    assert.equal(w1.workerCount, 1);
+    assert.ok(w1.payout.gold > 60);
+    assert.ok(w1.glassStarHarvest.quantity >= 1);
+    assert.equal(w1.state.inventory.glass_star_entity, w1.glassStarHarvest.quantity);
     assert.throws(
       () => performWorkTx(db, userId, t0 + WORK_COOLDOWN_MS - 1_000),
       (err: unknown) => err instanceof EconomyError && err.statusCode === 400

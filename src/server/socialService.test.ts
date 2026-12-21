@@ -115,9 +115,13 @@ test("Job Board assigns up to 5 workers, auto-fills highest Effort, and boosts k
   assert.equal(manualJb.slots[0].card?.code, codes[0]);
 
   // Auto-fill best 5 via Discord k!jb auto
-  const autoReply = await handlePrefixMessage(db, alice, "k!jb auto", { now });
+  const autoReply = await handlePrefixMessage(db, alice, "k!jb auto", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(autoReply);
   assert.match(autoReply.embed.toJSON().title ?? "", /Job Board · 5\/5/);
+  assert.ok(autoReply.attachment && autoReply.attachment.buffer.length > 50_000);
 
   const filledJb = getJobBoardSummary(db, alice, now);
   assert.equal(filledJb.assignedCount, 5);
@@ -325,26 +329,34 @@ test("Discord Shop, Buy, Multi-Burn Dupes confirmation, and Leaderboards work en
   const alice = "888888888888888888";
   const codes = seedPlayerWithCards(db, alice, 3, now);
 
-  // Shop defaults to Gem Store, with 5 owner-locked tabs: Gems ($), Ink & Tickets, Frames, Vials & Orbs, Boosters
+  // Shop defaults to Gem Store, with 6 owner-locked tabs across 2 clean 3-button rows:
+  // Row 1: Gems ($), Ink & Tickets, Frames (Gems) | Row 2: Glows (Gems), Vials & Orbs, Boosters
   const shopReply = await handlePrefixMessage(db, alice, "k!shop", { now });
   assert.ok(shopReply);
   assert.match(shopReply.embed.toJSON().title ?? "", /Shop · Gem Store/);
-  assert.equal(shopReply.buttons?.length, 5);
+  const allShopTabs = shopReply.buttonRows?.flat() ?? [];
+  assert.equal(allShopTabs.length, 6);
 
   // Security: stranger cannot switch alice's Shop tabs
-  const strangerShop = handleShopTabButton(db, "777777777777777777", shopReply.buttons![1].customId, now);
+  const strangerShop = handleShopTabButton(db, "777777777777777777", allShopTabs[1].customId, now);
   assert.equal(strangerShop.ok, false);
 
-  const gemShopTabRes = handleShopTabButton(db, alice, shopReply.buttons![1].customId, now);
+  const gemShopTabRes = handleShopTabButton(db, alice, allShopTabs[1].customId, now);
   assert.equal(gemShopTabRes.ok, true);
   assert.match(gemShopTabRes.reply!.embed.toJSON().title ?? "", /Ink & Tickets/);
 
-  const framesTabRes = handleShopTabButton(db, alice, shopReply.buttons![2].customId, now);
+  const framesTabRes = handleShopTabButton(db, alice, allShopTabs[2].customId, now);
   assert.equal(framesTabRes.ok, true);
   assert.match(framesTabRes.reply!.embed.toJSON().title ?? "", /Celestial Frame Relics/);
   assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /450 Gold/);
   assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /150 Gems/);
   assert.match(framesTabRes.reply!.embed.toJSON().description ?? "", /290 Gems/);
+
+  const glowsTabRes = handleShopTabButton(db, alice, allShopTabs[3].customId, now);
+  assert.equal(glowsTabRes.ok, true);
+  assert.match(glowsTabRes.reply!.embed.toJSON().title ?? "", /Card Glows & Mystic Dye/);
+  assert.match(glowsTabRes.reply!.embed.toJSON().description ?? "", /65 Gems/);
+  assert.match(glowsTabRes.reply!.embed.toJSON().description ?? "", /290 Gems/);
 
   // Buying a Gem Pack in Discord never credits free Gems
   const gemBuyReply = await handlePrefixMessage(db, alice, "k!buy gem_pack_starter", { now });

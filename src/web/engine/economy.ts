@@ -5,8 +5,10 @@ export type CurrencySlug = "gold" | "tickets" | "gems";
 export type DustSlug = "dust_1" | "dust_2" | "dust_3" | "dust_4" | "dust_5";
 export type MaterialSlug = DustSlug | "ink_essence";
 export type ConsumableSlug =
+  | "glass_star_entity"
   | "morph_vial_standard"
   | "morph_vial_mystic"
+  | "mystic_dye"
   | "aura_scroll"
   | "swap_orb";
 export type BoosterSlug = "drop_pass" | "wishlist_charm";
@@ -47,8 +49,10 @@ export const ALL_ITEM_SLUGS: readonly ItemSlug[] = [
   "dust_4",
   "dust_5",
   "ink_essence",
+  "glass_star_entity",
   "morph_vial_standard",
   "morph_vial_mystic",
+  "mystic_dye",
   "aura_scroll",
   "swap_orb",
   "drop_pass",
@@ -134,6 +138,15 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
 
   // Cosmetic Consumables
   {
+    slug: "glass_star_entity",
+    name: "Glass Star Entity",
+    shortName: "Glass Star",
+    category: "consumable",
+    description:
+      "Refractive liquid-glass celestial star harvested exclusively from Job Board work shifts (kwork). Drop chance and Bulk yields scale with your Job Board's total card power. Can ONLY be spent to Morph cards (kmorph).",
+    accentHex: "#D8E8FF",
+  },
+  {
     slug: "morph_vial_standard",
     name: "Standard Morph Vial",
     shortName: "Std Morph Vial",
@@ -148,6 +161,14 @@ export const ITEM_CATALOG: readonly ItemCatalogEntry[] = [
     category: "consumable",
     description: "Consumed in the Workshop to apply rare Blush Sakura or Jade Celadon color morph grades.",
     accentHex: "#F0A1C8",
+  },
+  {
+    slug: "mystic_dye",
+    name: "Mystic Dye",
+    shortName: "Mystic Dye",
+    category: "consumable",
+    description: "Premium Gem-only dye vial. Consumed via k!dye <code> to roll a random Common, Legendary, or Mythic Optical Card Glow onto a card.",
+    accentHex: "#2DFFC4",
   },
   {
     slug: "aura_scroll",
@@ -200,8 +221,10 @@ export function createEmptyInventory(): InventoryQuantities {
     dust_4: 0,
     dust_5: 0,
     ink_essence: 0,
+    glass_star_entity: 0,
     morph_vial_standard: 0,
     morph_vial_mystic: 0,
+    mystic_dye: 0,
     aura_scroll: 0,
     swap_orb: 0,
     drop_pass: 0,
@@ -400,7 +423,7 @@ export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
     rewards: {
       gold: 1000,
       wishlist_charm: 1,
-      morph_vial_standard: 1,
+      swap_orb: 1,
     },
     badgeSprite: {
       imagePath: MONTHLY_BADGE_SHEET_PATH,
@@ -446,7 +469,7 @@ export const MONTHLY_PRIZE_TIERS: readonly MonthlyPrizeTierDef[] = [
       gold: 5000,
       drop_pass: 2,
       aura_scroll: 1,
-      morph_vial_mystic: 1,
+      swap_orb: 2,
     },
     badgeSprite: {
       imagePath: MONTHLY_BADGE_SHEET_PATH,
@@ -769,6 +792,138 @@ export function getStarUpgradeCost(stars: StarTier): StarUpgradeCost | null {
   return STAR_UPGRADE_COSTS[stars];
 }
 
+export interface GlassStarDropOdds {
+  workerPower: number;
+  tierLabel: string;
+  /** Probability [0..1] of harvesting at least 1 Glass Star Entity */
+  dropChance: number;
+  /** Probability [0..1] of triggering a Bulk Harvest surge (when drop succeeds) */
+  bulkChance: number;
+  /** Minimum entities granted on a successful drop */
+  minYield: number;
+  /** Maximum entities possible when a Bulk Surge lands */
+  maxBulkYield: number;
+}
+
+export interface GlassStarHarvestResult {
+  quantity: number;
+  isBulk: boolean;
+  odds: GlassStarDropOdds;
+}
+
+/**
+ * Computes transparent, fair, Job-Board-Power-driven Glass Star Entity harvest odds.
+ * - Requires >= 1 assigned Job Board worker (0 power -> 0% drop).
+ * - Low-power starters still get a fair ~45%-65% chance for 1x (plus lucky 10% double).
+ * - High-power squads reach 100% guaranteed drop + escalating Bulk Surges (2x to 6x).
+ */
+export function computeGlassStarDropOdds(workerEffortTotal: number): GlassStarDropOdds {
+  const power = Math.max(0, Math.floor(workerEffortTotal));
+  if (power <= 0) {
+    return {
+      workerPower: 0,
+      tierLabel: "Unstaffed",
+      dropChance: 0,
+      bulkChance: 0,
+      minYield: 0,
+      maxBulkYield: 0,
+    };
+  }
+
+  // Smooth fair ramp: 45% base at starter power -> 100% guaranteed at 700+ Total Job Board Power
+  const dropChance = Number(Math.min(1, 0.45 + (power / 700) * 0.55).toFixed(4));
+
+  if (power < 250) {
+    return {
+      workerPower: power,
+      tierLabel: "Initiate Shift",
+      dropChance,
+      bulkChance: 0.1,
+      minYield: 1,
+      maxBulkYield: 2,
+    };
+  }
+  if (power < 600) {
+    const t = (power - 250) / 350;
+    return {
+      workerPower: power,
+      tierLabel: "Artisan Shift",
+      dropChance,
+      bulkChance: Number((0.2 + t * 0.28).toFixed(4)),
+      minYield: 1,
+      maxBulkYield: 3,
+    };
+  }
+  if (power < 1100) {
+    const t = (power - 600) / 500;
+    return {
+      workerPower: power,
+      tierLabel: "Vanguard Shift",
+      dropChance,
+      bulkChance: Number((0.5 + t * 0.28).toFixed(4)),
+      minYield: 1,
+      maxBulkYield: 4,
+    };
+  }
+  if (power < 1600) {
+    const t = (power - 1100) / 500;
+    return {
+      workerPower: power,
+      tierLabel: "Imperial Shift",
+      dropChance: 1,
+      bulkChance: Number((0.72 + t * 0.2).toFixed(4)),
+      minYield: 2,
+      maxBulkYield: 5,
+    };
+  }
+  return {
+    workerPower: power,
+    tierLabel: "Sovereign Resonance",
+    dropChance: 1,
+    bulkChance: 0.88,
+    minYield: 3,
+    maxBulkYield: 6,
+  };
+}
+
+/**
+ * Rolls Glass Star Entity harvest quantity from Total Job Board Power.
+ */
+export function rollGlassStarEntityDrop(
+  workerEffortTotal: number,
+  randomFn: () => number = Math.random
+): GlassStarHarvestResult {
+  const odds = computeGlassStarDropOdds(workerEffortTotal);
+  if (odds.workerPower <= 0 || odds.dropChance <= 0) {
+    return { quantity: 0, isBulk: false, odds };
+  }
+
+  const hitRoll = randomFn();
+  if (hitRoll >= odds.dropChance) {
+    return { quantity: 0, isBulk: false, odds };
+  }
+
+  let quantity = odds.minYield;
+  let isBulk = quantity >= 2;
+
+  const bulkRoll = randomFn();
+  if (bulkRoll < odds.bulkChance && odds.maxBulkYield > odds.minYield) {
+    const span = odds.maxBulkYield - odds.minYield;
+    const bonusRoll = randomFn();
+    const extra = Math.max(1, Math.min(span, 1 + Math.floor(bonusRoll * span)));
+    quantity = odds.minYield + extra;
+    isBulk = true;
+  }
+
+  return { quantity, isBulk, odds };
+}
+
+export function getRequiredGlassStarEntitiesForMorph(morphId: MorphId): number {
+  if (morphId === "default_silver") return 0;
+  if (morphId === "pastel_sakura" || morphId === "gameboy_classic") return 2;
+  return 1;
+}
+
 export function getRequiredMorphVial(morphId: MorphId): "morph_vial_standard" | "morph_vial_mystic" {
   if (morphId === "pastel_sakura" || morphId === "gameboy_classic") {
     return "morph_vial_mystic";
@@ -896,27 +1051,25 @@ export const SHOP_CATALOG: readonly ShopItemDef[] = [
     costs: [{ slug: "gems", quantity: 180 }],
     reward: { kind: "stackable", slug: "tickets", quantity: 5 },
   },
+  {
+    id: "buy_mystic_dye",
+    name: "Mystic Dye (1×)",
+    section: "gem_shop",
+    description: "Gem-exclusive pigment vial — the ONLY way to obtain Common, Legendary & Mythic Optical Card Glows (k!dye <code>).",
+    costs: [{ slug: "gems", quantity: 65 }],
+    reward: { kind: "stackable", slug: "mystic_dye", quantity: 1 },
+  },
+  {
+    id: "buy_mystic_dye_bundle",
+    name: "Mystic Dye Bundle (5×)",
+    section: "gem_shop",
+    description: "Bundle of 5 Gem-exclusive Mystic Dyes for rolling Optical Card Glows (Save 11% in Gems).",
+    costs: [{ slug: "gems", quantity: 290 }],
+    reward: { kind: "stackable", slug: "mystic_dye", quantity: 5 },
+  },
 
-  // Cosmetic Consumables (Frames are exclusively invoked via Sumi-e Celestial Frame Relics — no direct-buy bypass)
-  {
-    id: "buy_morph_vial_standard",
-    name: "Standard Morph Vial",
-    section: "consumables",
-    description: "Applies Champagne Foil, Cobalt Cyan, Crimson Ink, or Silver Matte morphs in Workshop.",
-    costs: [{ slug: "gold", quantity: 75 }],
-    reward: { kind: "stackable", slug: "morph_vial_standard", quantity: 1 },
-  },
-  {
-    id: "buy_morph_vial_mystic",
-    name: "Mystic Morph Vial",
-    section: "consumables",
-    description: "Applies rare Blush Sakura or Jade Celadon color morphs in Workshop.",
-    costs: [
-      { slug: "gold", quantity: 140 },
-      { slug: "ink_essence", quantity: 10 },
-    ],
-    reward: { kind: "stackable", slug: "morph_vial_mystic", quantity: 1 },
-  },
+  // Cosmetic Consumables
+  // Frames -> Sumi-e Celestial Frame Relics | Color Morphs -> Glass Star Entities (Job Board kwork exclusive!)
   {
     id: "buy_aura_scroll",
     name: "Aura Scroll",

@@ -1,6 +1,20 @@
 # Deploying KAGERA 24/7 (Discord Bot + Web Studio + OAuth Login)
 
-This project is pre-configured to run **both** the KAGERA Express website and the live Discord bot inside a single container (`npm run start:all`) with persistent SQLite storage at `/data/kagera.db` and a `/api/health` endpoint.
+This project is pre-configured to run **both** the KAGERA Express website and the live Discord bot inside a single container (`npm run start:all`) OR lightweight Discord-bot-only mode (`node index.js` / `npm run bot`) on free Pterodactyl hosts with persistent SQLite storage (`kagera.db`).
+
+## Option 0 — Free No-Card Discord Bot Host (Wispbyte / Bot-Hosting.net — \$0/mo)
+1. Create a free Node.js (Node 20/22) server on **Wispbyte** or **Bot-Hosting.net** (no credit card required).
+2. Under **Startup / Git**, link your GitHub repository `https://github.com/owapogi123/KAGERA.git` (branch `main`, Auto-Update ON, Main File: `index.js`).
+3. Upload/create a `.env` file in the server's **Files** tab with:
+   ```env
+   DISCORD_TOKEN=YOUR_BOT_TOKEN
+   DISCORD_CLIENT_ID=1579637688133230674
+   DISCORD_SERVER_INVITE=https://discord.gg/cZZAWqbHS
+   DISCORD_ENABLE_MEMBER_INTENT=true
+   KAGERA_DB_PATH=kagera.db
+   ```
+4. Click **Start** — the host runs `npm install` and `node index.js`, keeping KAGERA online **24/7** even when your laptop is off!
+5. *(Optional)* Upload your existing local `kagera.db` file into the server's root folder via the **Files** tab if you want to keep all your existing cards & Gold!
 
 ## Option A — Railway (Fastest 1-Click Cloud Deploy)
 1. Push this repo to GitHub and create a **New Project → Deploy from GitHub Repo** on [railway.app](https://railway.app).

@@ -81,6 +81,14 @@ const ITEM_ALIASES: Readonly<Record<string, ItemSlug>> = {
   "5s dust": "dust_5",
 
   // Consumables
+  glass_star_entity: "glass_star_entity",
+  "glass star entity": "glass_star_entity",
+  "glass star entities": "glass_star_entity",
+  "glass star": "glass_star_entity",
+  "glass stars": "glass_star_entity",
+  glassstar: "glass_star_entity",
+  gse: "glass_star_entity",
+
   morph_vial_standard: "morph_vial_standard",
   "standard morph vial": "morph_vial_standard",
   "standard morph vials": "morph_vial_standard",
@@ -98,6 +106,14 @@ const ITEM_ALIASES: Readonly<Record<string, ItemSlug>> = {
   "mystic morph vials": "morph_vial_mystic",
   "mystic vial": "morph_vial_mystic",
   "mystic vials": "morph_vial_mystic",
+
+  mystic_dye: "mystic_dye",
+  mysticdye: "mystic_dye",
+  "mystic dye": "mystic_dye",
+  "mystic dyes": "mystic_dye",
+  dye: "mystic_dye",
+  dyes: "mystic_dye",
+  mdye: "mystic_dye",
 
   aura_scroll: "aura_scroll",
   "aura scroll": "aura_scroll",
@@ -175,6 +191,12 @@ const UNAMBIGUOUS_BARE_ITEM_ALIASES = new Set<string>([
   "mystic morph vial",
   "mystic morph vials",
   "mystic vial",
+  "mystic_dye",
+  "mystic dye",
+  "mystic dyes",
+  "mysticdye",
+  "dye",
+  "dyes",
   "aura_scroll",
   "aura scroll",
   "swap_orb",

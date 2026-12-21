@@ -15,6 +15,7 @@ import {
   handleDropCommand,
   handleFrameDismantleButton,
   handleJobBoardAutoFillButton,
+  handleMysticDyeButton,
   handlePrefixMessage,
   matchFrameOption,
 } from "./discordHandlers";
@@ -27,6 +28,7 @@ import {
 import {
   addItemQty,
   addWishlistTx,
+  applyWorkshopActionTx,
   ensureUserExists,
   getFullState,
   performSinglePullTx,
@@ -34,6 +36,8 @@ import {
   purchaseGemPackTx,
   purchaseShopItemTx,
 } from "./economyService";
+import { SHOP_CATALOG_MAP } from "../web/engine/economy";
+import { isCardGlowAuraId } from "../web/engine/cardGlows";
 import {
   getAllDynamicRelicOdds,
   getLimitedFrameSupplyStatus,
@@ -117,8 +121,8 @@ test("active bespoke character signature frames (Toji Mythic & Yuta Legendary) a
   assert.ok(png.byteLength > 50_000);
 });
 
-test("expanded 90-character roster supports live Wishlist Drop Pings on /drop", async () => {
-  assert.equal(CHARACTERS.length, 90);
+test("expanded 1,000+ character roster supports live Wishlist Drop Pings on /drop", async () => {
+  assert.ok(CHARACTERS.length >= 1000, `Expected 1,000+ roster, got ${CHARACTERS.length}`);
   const db = openKageraDatabase(":memory:");
   const dropperId = "100200300400500600";
   const wisherId = "200300400500600700";
@@ -291,10 +295,10 @@ test("dynamic scarcity Frame Relics tighten Crown Mythic odds with circulation &
     "Expected dynamic Crown Mythic odds to tighten under high circulation & post-jackpot cooldown"
   );
 
-  // kshop Frames tab renders Celestial Relics + 2 button rows (tabs + Invoke buttons)
+  // kshop Frames tab renders Celestial Relics + 3 button rows (2x3 shop tabs + 3 Invoke buttons)
   const shopReply = handleShopCommand(db, uid, "frames", t0);
-  assert.equal(shopReply.buttonRows?.length, 2);
-  assert.equal(shopReply.buttonRows?.[1].length, 3);
+  assert.equal(shopReply.buttonRows?.length, 3);
+  assert.equal(shopReply.buttonRows?.[2].length, 3);
   assert.match(shopReply.embed.toJSON().description ?? "", /Astral Orrery/);
   assert.match(shopReply.embed.toJSON().description ?? "", /Higanbana Mirror/);
   assert.match(shopReply.embed.toJSON().description ?? "", /Sovereign Eclipse/);
@@ -385,9 +389,10 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
   assert.equal(dailyBtnRes.ok, true);
   assert.equal(dailyBtnRes.mode, "update_hub");
   assert.equal(dailyBtnRes.reply?.buttons?.[0].disabled, true); // Daily now on cooldown!
-  const workBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![1].customId, { now: t0 + 20 });
-  assert.equal(workBtnRes.ok, true);
-  assert.ok(getFullState(db, uid, t0 + 20).inventory.gold > 0);
+  // Clicking Work with an empty Job Board rejects cleanly until at least 1 card is assigned!
+  const emptyWorkBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![1].customId, { now: t0 + 15 });
+  assert.equal(emptyWorkBtnRes.ok, false);
+  assert.match(emptyWorkBtnRes.ephemeralMessage ?? "", /Job Board is empty/i);
 
   // Seed 18 cards so we test pagination (2 pages), latest-card shorthands, bulk lock/tag, max polish, and Auto-Fill!
   addItemQty(db, uid, "tickets", 18);
@@ -408,6 +413,12 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
     codes.push(pull.pulledCard.code);
   }
   const latestCode = codes[codes.length - 1];
+
+  // Auto-fill Job Board -> now clicking Daily Hub Work button succeeds & pays Gold + Glass Star Entity!
+  await handlePrefixMessage(db, uid, "kjb auto", { now: t0 + 1_100, allowRemoteAutoFetch: false });
+  const workBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![1].customId, { now: t0 + 1_200 });
+  assert.equal(workBtnRes.ok, true);
+  assert.ok(getFullState(db, uid, t0 + 1_200).inventory.gold > 0);
 
   // 2a) Zero-code latest card: `kv` (no code) renders latest card PNG, `klock` locks latest card
   const latestView = await handlePrefixMessage(db, uid, "kv", {
@@ -466,12 +477,24 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
   assert.ok(colSearch);
   assert.match(colSearch.embed.toJSON().title ?? "", /Collection · #fav · 2/);
 
-  // 4) 1-click Auto-Fill buttons on `kjb` & `kalbum`
-  const jbView = await handlePrefixMessage(db, uid, "kjb", { now: t0 + 2090 });
+  // 4) 1-click Auto-Fill buttons on `kjb` & `kalbum` (plus monochrome editorial Job Board PNG UI!)
+  const jbView = await handlePrefixMessage(db, uid, "kjb", {
+    now: t0 + 2090,
+    targetDisplayName: "owa",
+    allowRemoteAutoFetch: false,
+  });
   assert.ok(jbView?.buttons?.[0]);
-  const jbAuto = handleJobBoardAutoFillButton(db, uid, jbView.buttons[0].customId, t0 + 2100);
+  assert.ok(jbView.attachment && jbView.attachment.buffer.length > 50_000, "empty kjb must render PNG board");
+  assert.equal(jbView.attachment.buffer.readUInt32BE(16), 720, "Job Board vertical PNG width must be 720");
+  assert.equal(jbView.attachment.buffer.readUInt32BE(20), 1080, "Job Board vertical PNG height must be 1080");
+  const jbAuto = await handleJobBoardAutoFillButton(db, uid, jbView.buttons[0].customId, {
+    now: t0 + 2100,
+    ownerDisplayName: "owa",
+    allowRemoteAutoFetch: false,
+  });
   assert.equal(jbAuto.ok, true);
   assert.match(jbAuto.reply?.embed.toJSON().title ?? "", /Job Board · 5\/5/);
+  assert.ok(jbAuto.reply?.attachment && jbAuto.reply.attachment.buffer.length > 50_000, "filled kjb must render PNG board");
 
   const albView = await handlePrefixMessage(db, uid, "kalbum", {
     now: t0 + 2110,
@@ -496,7 +519,10 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
   ).run(uid, t0 + 2140, uid, t0 + 2141, uid, t0 + 2142);
   const vault = await handlePrefixMessage(db, uid, "kframes", { now: t0 + 2150 });
   assert.ok(vault);
-  assert.match(vault.embed.toJSON().title ?? "", /Frame Codex · 1\/60 Unlocked \(3 Total\)/);
+  assert.match(
+    vault.embed.toJSON().title ?? "",
+    new RegExp(`Frame Codex · 1/${FRAMES.length - 1} Unlocked \\(3 Total\\)`)
+  );
   assert.equal(vault.buttons?.[0].disabled, false);
 
   const goldBeforeDismantle = getFullState(db, uid, t0 + 2150).inventory.gold;
@@ -639,9 +665,9 @@ test("all 19 Legendary frames (Yuta Signature + 18 bespoke 2D/3D Legendary frame
   }
 });
 
-test("all 8 Mythic collection frames (Bloodmoon Wisteria, 3 Twin Qilin, Obsidian Lotus, Opera Dragon, Sumi-e Brush & Yin-Yang) are registered in Crown Mythic tier, keyword-matchable, and loadable PNGs", async () => {
+test("all 14 Mythic collection frames are registered in Crown Mythic tier, keyword-matchable, and loadable PNGs", async () => {
   const mythFrames = FRAMES.filter((f) => f.id.startsWith("myth_"));
-  assert.equal(mythFrames.length, 8);
+  assert.equal(mythFrames.length, 14);
 
   const mythicPool = FRAME_RELICS_MAP.relic_mythic.pool;
   const legendaryPool = FRAME_RELICS_MAP.relic_legendary.pool;
@@ -666,6 +692,12 @@ test("all 8 Mythic collection frames (Bloodmoon Wisteria, 3 Twin Qilin, Obsidian
   assert.equal(matchFrameOption("operadragon")?.id, "myth_opera_dragon");
   assert.equal(matchFrameOption("sumiebrush")?.id, "myth_sumie_brush");
   assert.equal(matchFrameOption("yinyang")?.id, "myth_yinyang_siren");
+  assert.equal(matchFrameOption("abyssaldrift")?.id, "myth_abyssal_drift");
+  assert.equal(matchFrameOption("crimsoncovenant")?.id, "myth_crimson_covenant");
+  assert.equal(matchFrameOption("peacockdeity")?.id, "myth_gilded_mahakala");
+  assert.equal(matchFrameOption("ghostfire")?.id, "myth_kitsune_ghostfire");
+  assert.equal(matchFrameOption("chronosphere")?.id, "myth_astral_chronosphere");
+  assert.equal(matchFrameOption("starwhale")?.id, "myth_nocturne_starwhale");
 });
 
 test("all 10 Classic 2D/3D Common & Refined frames are unique with zero higher-tier duplication in Astral Orrery", async () => {
@@ -697,4 +729,99 @@ test("all 10 Classic 2D/3D Common & Refined frames are unique with zero higher-t
   ] as const) {
     assert.equal(matchFrameOption(kw)?.id, expectedId);
   }
+});
+
+test("Optical Card Glows can ONLY be obtained via Gem-exclusive Mystic Dye (zero-bypass security + live 600x840 reroll)", async () => {
+  const db = openKageraDatabase(":memory:");
+  const uid = "990000000000000888";
+  const otherUid = "990000000000000889";
+  const t0 = 1_785_000_000_000;
+
+  ensureUserExists(db, uid, t0);
+  addItemQty(db, uid, "tickets", 1);
+  addItemQty(db, uid, "aura_scroll", 5);
+  addItemQty(db, uid, "gold", 50_000);
+  const pulled = performSinglePullTx(db, uid, { now: t0 + 10 });
+  const code = pulled.pulledCard.code;
+
+  // 1) Verify Mystic Dye is strictly priced in Gems ONLY in SHOP_CATALOG
+  const singleDye = SHOP_CATALOG_MAP.buy_mystic_dye;
+  const bundleDye = SHOP_CATALOG_MAP.buy_mystic_dye_bundle;
+  assert.ok(singleDye && bundleDye);
+  assert.deepEqual(singleDye.costs, [{ slug: "gems", quantity: 65 }]);
+  assert.deepEqual(bundleDye.costs, [{ slug: "gems", quantity: 290 }]);
+
+  // 2) Zero-bypass: Aura Scrolls CANNOT inscribe any Optical Card Glow (strict HTTP 403 block!)
+  assert.throws(
+    () =>
+      applyWorkshopActionTx(
+        db,
+        uid,
+        code,
+        { action: "inscribe_aura", auraId: "glow_myth_sovereign_white" },
+        t0 + 20
+      ),
+    /Optical Card Glows can only be obtained using a Mystic Dye/i
+  );
+
+  // Prefix `k!glow <code> sovereignwhite` must also reject when unowned
+  const blockedCmd = await handlePrefixMessage(db, uid, `k!glow ${code} sovereignwhite`, {
+    now: t0 + 30,
+  });
+  assert.ok(blockedCmd);
+  assert.match(blockedCmd.embed.toJSON().title ?? "", /Mystic Dye Required/i);
+
+  // 3) Cannot buy Mystic Dye without Gems (even with 50,000 Gold!)
+  assert.throws(() => purchaseShopItemTx(db, uid, "buy_mystic_dye", t0 + 40), /Insufficient Gems/i);
+
+  // 4) Buy 2x Mystic Dye with Gems via bulk `k!buy mysticdye 2` (130 Gems)
+  addItemQty(db, uid, "gems", 150);
+  const buyRes = await handlePrefixMessage(db, uid, "k!buy mysticdye 2", { now: t0 + 50 });
+  assert.ok(buyRes);
+  assert.equal(getFullState(db, uid, t0 + 50).inventory.mystic_dye, 2);
+  assert.equal(getFullState(db, uid, t0 + 50).inventory.gems, 20);
+
+  // 5) Roll Mystic Dye via `k!dye <code>` -> deducts 1x Mystic Dye, equips rolled glow, renders crisp 600x840 PNG + buttons
+  const roll1 = await handlePrefixMessage(db, uid, `k!dye ${code}`, {
+    now: t0 + 60,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(roll1);
+  assert.equal(getFullState(db, uid, t0 + 60).inventory.mystic_dye, 1);
+  assert.ok(roll1.attachment);
+  const dims = readPngDims(roll1.attachment.buffer);
+  assert.equal(dims.width, CARD_W);
+  assert.equal(dims.height, CARD_H);
+  assert.ok(roll1.buttons && roll1.buttons.length === 2);
+
+  const afterRoll1Card = getFullState(db, uid, t0 + 60).cards.find((c) => c.code === code)!;
+  assert.ok(isCardGlowAuraId(afterRoll1Card.cosmetics.aura), "Card should now have a rolled Optical Card Glow");
+
+  // 6) Non-owner cannot click Roll Again or Keep button
+  const hijackAttempt = await handleMysticDyeButton(db, otherUid, roll1.buttons[0].customId, {
+    now: t0 + 70,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(hijackAttempt.ok, false);
+
+  // 7) Owner clicking Roll Again consumes 2nd Mystic Dye, safely preserves 1st glow in Vault, and equips new glow!
+  const roll2 = await handleMysticDyeButton(db, uid, roll1.buttons[0].customId, {
+    now: t0 + 80,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(roll2.ok, true);
+  assert.equal(getFullState(db, uid, t0 + 80).inventory.mystic_dye, 0);
+  const vaultAuras = getFullState(db, uid, t0 + 80).cosmeticInstances.filter((i) => i.type === "aura");
+  assert.equal(vaultAuras.length, 2, "Previous glow should be safely preserved in Cosmetic Vault");
+
+  // 8) Keep Glow button locks in cleanly
+  const kept = await handleMysticDyeButton(db, uid, roll1.buttons[1].customId, {
+    now: t0 + 90,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(kept.ok, true);
+  assert.equal(kept.reply?.buttons?.[0].disabled, true);
+  assert.equal(kept.reply?.buttons?.[1].disabled, true);
+
+  db.close();
 });

@@ -10,6 +10,7 @@ import {
   computeEffectiveDailyStreak,
 } from "../web/engine/economy";
 import type { GachaState, OwnedCard } from "../web/engine/gacha";
+import { isCardInActiveAuction } from "./competitiveEconomyService";
 import type { KageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
@@ -72,6 +73,12 @@ function transferCardOwnershipInternal(
     throw new EconomyError(
       400,
       `Card [${row.code}] is currently offered in an open trade. Cancel or remove it from the trade first.`
+    );
+  }
+  if (isCardInActiveAuction(db, row.code)) {
+    throw new EconomyError(
+      400,
+      `Card [${row.code}] is currently escrowed in an active Card Auction and cannot be transferred.`
     );
   }
 
@@ -153,6 +160,12 @@ export function setCardLockTx(
       throw new EconomyError(
         400,
         `Card [${row.code}] is currently offered in an open trade. Remove it from the trade before locking.`
+      );
+    }
+    if (locked && isCardInActiveAuction(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is currently in an active Card Auction and cannot be locked.`
       );
     }
 
@@ -309,6 +322,12 @@ export function assignJobBoardSlotTx(
       throw new EconomyError(
         400,
         `Card [${row.code}] is listed on the Marketplace and cannot work on your Job Board.`
+      );
+    }
+    if (isCardInActiveAuction(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is currently in an active Card Auction and cannot work on your Job Board.`
       );
     }
 
@@ -727,6 +746,12 @@ export function updateTradeOfferTx(
           `Card [${lookup.card.code}] is listed on the Marketplace. Cancel its listing before trading.`
         );
       }
+      if (isCardInActiveAuction(db, lookup.card.code)) {
+        throw new EconomyError(
+          400,
+          `Card [${lookup.card.code}] is escrowed in an active Card Auction and cannot be traded.`
+        );
+      }
       if (myCards.includes(lookup.card.code)) {
         throw new EconomyError(400, `Card [${lookup.card.code}] is already in your trade offer.`);
       }
@@ -1053,6 +1078,12 @@ export function listCardOnMarketTx(
       throw new EconomyError(
         400,
         `Card [${lookup.card.code}] is currently offered in an open trade. Remove it from the trade before selling.`
+      );
+    }
+    if (isCardInActiveAuction(db, lookup.card.code)) {
+      throw new EconomyError(
+        409,
+        `Card [${lookup.card.code}] is currently in an active Card Auction. Wait for it to end or cancel it first.`
       );
     }
 

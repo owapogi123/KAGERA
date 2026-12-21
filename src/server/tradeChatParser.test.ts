@@ -16,6 +16,9 @@ test("resolveTradeItemSlug maps currencies, materials, consumables, and boosters
   assert.equal(resolveTradeItemSlug("drop pass"), "drop_pass");
   assert.equal(resolveTradeItemSlug("swap orb"), "swap_orb");
   assert.equal(resolveTradeItemSlug("aura scroll"), "aura_scroll");
+  assert.equal(resolveTradeItemSlug("glass star"), "glass_star_entity");
+  assert.equal(resolveTradeItemSlug("glass star entity"), "glass_star_entity");
+  assert.equal(resolveTradeItemSlug("gse"), "glass_star_entity");
   assert.equal(resolveTradeItemSlug("mystic vial"), "morph_vial_mystic");
   assert.equal(resolveTradeItemSlug("std vial"), "morph_vial_standard");
   assert.equal(resolveTradeItemSlug("wishlist charm"), "wishlist_charm");
