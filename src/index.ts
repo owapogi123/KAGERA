@@ -913,7 +913,12 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
             if (resolved.resolved && resolved.publicAnnouncement) {
               if (targetChannel && targetChannel.isTextBased() && "send" in targetChannel) {
-                void targetChannel.send({ content: resolved.publicAnnouncement }).catch(() => {});
+                void targetChannel
+                  .send({
+                    content: resolved.publicAnnouncement,
+                    allowedMentions: { parse: [] },
+                  })
+                  .catch(() => {});
               }
             }
           } catch (err) {
@@ -953,6 +958,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     await interaction.update({ components });
     await interaction.followUp({
       content: result.publicAnnouncement,
+      allowedMentions: { parse: [] },
     });
     return;
   }
