@@ -40,7 +40,7 @@ export interface MorphCanvas2DLike {
 }
 
 export interface MorphApertureLayout {
-  /** Whether a sculpted metallic Morph bezel + portrait allowance is active. */
+  /** Whether a Color Morph cardstock border + portrait allowance is active. */
   hasBezel: boolean;
   /** Uniform allowance inset (px) around the portrait artwork inside the 600x840 card. */
   inset: number;
@@ -51,8 +51,8 @@ export interface MorphApertureLayout {
   radius: number;
 }
 
-export const MORPH_BEZEL_INSET = 20;
-export const MORPH_INNER_RADIUS = 15;
+export const MORPH_BEZEL_INSET = 18;
+export const MORPH_INNER_RADIUS = 14;
 
 export function getMorphApertureLayout(
   morph: MorphPalette,
@@ -128,31 +128,6 @@ function appendRoundedRectSubpath(
   ctx.closePath();
 }
 
-function drawMicroDiamond(
-  ctx: MorphCanvas2DLike,
-  cx: number,
-  cy: number,
-  r: number,
-  fill: string,
-  stroke?: string
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r);
-  ctx.lineTo(cx + r * 0.78, cy);
-  ctx.lineTo(cx, cy + r);
-  ctx.lineTo(cx - r * 0.78, cy);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
 export function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "").trim();
   if (clean.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
@@ -163,9 +138,9 @@ export function hexToRgba(hex: string, alpha: number): string {
 }
 
 /**
- * Draws a sculpted 2.5D brushed metallic & enameled collector bezel around the inset portrait window.
- * Gives every non-default Morph unmistakable visual presence, crisp portrait allowance,
- * CNC-milled bevel highlights, corner filigree brackets, and recessed picture-frame depth.
+ * Draws a pure, clean, sleek Color Morph card border (portrait allowance + smooth solid or Color Hunt gradient).
+ * Intentionally contains ZERO clasps, corner brackets, studs, or frame ornaments so a Morph
+ * always reads cleanly as a Color Morph and NEVER looks like a decorative Frame.
  */
 export function drawSculptedMorphChassis(
   ctx: MorphCanvas2DLike,
@@ -177,251 +152,121 @@ export function drawSculptedMorphChassis(
 ): void {
   if (!aperture.hasBezel) return;
 
-  const { x: ax, y: ay, w: aw, h: ah, radius: ar, inset } = aperture;
+  const { x: ax, y: ay, w: aw, h: ah, radius: ar } = aperture;
+  const isPureBlack = morph.id === "pure_black";
+  const isPureWhite = morph.id === "pure_white";
 
-  // 1. Subtle inner cast shadow onto the recessed portrait edges (depth of picture-frame well)
+  // 1. Subtle recessed depth along the inset artwork edge + soft morph color bounce-light
   ctx.save();
   traceRoundedRectPath(ctx, ax, ay, aw, ah, ar);
   ctx.clip();
 
-  const innerShadowDepth = 16;
+  const innerShadowDepth = 12;
   const topDrop = ctx.createLinearGradient(0, ay, 0, ay + innerShadowDepth);
-  topDrop.addColorStop(0, "rgba(0, 0, 0, 0.72)");
+  topDrop.addColorStop(0, isPureWhite ? "rgba(15, 20, 32, 0.36)" : "rgba(0, 0, 0, 0.56)");
   topDrop.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = topDrop;
   ctx.fillRect(ax, ay, aw, innerShadowDepth);
 
   const leftDrop = ctx.createLinearGradient(ax, 0, ax + innerShadowDepth, 0);
-  leftDrop.addColorStop(0, "rgba(0, 0, 0, 0.56)");
+  leftDrop.addColorStop(0, isPureWhite ? "rgba(15, 20, 32, 0.24)" : "rgba(0, 0, 0, 0.42)");
   leftDrop.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = leftDrop;
   ctx.fillRect(ax, ay, innerShadowDepth, ah);
 
   const rightDrop = ctx.createLinearGradient(ax + aw, 0, ax + aw - innerShadowDepth, 0);
-  rightDrop.addColorStop(0, "rgba(0, 0, 0, 0.56)");
+  rightDrop.addColorStop(0, isPureWhite ? "rgba(15, 20, 32, 0.24)" : "rgba(0, 0, 0, 0.42)");
   rightDrop.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = rightDrop;
   ctx.fillRect(ax + aw - innerShadowDepth, ay, innerShadowDepth, ah);
 
-  // Subtle morph color bounce-light reflected off the metallic inner rim onto the portrait edges
-  const rimBounce = ctx.createRadialGradient(
-    cardW * 0.5,
-    cardH * 0.44,
-    aw * 0.34,
-    cardW * 0.5,
-    cardH * 0.5,
-    ah * 0.63
-  );
-  rimBounce.addColorStop(0, "rgba(0, 0, 0, 0)");
-  rimBounce.addColorStop(0.68, "rgba(0, 0, 0, 0)");
-  rimBounce.addColorStop(1, hexToRgba(morph.mid, 0.24));
-  ctx.globalCompositeOperation = "screen";
-  ctx.fillStyle = rimBounce;
-  ctx.fillRect(ax, ay, aw, ah);
+  if (!isPureBlack) {
+    const rimBounce = ctx.createRadialGradient(
+      cardW * 0.5,
+      cardH * 0.44,
+      aw * 0.35,
+      cardW * 0.5,
+      cardH * 0.5,
+      ah * 0.64
+    );
+    rimBounce.addColorStop(0, "rgba(0, 0, 0, 0)");
+    rimBounce.addColorStop(0.7, "rgba(0, 0, 0, 0)");
+    rimBounce.addColorStop(1, hexToRgba(morph.stops[0] ?? morph.mid, isPureWhite ? 0.16 : 0.18));
+    ctx.globalCompositeOperation = "screen";
+    ctx.fillStyle = rimBounce;
+    ctx.fillRect(ax, ay, aw, ah);
+  }
   ctx.restore();
 
-  // 2. Sculpted Metallic Outer Frame Ring (clipped strictly to the outer bezel band via evenodd)
+  // 2. Pure Smooth Color Hunt Border Band (clipped strictly outside the portrait aperture)
   ctx.save();
   ctx.beginPath();
   appendRoundedRectSubpath(ctx, 0, 0, cardW, cardH, cardRadius);
   appendRoundedRectSubpath(ctx, ax, ay, aw, ah, ar);
   ctx.clip("evenodd");
 
-  // 2a. Multi-stop brushed metallic foil base (rich saturation + diagonal specular bands)
-  const foilBase = ctx.createLinearGradient(0, 0, cardW, cardH);
-  foilBase.addColorStop(0, morph.highlight);
-  foilBase.addColorStop(0.14, morph.mid);
-  foilBase.addColorStop(0.34, morph.shadow);
-  foilBase.addColorStop(0.5, morph.highlight);
-  foilBase.addColorStop(0.64, morph.mid);
-  foilBase.addColorStop(0.84, morph.shadow);
-  foilBase.addColorStop(1, morph.mid);
-  ctx.fillStyle = foilBase;
-  ctx.fillRect(0, 0, cardW, cardH);
-
-  // 2b. Cross-diagonal satin sheen so every edge catches light differently
-  const crossSheen = ctx.createLinearGradient(cardW, 0, 0, cardH);
-  crossSheen.addColorStop(0, hexToRgba(morph.accent, 0.36));
-  crossSheen.addColorStop(0.28, "rgba(255, 255, 255, 0)");
-  crossSheen.addColorStop(0.52, hexToRgba(morph.outline, 0.28));
-  crossSheen.addColorStop(0.76, hexToRgba(morph.highlight, 0.3));
-  crossSheen.addColorStop(1, hexToRgba(morph.outline, 0.34));
-  ctx.fillStyle = crossSheen;
-  ctx.fillRect(0, 0, cardW, cardH);
-
-  // 2c. Physical 2.5D edge bevel lighting (top/left catch-light, bottom/right milled shadow)
-  const topBevel = ctx.createLinearGradient(0, 0, 0, inset);
-  topBevel.addColorStop(0, hexToRgba(morph.accent, 0.68));
-  topBevel.addColorStop(0.42, hexToRgba(morph.highlight, 0.16));
-  topBevel.addColorStop(1, hexToRgba(morph.outline, 0.42));
-  ctx.fillStyle = topBevel;
-  ctx.fillRect(0, 0, cardW, inset + 2);
-
-  const bottomBevel = ctx.createLinearGradient(0, cardH - inset, 0, cardH);
-  bottomBevel.addColorStop(0, hexToRgba(morph.highlight, 0.35));
-  bottomBevel.addColorStop(0.55, hexToRgba(morph.shadow, 0.12));
-  bottomBevel.addColorStop(1, hexToRgba(morph.outline, 0.66));
-  ctx.fillStyle = bottomBevel;
-  ctx.fillRect(0, cardH - inset - 2, cardW, inset + 2);
-
-  const leftBevel = ctx.createLinearGradient(0, 0, inset, 0);
-  leftBevel.addColorStop(0, hexToRgba(morph.accent, 0.44));
-  leftBevel.addColorStop(0.5, "rgba(255, 255, 255, 0)");
-  leftBevel.addColorStop(1, hexToRgba(morph.outline, 0.38));
-  ctx.fillStyle = leftBevel;
-  ctx.fillRect(0, 0, inset + 2, cardH);
-
-  const rightBevel = ctx.createLinearGradient(cardW - inset, 0, cardW, 0);
-  rightBevel.addColorStop(0, hexToRgba(morph.highlight, 0.25));
-  rightBevel.addColorStop(0.5, "rgba(0, 0, 0, 0)");
-  rightBevel.addColorStop(1, hexToRgba(morph.outline, 0.56));
-  ctx.fillStyle = rightBevel;
-  ctx.fillRect(cardW - inset - 2, 0, inset + 2, cardH);
-
-  // 2d. Recessed enamel center-rail inlay channel running around the perimeter
-  const midInset = Math.round(inset * 0.5);
-  const midRadius = Math.max(8, cardRadius - midInset);
-  traceRoundedRectPath(
-    ctx,
-    midInset,
-    midInset,
-    cardW - midInset * 2,
-    cardH - midInset * 2,
-    midRadius
-  );
-  ctx.strokeStyle = hexToRgba(morph.outline, 0.62);
-  ctx.lineWidth = 4.2;
-  ctx.stroke();
-
-  // Crisp glowing metallic pinstripe seated inside the dark enamel channel
-  traceRoundedRectPath(
-    ctx,
-    midInset,
-    midInset,
-    cardW - midInset * 2,
-    cardH - midInset * 2,
-    midRadius
-  );
-  const pinGrad = ctx.createLinearGradient(0, 0, cardW, cardH);
-  pinGrad.addColorStop(0, morph.accent);
-  pinGrad.addColorStop(0.35, morph.highlight);
-  pinGrad.addColorStop(0.65, morph.accent);
-  pinGrad.addColorStop(1, morph.highlight);
-  ctx.strokeStyle = pinGrad;
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-
-  ctx.restore(); // end evenodd bezel clip
-
-  // 3. Precision Inner Aperture Lip (crisp dark step + luminous chamfered bezel rim)
-  ctx.save();
-  traceRoundedRectPath(ctx, ax - 1, ay - 1, aw + 2, ah + 2, ar + 1);
-  ctx.strokeStyle = hexToRgba(morph.outline, 0.88);
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
-
-  const innerLipGrad = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah);
-  innerLipGrad.addColorStop(0, morph.accent);
-  innerLipGrad.addColorStop(0.3, morph.mid);
-  innerLipGrad.addColorStop(0.6, morph.highlight);
-  innerLipGrad.addColorStop(1, morph.mid);
-  traceRoundedRectPath(ctx, ax + 0.5, ay + 0.5, aw - 1, ah - 1, ar);
-  ctx.strokeStyle = innerLipGrad;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.restore();
-
-  // 4. Sculpted Architectural Corner Brackets & Keystone Accent Clasps
-  ctx.save();
-  const cOff = 6;
-  const cArm = 40;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  // Dark subtle under-etch beneath corner brackets
-  const drawCornerBrackets = (offset: number, arm: number, color: string, width: number) => {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    // Top-Left
-    ctx.moveTo(offset, offset + arm);
-    ctx.lineTo(offset, offset + 14);
-    ctx.arcTo(offset, offset, offset + 14, offset, 14);
-    ctx.lineTo(offset + arm, offset);
-    // Top-Right
-    ctx.moveTo(cardW - offset - arm, offset);
-    ctx.lineTo(cardW - offset - 14, offset);
-    ctx.arcTo(cardW - offset, offset, cardW - offset, offset + 14, 14);
-    ctx.lineTo(cardW - offset, offset + arm);
-    // Bottom-Left
-    ctx.moveTo(offset, cardH - offset - arm);
-    ctx.lineTo(offset, cardH - offset - 14);
-    ctx.arcTo(offset, cardH - offset, offset + 14, cardH - offset, 14);
-    ctx.lineTo(offset + arm, cardH - offset);
-    // Bottom-Right
-    ctx.moveTo(cardW - offset - arm, cardH - offset);
-    ctx.lineTo(cardW - offset - 14, cardH - offset);
-    ctx.arcTo(cardW - offset, cardH - offset, cardW - offset, cardH - offset - 14, 14);
-    ctx.lineTo(cardW - offset, cardH - offset - arm);
-    ctx.stroke();
-  };
-
-  drawCornerBrackets(cOff + 1, cArm, hexToRgba(morph.outline, 0.72), 3.4);
-  drawCornerBrackets(cOff, cArm, morph.accent, 1.8);
-
-  // Corner miter diamond studs nestled right inside the 4 bezel corners
-  const stud = 14.5;
-  const cornerStuds = [
-    [stud, stud],
-    [cardW - stud, stud],
-    [stud, cardH - stud],
-    [cardW - stud, cardH - stud],
-  ];
-  for (const [sx, sy] of cornerStuds) {
-    drawMicroDiamond(ctx, sx, sy, 4.4, morph.accent, morph.outline);
+  if (isPureBlack) {
+    // True Solid Pitch-Black Obsidian cardstock
+    ctx.fillStyle = "#050507";
+    ctx.fillRect(0, 0, cardW, cardH);
+  } else if (isPureWhite) {
+    // True Solid Porcelain Snow-White cardstock
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, cardW, cardH);
+  } else if (morph.stops.length >= 2) {
+    // Smooth Color Hunt 2-tone / 3-tone gradient
+    const grad = ctx.createLinearGradient(0, 0, cardW, cardH);
+    const n = morph.stops.length;
+    for (let i = 0; i < n; i++) {
+      grad.addColorStop(n === 1 ? 0 : i / (n - 1), morph.stops[i]);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, cardW, cardH);
+  } else {
+    // Pure Solid Color Hunt tone
+    ctx.fillStyle = morph.stops[0] ?? morph.mid;
+    ctx.fillRect(0, 0, cardW, cardH);
   }
 
-  // Top & Bottom Center Keystone Clasps
-  const drawKeystone = (cx: number, cy: number) => {
-    ctx.save();
-    ctx.fillStyle = hexToRgba(morph.outline, 0.84);
-    traceRoundedRectPath(ctx, cx - 36, cy - 4.5, 72, 9, 4.5);
-    ctx.fill();
-    ctx.strokeStyle = morph.highlight;
+  // Ultra-subtle satin cardstock finish (keeps color 100% true without looking plastic or metallic)
+  if (!isPureBlack && !isPureWhite) {
+    const satin = ctx.createLinearGradient(0, 0, 0, cardH);
+    satin.addColorStop(0, "rgba(255, 255, 255, 0.11)");
+    satin.addColorStop(0.45, "rgba(255, 255, 255, 0)");
+    satin.addColorStop(1, "rgba(0, 0, 0, 0.11)");
+    ctx.fillStyle = satin;
+    ctx.fillRect(0, 0, cardW, cardH);
+  }
+
+  ctx.restore(); // end evenodd border clip
+
+  // 3. Razor-Clean Inner Aperture Seam (crisp separation between portrait & pure colored border)
+  ctx.save();
+  traceRoundedRectPath(ctx, ax, ay, aw, ah, ar);
+  if (isPureBlack) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
     ctx.lineWidth = 1.25;
-    ctx.stroke();
-    drawMicroDiamond(ctx, cx, cy, 4.5, morph.accent, morph.outline);
-    drawMicroDiamond(ctx, cx - 22, cy, 2.2, morph.highlight);
-    drawMicroDiamond(ctx, cx + 22, cy, 2.2, morph.highlight);
-    ctx.restore();
-  };
-  drawKeystone(cardW / 2, inset / 2);
-  drawKeystone(cardW / 2, cardH - inset / 2);
-
-  // Left & Right Midpoint Rail Clasps
-  const drawSideClasp = (cx: number, cy: number) => {
-    ctx.save();
-    ctx.fillStyle = hexToRgba(morph.outline, 0.84);
-    traceRoundedRectPath(ctx, cx - 4.5, cy - 26, 9, 52, 4.5);
-    ctx.fill();
-    ctx.strokeStyle = morph.highlight;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    drawMicroDiamond(ctx, cx, cy, 3.8, morph.accent, morph.outline);
-    ctx.restore();
-  };
-  drawSideClasp(inset / 2, cardH / 2);
-  drawSideClasp(cardW - inset / 2, cardH / 2);
-
-  // 5. Crisp Outer Card Edge Separation (ensures bold pop against Discord dark background)
-  traceRoundedRectPath(ctx, 1, 1, cardW - 2, cardH - 2, cardRadius - 1);
-  ctx.strokeStyle = hexToRgba(morph.outline, 0.9);
-  ctx.lineWidth = 2;
+  } else if (isPureWhite) {
+    ctx.strokeStyle = "rgba(20, 26, 38, 0.22)";
+    ctx.lineWidth = 1.25;
+  } else {
+    ctx.strokeStyle = hexToRgba(morph.outline, 0.42);
+    ctx.lineWidth = 1.5;
+  }
   ctx.stroke();
 
-  traceRoundedRectPath(ctx, 2.5, 2.5, cardW - 5, cardH - 5, cardRadius - 2.5);
-  ctx.strokeStyle = hexToRgba(morph.accent, 0.52);
-  ctx.lineWidth = 1;
+  // 4. Subtle Outer Edge Separation (keeps Pure Black & Pure White razor-sharp on Discord dark/light themes)
+  traceRoundedRectPath(ctx, 0.75, 0.75, cardW - 1.5, cardH - 1.5, cardRadius - 0.75);
+  if (isPureBlack) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+    ctx.lineWidth = 1.5;
+  } else if (isPureWhite) {
+    ctx.strokeStyle = "rgba(180, 190, 206, 0.55)";
+    ctx.lineWidth = 1.5;
+  } else {
+    ctx.strokeStyle = hexToRgba(morph.outline, 0.35);
+    ctx.lineWidth = 1.5;
+  }
   ctx.stroke();
 
   ctx.restore();

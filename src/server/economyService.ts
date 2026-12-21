@@ -15,7 +15,10 @@ import {
   type AuraId,
   type FrameId,
   type MorphId,
+  type MorphPalette,
+  getMorphById,
 } from "../web/data/cosmetics";
+import { rollRandomColorHuntMorph } from "../web/data/morphColors";
 import {
   type ArtCropConfig,
   DEFAULT_ART_CROP,
@@ -1646,6 +1649,231 @@ export type WorkshopCosmeticAction =
   | { action: "inscribe_aura"; auraId: Exclude<AuraId, "none"> }
   | { action: "remove_aura" }
   | { action: "set_art_finish"; artFinish: ArtFinishId };
+
+export const MORPH_SESSION_MAX_ROLLS = 10;
+export const MORPH_SESSION_TTL_MS = 15 * 60 * 1000;
+
+export interface MorphSessionRecord {
+  id: string;
+  userId: string;
+  cardCode: string;
+  currentMorphId: MorphId;
+  rollsUsed: number;
+  maxRolls: number;
+  status: "active" | "kept" | "discarded";
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface RawMorphSessionRow {
+  id: string;
+  user_id: string;
+  card_code: string;
+  current_morph_id: string;
+  rolls_used: number;
+  max_rolls: number;
+  status: string;
+  created_at: number;
+  expires_at: number;
+}
+
+function mapMorphSessionRow(row: RawMorphSessionRow): MorphSessionRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    cardCode: row.card_code,
+    currentMorphId: row.current_morph_id as MorphId,
+    rollsUsed: row.rolls_used,
+    maxRolls: row.max_rolls,
+    status: (row.status as MorphSessionRecord["status"]) ?? "active",
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+/**
+ * Spends 1× Glass Star Entity atomically to start a 10-roll Color Hunt Morph session
+ * and immediately generates Roll 1/10 (card is not mutated until Keep is clicked).
+ */
+export function startMorphSessionTx(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  now: number = Date.now(),
+  randomFn: () => number = Math.random
+): { session: MorphSessionRecord; morph: MorphPalette; remainingEntities: number } {
+  const code = rawCode.trim().toLowerCase();
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const card = db
+      .prepare(`SELECT code, owner_id, morph_preset_id FROM cards WHERE code = ? AND owner_id = ?`)
+      .get(code, userId) as { code: string; owner_id: string; morph_preset_id: string } | undefined;
+    if (!card) {
+      throw new EconomyError(404, `Card [${code}] was not found in your collection.`);
+    }
+
+    consumeItemQty(
+      db,
+      userId,
+      "glass_star_entity",
+      1,
+      "Glass Star Entity (earned from Job Board kwork)"
+    );
+
+    const rolled = rollRandomColorHuntMorph(card.morph_preset_id, randomFn);
+    const sessionId = `ms_${crypto.randomBytes(5).toString("hex")}`;
+    const expiresAt = now + MORPH_SESSION_TTL_MS;
+
+    db.prepare(
+      `INSERT INTO morph_sessions (id, user_id, card_code, current_morph_id, rolls_used, max_rolls, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, 1, ?, 'active', ?, ?)`
+    ).run(sessionId, userId, code, rolled.id, MORPH_SESSION_MAX_ROLLS, now, expiresAt);
+
+    const row = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow;
+    const invRow = db
+      .prepare(`SELECT quantity FROM user_inventory WHERE user_id = ? AND item_slug = 'glass_star_entity'`)
+      .get(userId) as { quantity: number } | undefined;
+
+    return {
+      session: mapMorphSessionRow(row),
+      morph: getMorphById(rolled.id),
+      remainingEntities: invRow?.quantity ?? 0,
+    };
+  });
+  return tx();
+}
+
+/**
+ * Consumes 1 free reroll inside an active 10-roll Morph session (up to max_rolls = 10).
+ */
+export function rerollMorphSessionTx(
+  db: KageraDatabase,
+  userId: string,
+  sessionId: string,
+  now: number = Date.now(),
+  randomFn: () => number = Math.random
+): { session: MorphSessionRecord; morph: MorphPalette } {
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow | undefined;
+    if (!row) {
+      throw new EconomyError(404, "Morph session not found or already closed.");
+    }
+    if (row.user_id !== userId) {
+      throw new EconomyError(403, "Only the collector who started this morph session can roll.");
+    }
+    if (row.status !== "active") {
+      throw new EconomyError(400, "This morph session is already finished.");
+    }
+    if (now > row.expires_at) {
+      db.prepare(`UPDATE morph_sessions SET status = 'discarded' WHERE id = ?`).run(sessionId);
+      throw new EconomyError(400, "This morph session expired.");
+    }
+    if (row.rolls_used >= row.max_rolls) {
+      throw new EconomyError(400, "All 10 rolls used. Click Keep Morph or Discard.");
+    }
+
+    const rolled = rollRandomColorHuntMorph(row.current_morph_id, randomFn);
+    const nextRollsUsed = row.rolls_used + 1;
+    db.prepare(
+      `UPDATE morph_sessions SET current_morph_id = ?, rolls_used = ? WHERE id = ?`
+    ).run(rolled.id, nextRollsUsed, sessionId);
+
+    const updated = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow;
+    return {
+      session: mapMorphSessionRow(updated),
+      morph: getMorphById(rolled.id),
+    };
+  });
+  return tx();
+}
+
+/**
+ * Locks the currently rolled Color Hunt Morph onto the card and closes the session.
+ */
+export function keepMorphSessionTx(
+  db: KageraDatabase,
+  userId: string,
+  sessionId: string
+): { session: MorphSessionRecord; morph: MorphPalette; card: OwnedCard } {
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow | undefined;
+    if (!row) {
+      throw new EconomyError(404, "Morph session not found.");
+    }
+    if (row.user_id !== userId) {
+      throw new EconomyError(403, "Only the collector who started this morph session can keep it.");
+    }
+    if (row.status !== "active") {
+      throw new EconomyError(400, "This morph session is already finished.");
+    }
+
+    const card = db
+      .prepare(`SELECT code FROM cards WHERE code = ? AND owner_id = ?`)
+      .get(row.card_code, userId) as { code: string } | undefined;
+    if (!card) {
+      throw new EconomyError(404, `Card [${row.card_code}] is no longer in your collection.`);
+    }
+
+    db.prepare(`UPDATE cards SET morph_preset_id = ? WHERE code = ? AND owner_id = ?`).run(
+      row.current_morph_id,
+      row.card_code,
+      userId
+    );
+    db.prepare(`UPDATE morph_sessions SET status = 'kept' WHERE id = ?`).run(sessionId);
+
+    const updated = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow;
+    const lookup = getCardByCode(db, row.card_code);
+    if (!lookup) {
+      throw new EconomyError(404, "Card not found after applying morph.");
+    }
+    return {
+      session: mapMorphSessionRow(updated),
+      morph: getMorphById(row.current_morph_id as MorphId),
+      card: lookup.card,
+    };
+  });
+  return tx();
+}
+
+/**
+ * Discards an active Morph session without changing the card's previous morph.
+ */
+export function discardMorphSessionTx(
+  db: KageraDatabase,
+  userId: string,
+  sessionId: string
+): { session: MorphSessionRecord } {
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow | undefined;
+    if (!row) {
+      throw new EconomyError(404, "Morph session not found.");
+    }
+    if (row.user_id !== userId) {
+      throw new EconomyError(403, "Only the collector who started this morph session can discard it.");
+    }
+    if (row.status !== "active") {
+      throw new EconomyError(400, "This morph session is already finished.");
+    }
+    db.prepare(`UPDATE morph_sessions SET status = 'discarded' WHERE id = ?`).run(sessionId);
+    const updated = db
+      .prepare(`SELECT * FROM morph_sessions WHERE id = ?`)
+      .get(sessionId) as RawMorphSessionRow;
+    return { session: mapMorphSessionRow(updated) };
+  });
+  return tx();
+}
 
 export function applyWorkshopActionTx(
   db: KageraDatabase,

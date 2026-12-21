@@ -788,7 +788,7 @@ function drawMinimalistFrame(
       ctx.shadowBlur = 14;
       ctx.shadowOffsetY = 4;
       if (m.id !== "default_silver") {
-        // Harmonize bespoke frame metalwork & palette with the active Morph while preserving shading & cutout alpha
+        // Harmonize bespoke frame colors with the rolled Color Hunt Morph (incl. Pure Black & Pure White)
         const fw = CARD_W + 2;
         const fh = CARD_H + 2;
         const frameBuf = createCanvas(fw, fh);
@@ -798,20 +798,57 @@ function drawMinimalistFrame(
         const tintBuf = createCanvas(fw, fh);
         const tctx = tintBuf.getContext("2d");
         tctx.drawImage(sigImg, 0, 0, fw, fh);
-        tctx.globalCompositeOperation = "color";
-        const tintGrad = tctx.createLinearGradient(0, 0, fw, fh);
-        tintGrad.addColorStop(0, m.highlight);
-        tintGrad.addColorStop(0.5, m.mid);
-        tintGrad.addColorStop(1, m.shadow);
-        tctx.fillStyle = tintGrad;
-        tctx.fillRect(0, 0, fw, fh);
-        tctx.globalCompositeOperation = "destination-in";
-        tctx.drawImage(sigImg, 0, 0, fw, fh);
 
-        fctx.save();
-        fctx.globalAlpha = 0.62;
-        fctx.drawImage(tintBuf, 0, 0);
-        fctx.restore();
+        if (m.id === "pure_black") {
+          // Desaturate and deepen frame into Pure Solid Obsidian Black
+          tctx.globalCompositeOperation = "color";
+          tctx.fillStyle = "#08080C";
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "multiply";
+          tctx.fillStyle = "rgba(28, 30, 38, 0.85)";
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "destination-in";
+          tctx.drawImage(sigImg, 0, 0, fw, fh);
+          fctx.save();
+          fctx.globalAlpha = 0.92;
+          fctx.drawImage(tintBuf, 0, 0);
+          fctx.restore();
+        } else if (m.id === "pure_white") {
+          // Desaturate and lift frame into Pure Porcelain Snow White
+          tctx.globalCompositeOperation = "color";
+          tctx.fillStyle = "#FFFFFF";
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "screen";
+          tctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "destination-in";
+          tctx.drawImage(sigImg, 0, 0, fw, fh);
+          fctx.save();
+          fctx.globalAlpha = 0.92;
+          fctx.drawImage(tintBuf, 0, 0);
+          fctx.restore();
+        } else {
+          tctx.globalCompositeOperation = "color";
+          const tintGrad = tctx.createLinearGradient(0, 0, fw, fh);
+          const stops = m.stops;
+          if (stops.length >= 2) {
+            for (let i = 0; i < stops.length; i++) {
+              tintGrad.addColorStop(i / (stops.length - 1), stops[i]);
+            }
+          } else {
+            tintGrad.addColorStop(0, stops[0] ?? m.mid);
+            tintGrad.addColorStop(1, stops[0] ?? m.mid);
+          }
+          tctx.fillStyle = tintGrad;
+          tctx.fillRect(0, 0, fw, fh);
+          tctx.globalCompositeOperation = "destination-in";
+          tctx.drawImage(sigImg, 0, 0, fw, fh);
+
+          fctx.save();
+          fctx.globalAlpha = 0.72;
+          fctx.drawImage(tintBuf, 0, 0);
+          fctx.restore();
+        }
 
         ctx.drawImage(frameBuf, -1, -1, fw, fh);
       } else {

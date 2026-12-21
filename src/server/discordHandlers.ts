@@ -801,12 +801,16 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("morph")
-    .setDescription("Apply a Color Morph to a card using a Standard or Mystic Morph Vial")
+    .setDescription("Roll 10 Color Hunt Morphs on a card using 1× Glass Star Entity (or 'clear' to reset)")
     .addStringOption((opt) =>
       opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
     )
     .addStringOption((opt) =>
-      opt.setName("morph").setDescription("Morph preset name").setRequired(true).setMaxLength(48)
+      opt
+        .setName("morph")
+        .setDescription("Optional: type 'clear' to reset morph to default")
+        .setRequired(false)
+        .setMaxLength(48)
     ),
   new SlashCommandBuilder()
     .setName("aura")

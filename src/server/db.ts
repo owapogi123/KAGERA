@@ -593,6 +593,21 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     db.exec(`ALTER TABLE guild_level_roles ADD COLUMN custom_emoji TEXT`);
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS morph_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      card_code TEXT NOT NULL,
+      current_morph_id TEXT NOT NULL,
+      rolls_used INTEGER NOT NULL DEFAULT 1,
+      max_rolls INTEGER NOT NULL DEFAULT 10,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_morph_sessions_user ON morph_sessions(user_id, status);
+  `);
+
   return db;
 }
 

@@ -1,4 +1,10 @@
 import { CARD_GLOWS, type CardGlowId } from "../engine/cardGlows";
+import {
+  COLOR_HUNT_MORPHS,
+  type ColorHuntMorphDef,
+  type MorphColorStyle,
+  type MorphRarity,
+} from "./morphColors";
 
 export type FrameId =
   | "common_silver"
@@ -69,13 +75,7 @@ export type FrameId =
   | "leg_glacial_mandala"
   | "leg_lumina_butterflies";
 
-export type MorphId =
-  | "default_silver"
-  | "void_gold"
-  | "cyber_neon"
-  | "crimson_blood"
-  | "pastel_sakura"
-  | "gameboy_classic";
+export type MorphId = string;
 
 export type AuraId =
   | "none"
@@ -99,6 +99,10 @@ export interface FrameOption {
 export interface MorphPalette {
   id: MorphId;
   name: string;
+  rarity: MorphRarity;
+  style: MorphColorStyle;
+  category: string;
+  stops: readonly [string, ...string[]];
   outline: string;
   shadow: string;
   mid: string;
@@ -540,68 +544,7 @@ export function getFrameById(id: FrameId): FrameOption {
   return FRAMES.find((f) => f.id === id) ?? FRAMES[0];
 }
 
-export const MORPHS: MorphPalette[] = [
-  {
-    id: "default_silver",
-    name: "Silver Matte",
-    outline: "#11141C",
-    shadow: "#646E80",
-    mid: "#B6C0D2",
-    highlight: "#EEF2F9",
-    accent: "#FFFFFF",
-    edgeTint: "rgba(182, 192, 210, 0.08)",
-  },
-  {
-    id: "void_gold",
-    name: "Champagne Foil",
-    outline: "#1D1508",
-    shadow: "#9E7020",
-    mid: "#ECC04C",
-    highlight: "#FFF0A8",
-    accent: "#FFFCE6",
-    edgeTint: "rgba(236, 192, 76, 0.24)",
-  },
-  {
-    id: "cyber_neon",
-    name: "Cobalt Cyan",
-    outline: "#071628",
-    shadow: "#1B66B8",
-    mid: "#3CE2FF",
-    highlight: "#C2FAFF",
-    accent: "#EBFEFF",
-    edgeTint: "rgba(60, 226, 255, 0.24)",
-  },
-  {
-    id: "crimson_blood",
-    name: "Crimson Ink",
-    outline: "#24080E",
-    shadow: "#9B1C2E",
-    mid: "#F03E54",
-    highlight: "#FFADB8",
-    accent: "#FFE8EC",
-    edgeTint: "rgba(240, 62, 84, 0.25)",
-  },
-  {
-    id: "pastel_sakura",
-    name: "Blush Sakura",
-    outline: "#281120",
-    shadow: "#B54D82",
-    mid: "#F997C9",
-    highlight: "#FFE2F2",
-    accent: "#FFF7FC",
-    edgeTint: "rgba(249, 151, 201, 0.24)",
-  },
-  {
-    id: "gameboy_classic",
-    name: "Jade Celadon",
-    outline: "#0A211A",
-    shadow: "#1F7D63",
-    mid: "#4ADBA9",
-    highlight: "#C4FCE8",
-    accent: "#EDFFF8",
-    edgeTint: "rgba(74, 219, 169, 0.24)",
-  },
-];
+export const MORPHS: MorphPalette[] = COLOR_HUNT_MORPHS.map((m: ColorHuntMorphDef) => ({ ...m }));
 
 export const AURAS: AuraOption[] = [
   { id: "none", name: "None", tagline: "Pure matte cardstock finish" },

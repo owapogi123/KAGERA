@@ -506,7 +506,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         embeds: [result.reply.embed],
         files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
         attachments: [],
-        components: [],
+        components: buildReplyComponents(result.reply),
       });
       return;
     }
@@ -1539,7 +1539,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "morph") {
     const code = interaction.options.getString("code", true);
-    const morph = interaction.options.getString("morph", true);
+    const morph = interaction.options.getString("morph", false) ?? "";
     await interaction.deferReply();
     const reply = await handleMorphCommand(db, userId, code, morph, {
       allowRemoteAutoFetch: true,
