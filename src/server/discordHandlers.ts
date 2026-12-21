@@ -3086,7 +3086,6 @@ export function handleCooldownCommand(
 
   const embed = new EmbedBuilder()
     .setColor(dailyReady || workReady || claimableQuests > 0 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
-    .setAuthor({ name: "✦ KAGERA // DAILY HUB & COOLDOWNS" })
     .setTitle("Cooldowns")
     .setDescription(
       [

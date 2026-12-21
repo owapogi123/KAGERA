@@ -1103,6 +1103,10 @@ function matchGemPack(rawQuery: string): GemStorePackDef | null {
   );
 }
 
+const ICON_GOLD = "<:kagera_gold:1584477360026296372>";
+const ICON_TICKET = "<:kagera_ticket:1584477362870030439>";
+const ICON_GEM = "<:kagera_gem:1584477365600526418>";
+
 export function handleShopCommand(
   db: KageraDatabase,
   userId: string,
@@ -1110,27 +1114,29 @@ export function handleShopCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
-  const balanceLine = `Balance: **${state.inventory.gold.toLocaleString()} Gold** · **${state.inventory.gems.toLocaleString()} Gems** · **${state.inventory.ink_essence.toLocaleString()} Ink** · **${state.inventory.tickets.toLocaleString()} Tickets**`;
+  const balanceLine = `${ICON_GOLD} **${state.inventory.gold.toLocaleString()}** · ${ICON_GEM} **${state.inventory.gems.toLocaleString()}** · ${ICON_TICKET} **${state.inventory.tickets.toLocaleString()}** · **${state.inventory.ink_essence.toLocaleString()} Ink**`;
 
   if (section === "gems") {
     const storeUrl = process.env.KAGERA_STORE_URL?.trim();
     const packLines = GEM_STORE_PACKS.map((pack) => {
-      const badge = pack.bonusLabel ? ` (${pack.bonusLabel})` : "";
-      return `• **${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel} USD\`${badge}`;
+      const badge = pack.bonusLabel ? ` *(${pack.bonusLabel})*` : "";
+      return `**${pack.name}** — **${pack.gems.toLocaleString()} Gems** · \`${pack.priceUsdLabel}\`${badge}`;
     });
-    const earnLines = [
-      "• **Monthly Streaks (`k!daily`)** & **Duplicate Frame Dismantle (`k!frames`)** earn real in-game currency.",
-      storeUrl
-        ? `• **Verified Checkout (USD):** ${storeUrl}`
-        : "• Direct web checkout is offline — Gems are currently earned through events & verified grants only.",
-    ];
 
     const embed = new EmbedBuilder()
       .setColor(EMBED_COLOR_GOLD)
       .setTitle("Shop · Gem Store")
       .setDescription(
-        `${balanceLine}\n\n${packLines.join("\n")}\n\n${earnLines.join("\n")}\nFrames are invoked via **Sumi-e Relics** (\`k!shop frames\`). Tickets come from \`k!vote\` or Gems.`
-      );
+        [
+          balanceLine,
+          "",
+          ...packLines,
+          ...(storeUrl ? ["", `Checkout: ${storeUrl}`] : []),
+        ].join("\n")
+      )
+      .setFooter({
+        text: storeUrl ? "Verified store checkout" : "Gems are currently granted via events & verified support",
+      });
 
     return {
       embed,
@@ -1139,29 +1145,18 @@ export function handleShopCommand(
   }
 
   if (section === "glows") {
-    const commonCnt = getCardGlowsByTier("common").length;
-    const legCnt = getCardGlowsByTier("legendary").length;
-    const mythCnt = getCardGlowsByTier("mythic").length;
     const embed = new EmbedBuilder()
       .setColor(0x2dffc4)
-      .setAuthor({ name: "✦ KAGERA // OPTICAL CARD GLOWS (MYSTIC DYE)" })
-      .setTitle("Shop · Card Glows & Mystic Dye (Gems Only)")
+      .setTitle("Shop · Card Glows & Mystic Dye")
       .setDescription(
         [
-          `${balanceLine} · **${state.inventory.mystic_dye.toLocaleString()} Mystic Dyes**`,
+          `${balanceLine} · **${state.inventory.mystic_dye.toLocaleString()} Dyes**`,
           "",
-          `Optical Card Glows (**${CARD_GLOWS.length} Total:** ${commonCnt} Common · ${legCnt} Legendary · ${mythCnt} Mythic — solid & multi-stop gradients including Light→Dark White & Black) can **only** be obtained by rolling a **Mystic Dye**!`,
-          "",
-          "• **Mystic Dye (1×)** — `65 Gems` (`k!buy mystic dye`)",
-          "• **Mystic Dye Bundle (5×)** — `290 Gems` (`k!buy mystic dye bundle` · Save 11%)",
-          "",
-          "**Roll Odds per Mystic Dye:** Common **~62%** · Legendary **~28%** · Mythic **~10%** *(dynamic scarcity)*",
-          "**How to use:** `k!dye <code>` to roll a random glow onto your card (with live preview & instant Reroll button!) · `k!glow common | legendary | mythic` to browse all 54 glows.",
-          "",
-          "*Bulk buy supported: `k!buy mystic dye <amount>` or `k!buy mystic dye max`*",
+          "**Mystic Dye (1×)** — `65 Gems` · `kbuy mystic dye`",
+          "**Mystic Dye (5×)** — `290 Gems` · `kbuy mystic dye bundle`",
         ].join("\n")
       )
-      .setFooter({ text: "Mystic Dyes can only be purchased using Gems." });
+      .setFooter({ text: "Use kdye <code> to roll a glow · kglow to browse" });
 
     return {
       embed,
@@ -1177,56 +1172,31 @@ export function handleShopCommand(
         r.cost.slug === "gold"
           ? `${r.cost.quantity.toLocaleString("en-US")} Gold`
           : `${r.cost.quantity.toLocaleString("en-US")} Gems`;
-
-      const oddsParts: string[] = [];
-      if (summary.bandChancePct.standard > 0.05) {
-        oddsParts.push(`Common **${summary.bandChancePct.standard.toFixed(1)}%**`);
-      }
-      if (summary.bandChancePct.refined > 0.05) {
-        oddsParts.push(`Refined **${summary.bandChancePct.refined.toFixed(1)}%**`);
-      }
-      if (summary.bandChancePct.signature > 0.05) {
-        oddsParts.push(`Signature **${summary.bandChancePct.signature.toFixed(1)}%**`);
-      }
-      if (summary.bandChancePct.crown_mythic > 0.05) {
-        oddsParts.push(`Crown Mythic **${summary.bandChancePct.crown_mythic.toFixed(1)}%**`);
-      }
-      if (summary.bandChancePct.sovereign_1of1 > 0.01) {
-        oddsParts.push(`1/1 Limited **${summary.bandChancePct.sovereign_1of1.toFixed(2)}%**`);
-      }
-
+      const tierTitle =
+        r.tierLabel === "COMMON"
+          ? "Common"
+          : r.tierLabel === "LEGENDARY"
+            ? "Legendary"
+            : "Mythic";
       const cmdAlias = r.id.replace("relic_", "");
-      return [
-        `**${r.tierLabel} · ${r.name}** — \`${costText}\` (\`k!buy ${cmdAlias}\`)`,
-        `└ ${oddsParts.join(" · ")}`,
-      ].join("\n");
+      return `**${tierTitle}** — \`${costText}\` · \`kbuy ${cmdAlias}\``;
     });
 
     const limitedSupply = getLimitedFrameSupplyStatus(db);
-    const limitedLine =
-      limitedSupply.remaining > 0
-        ? `✦ **Sovereign 1/1 Limiteds:** **${limitedSupply.remaining}/${limitedSupply.total}** unclaimed globally *(Mythic Relic only — 1 copy each, gone forever once pulled!)*`
-        : `✦ **Sovereign 1/1 Limiteds:** **0/${limitedSupply.total}** remaining *(All 6 global 1/1 editions have been claimed!)*`;
-
-    const scarcityNote = relicOdds[2]?.scarcityNote ?? "Dynamic odds scale live with circulation.";
     const embed = new EmbedBuilder()
       .setColor(0xd91b24)
-      .setAuthor({ name: "✦ KAGERA // CELESTIAL FRAME RELICS" })
-      .setTitle("Shop · Celestial Frame Relics (Dynamic Gacha)")
+      .setTitle("Shop · Celestial Frame Relics")
       .setDescription(
         [
           balanceLine,
           "",
-          "Invoke a **Celestial Relic** — the Archive rolls a random frame from that tier's pool using **live dynamic scarcity odds** (no cherry-picking!).",
-          "",
           ...relicLines,
           "",
-          limitedLine,
-          `*${scarcityNote}*`,
+          `1/1 Limiteds: **${limitedSupply.remaining}/${limitedSupply.total}** left`,
         ].join("\n")
       )
       .setImage("attachment://kagera-relics-shop.gif")
-      .setFooter({ text: "Click an Invoke button below or type k!buy common / legendary / mythic" });
+      .setFooter({ text: "Click Invoke below or use kbuy common / legendary / mythic" });
 
     const invokeRow: DiscordButtonSpec[] = [
       {
@@ -1283,15 +1253,14 @@ export function handleShopCommand(
 
   const lines = items.map((item) => {
     const cmd = SHOP_SHORT_BUY_LABEL[item.id] ?? item.id;
-    return `• **${item.name}** — \`${formatShopCosts(item)}\` (\`k!buy ${cmd}\`)`;
+    return `**${item.name}** — \`${formatShopCosts(item)}\` · \`kbuy ${cmd}\``;
   });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_GOLD)
     .setTitle(`Shop · ${sectionLabel}`)
-    .setDescription(
-      `${balanceLine}\n\n${lines.join("\n")}\n\n*Bulk buy supported: \`k!buy <item> <amount>\` or \`k!buy <item> max\`*`
-    );
+    .setDescription(`${balanceLine}\n\n${lines.join("\n")}`)
+    .setFooter({ text: "Bulk buy: kbuy <item> <amount> or max" });
 
   return {
     embed,
