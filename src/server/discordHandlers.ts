@@ -1447,13 +1447,11 @@ export async function handleDropCommand(
         state.lastDropAt !== null
           ? Math.max(0, state.lastDropAt + DROP_COOLDOWN_MS - now)
           : 0;
-      const hint =
-        remainingMs > 0 && state.inventory.drop_pass > 0
-          ? `\nYou own **${state.inventory.drop_pass}** Drop Pass(es) — run \`/drop use_drop_pass:true\` to bypass the **${formatDurationMs(remainingMs)}** cooldown.`
-          : remainingMs > 0
-            ? `\nNext free drop ready in **${formatDurationMs(remainingMs)}**.`
-            : "";
-      return errorReply("Drop Unavailable", `${err.message}${hint}`);
+      const message =
+        remainingMs > 0
+          ? `Wait **${formatDurationMs(remainingMs)}** before dropping again.`
+          : err.message;
+      return errorReply("Drop Unavailable", message);
     }
     throw err;
   }
