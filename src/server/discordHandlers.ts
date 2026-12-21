@@ -2955,7 +2955,7 @@ function formatCooldownStatusLine(
   if (remainingMs === 0) {
     return `**${meta.label}** — Ready`;
   }
-  return `**${meta.label}** — \`${formatDurationMs(remainingMs)}\` (<t:${Math.ceil(readyAt / 1000)}:R>)`;
+  return `**${meta.label}** — \`${formatDurationMs(remainingMs)}\``;
 }
 
 export function getEffectiveUserPrefix(db: KageraDatabase, userId: string): string {
