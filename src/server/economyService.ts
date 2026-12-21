@@ -37,6 +37,7 @@ import {
   DAILY_COOLDOWN_MS,
   type DailyStipendPayout,
   DROP_COOLDOWN_MS,
+  DROP_EXPIRATION_MS,
   type DustSlug,
   GEM_STORE_PACKS_MAP,
   type GemStorePackDef,
@@ -2365,6 +2366,12 @@ export function attemptDiscordDropSlotTx(
         wonByDropperPriority: false,
         slots,
       };
+    }
+
+    const hasActiveContest =
+      slot.contest_resolves_at != null && now <= slot.contest_resolves_at;
+    if (!hasActiveContest && now - slot.dropped_at >= DROP_EXPIRATION_MS) {
+      throw new EconomyError(410, "This drop has expired (1m grab window closed).");
     }
 
     if (claimer.last_grab_at !== null) {

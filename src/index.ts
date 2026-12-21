@@ -83,6 +83,7 @@ import {
   type CollectionSortMode,
   DAILY_HUB_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
+  DROP_EXPIRATION_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
@@ -206,6 +207,24 @@ import {
 const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
 const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
 const lastDropMessageEditAt = new Map<string, number>();
+
+function scheduleDropButtonExpiration(
+  buttons: readonly { customId: string; label: string }[] | undefined,
+  editMessage: (components: ReturnType<typeof buildDiscordActionRow>[]) => Promise<unknown>
+): void {
+  if (!buttons || buttons.length === 0) return;
+  if (!buttons[0].customId.startsWith(`${CLAIM_BUTTON_PREFIX}:`)) return;
+  const expiredButtons = buttons.map((b) => ({
+    customId: b.customId,
+    label: b.label,
+    disabled: true,
+    style: "secondary" as const,
+  }));
+  const timer = setTimeout(() => {
+    void editMessage([buildDiscordActionRow(expiredButtons)]).catch(() => {});
+  }, DROP_EXPIRATION_MS);
+  timer.unref();
+}
 
 // Per-user sliding-window anti-spam throttle (prevents macro flooding & race-condition abuse)
 const userActionRateBuckets = new Map<string, number[]>();
@@ -932,11 +951,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     }
 
     if (!result.ok) {
-      if (result.status === "already_claimed" && result.updatedButtons) {
+      if (
+        (result.status === "already_claimed" || result.status === "expired") &&
+        result.updatedButtons
+      ) {
         const nowMs = Date.now();
         const messageKey = interaction.message.id;
         const prevEdit = lastDropMessageEditAt.get(messageKey) ?? 0;
-        if (nowMs - prevEdit >= DROP_BUTTON_EDIT_THROTTLE_MS) {
+        if (result.status === "expired" || nowMs - prevEdit >= DROP_BUTTON_EDIT_THROTTLE_MS) {
           lastDropMessageEditAt.set(messageKey, nowMs);
           void interaction.message
             .edit({ components: [buildDiscordActionRow(result.updatedButtons)] })
@@ -979,6 +1001,9 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
     });
+    scheduleDropButtonExpiration(reply.buttons, (components) =>
+      interaction.editReply({ components })
+    );
     return;
   }
 
@@ -2410,6 +2435,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     components: buildReplyComponents(reply),
     allowedMentions: { repliedUser: false },
   });
+  scheduleDropButtonExpiration(reply.buttons, (components) => sent.edit({ components }));
   if (reply.tradeId && !reply.ephemeral) {
     setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
   }

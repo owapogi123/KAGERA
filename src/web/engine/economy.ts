@@ -236,6 +236,7 @@ export const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const DAILY_STREAK_GRACE_MS = 48 * 60 * 60 * 1000;
 export const DAILY_STREAK_CYCLE_DAYS = 7;
 export const DROP_COOLDOWN_MS = 15 * 60 * 1000;
+export const DROP_EXPIRATION_MS = 60 * 1000;
 export const GRAB_COOLDOWN_MS = 3 * 60 * 1000;
 export const WORK_COOLDOWN_MS = 60 * 60 * 1000;
 export const MINIGAME_COOLDOWN_MS = 10 * 60 * 1000;

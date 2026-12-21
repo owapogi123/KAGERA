@@ -41,6 +41,7 @@ import {
   type AggregatedBurnPayout,
   DAILY_COOLDOWN_MS,
   DROP_COOLDOWN_MS,
+  DROP_EXPIRATION_MS,
   type DustSlug,
   GRAB_COOLDOWN_MS,
   ITEM_CATALOG_MAP,
@@ -346,9 +347,11 @@ export interface DiscordInteractiveButtonResult {
   reply?: DiscordCommandReply;
 }
 
+export { DROP_EXPIRATION_MS };
+
 export interface DiscordClaimButtonResult {
   ok: boolean;
-  status?: "claimed" | "contested" | "already_claimed";
+  status?: "claimed" | "contested" | "already_claimed" | "expired";
   ephemeralMessage?: string;
   publicAnnouncement?: string;
   embed?: EmbedBuilder;
@@ -1684,6 +1687,20 @@ export function handleClaimButton(
     };
   } catch (err) {
     if (err instanceof EconomyError) {
+      if (err.statusCode === 410) {
+        const disabledButtons: DiscordButtonSpec[] = [0, 1, 2].map((idx) => ({
+          customId: buildClaimCustomId(parsed.dropOwnerId, idx, `exp${idx}`),
+          label: String(idx + 1),
+          disabled: true,
+          style: "secondary",
+        }));
+        return {
+          ok: false,
+          status: "expired",
+          ephemeralMessage: err.message,
+          updatedButtons: disabledButtons,
+        };
+      }
       return {
         ok: false,
         ephemeralMessage: err.message,

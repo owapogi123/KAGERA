@@ -329,18 +329,34 @@ test("/view renders exact 600x840 PNG with cosmetics & /burn enforces ownership 
   const strangerId = "555666777888999000";
   const t0 = 1_700_000_000_000;
 
-  // Drop and claim 2 cards for ownerId (spaced past Grab cooldown)
+  // Drop and claim 2 cards across 2 drops (also verifies 1m drop expiration blocks stale grabs)
   const drop = await handleDropCommand(db, ownerId, {
     now: t0,
     randomFn: () => 0.1,
     allowRemoteAutoFetch: false,
   });
   const c1 = handleClaimButton(db, ownerId, drop.buttons![0].customId, t0 + 100);
+  const expiredClaim = handleClaimButton(
+    db,
+    strangerId,
+    drop.buttons![1].customId,
+    t0 + 61_000
+  );
+  assert.equal(expiredClaim.ok, false);
+  assert.equal(expiredClaim.status, "expired");
+  assert.match(expiredClaim.ephemeralMessage ?? "", /expired/i);
+  assert.equal(expiredClaim.updatedButtons?.every((b) => b.disabled), true);
+
+  const drop2 = await handleDropCommand(db, ownerId, {
+    now: t0 + 15 * 60 * 1000,
+    randomFn: () => 0.25,
+    allowRemoteAutoFetch: false,
+  });
   const c2 = handleClaimButton(
     db,
     ownerId,
-    drop.buttons![1].customId,
-    t0 + 100 + GRAB_COOLDOWN_MS
+    drop2.buttons![1].customId,
+    t0 + 15 * 60 * 1000 + 100
   );
   assert.equal(c1.ok, true);
   assert.equal(c2.ok, true);
@@ -1046,7 +1062,7 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
   const phantomRow = db.prepare(`SELECT user_id FROM users WHERE user_id = ?`).get(otherId);
   assert.equal(phantomRow, undefined);
 
-  // Perform real gameplay actions: drop, claim 2 cards across grab cooldown, burn 1, work, wishlist
+  // Perform real gameplay actions: drop #1 + claim, then another player drops so userId grabs #2 within 1m window, burn 1, work, wishlist
   const drop = await handlePrefixMessage(db, userId, "k!d", {
     now: t0 + 1_000,
     randomFn: () => 0.4,
@@ -1054,10 +1070,15 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
   });
   const claim1 = handleClaimButton(db, userId, drop!.buttons![0].customId, t0 + 2_000);
   assert.equal(claim1.ok, true);
+  const helperDrop = await handleDropCommand(db, "777000111222333444", {
+    now: t0 + 2_000 + GRAB_COOLDOWN_MS,
+    randomFn: () => 0.55,
+    allowRemoteAutoFetch: false,
+  });
   const claim2 = handleClaimButton(
     db,
     userId,
-    drop!.buttons![1].customId,
+    helperDrop.buttons![1].customId,
     t0 + 2_000 + GRAB_COOLDOWN_MS + 1_000
   );
   assert.equal(claim2.ok, true);
