@@ -92,6 +92,18 @@ export interface PopularityWeightedCandidate {
 
 export const WISHLIST_CHARM_WEIGHT_MULTIPLIER = 3.5;
 
+/**
+ * Per-character scarcity multipliers inside their popularity tier.
+ * Lower values make flagship chase grails dramatically harder to pull (e.g. hunting Gojo #1!).
+ */
+export const CHARACTER_SCARCITY_MULTIPLIERS: Readonly<Record<string, number>> = {
+  gojo: 0.2, // 5x rarer than normal Ultra Popular cards (~0.0074%/slot -> ~1 in 4,500 drops!)
+};
+
+export function getCharacterBaseWeight(characterId: string): number {
+  return CHARACTER_SCARCITY_MULTIPLIERS[characterId] ?? 1;
+}
+
 export function getPopularityTierSpec(tier: PopularityTier | undefined): PopularityTierSpec {
   return POPULARITY_TIER_MAP[tier ?? "moderate"] ?? POPULARITY_TIER_MAP.moderate;
 }
@@ -112,13 +124,17 @@ export function computeCharacterSystemDropRate(
   const tierId: PopularityTier = target.popularityTier ?? "moderate";
   const tierSpec = POPULARITY_TIER_MAP[tierId];
   let tierPoolCount = 0;
+  let tierWeightSum = 0;
   let activeTierRateSum = 0;
   const presentTiers = new Set<PopularityTier>();
 
   for (const ch of roster) {
     const t = ch.popularityTier ?? "moderate";
     presentTiers.add(t);
-    if (t === tierId) tierPoolCount += 1;
+    if (t === tierId) {
+      tierPoolCount += 1;
+      tierWeightSum += getCharacterBaseWeight(ch.id);
+    }
   }
   for (const spec of POPULARITY_TIERS) {
     if (presentTiers.has(spec.id)) activeTierRateSum += spec.slotRate;
@@ -126,7 +142,8 @@ export function computeCharacterSystemDropRate(
 
   const effectiveTierRate =
     activeTierRateSum > 0 ? tierSpec.slotRate / activeTierRateSum : 0;
-  const perSlotRate = tierPoolCount > 0 ? effectiveTierRate / tierPoolCount : 0;
+  const targetWeight = getCharacterBaseWeight(target.id);
+  const perSlotRate = tierWeightSum > 0 ? effectiveTierRate * (targetWeight / tierWeightSum) : 0;
   const perThreeCardDropRate = 1 - Math.pow(1 - perSlotRate, 3);
 
   return {
@@ -162,9 +179,12 @@ export function pickSystemWeightedDistinctCharacters<T extends PopularityWeighte
   const picked: T[] = [];
 
   const pickOneFromList = (candidates: readonly T[]): T => {
-    const weights = candidates.map((ch) =>
-      charmActive && wishlistSet.has(ch.id) ? WISHLIST_CHARM_WEIGHT_MULTIPLIER : 1
-    );
+    const weights = candidates.map((ch) => {
+      const base = getCharacterBaseWeight(ch.id);
+      return charmActive && wishlistSet.has(ch.id)
+        ? base * WISHLIST_CHARM_WEIGHT_MULTIPLIER
+        : base;
+    });
     const totalW = weights.reduce((s, w) => s + w, 0);
     let roll = randomFn() * totalW;
     for (let i = 0; i < candidates.length; i += 1) {
@@ -196,15 +216,17 @@ export function pickSystemWeightedDistinctCharacters<T extends PopularityWeighte
         // to the wishlist boost inside that tier so chasing an Ultra Popular wishlist card genuinely helps!
         let charmBoostRatio = 1;
         if (charmActive && wishlistSet.size > 0) {
-          let wishInTier = 0;
+          let baseSum = 0;
+          let boostedSum = 0;
           for (const ch of items) {
-            if (wishlistSet.has(ch.id)) wishInTier += 1;
+            const base = getCharacterBaseWeight(ch.id);
+            baseSum += base;
+            boostedSum += wishlistSet.has(ch.id)
+              ? base * WISHLIST_CHARM_WEIGHT_MULTIPLIER
+              : base;
           }
-          if (wishInTier > 0) {
-            const avgWeight =
-              (items.length - wishInTier + wishInTier * WISHLIST_CHARM_WEIGHT_MULTIPLIER) /
-              items.length;
-            charmBoostRatio = avgWeight;
+          if (baseSum > 0 && boostedSum > baseSum) {
+            charmBoostRatio = boostedSum / baseSum;
           }
         }
         buckets.push({
