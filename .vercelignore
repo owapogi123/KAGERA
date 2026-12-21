@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+node_modules/
+dist/
+.git/
+public/brand/kagera-3d-promo-1080p60.mp4
