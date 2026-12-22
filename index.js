@@ -27,6 +27,7 @@ const ADMIN_SUBCOMMANDS = new Set([
   "aura",
   "reset-cd",
   "reset",
+  "inspect",
   "audit",
 ]);
 

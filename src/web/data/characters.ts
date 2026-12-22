@@ -470,12 +470,22 @@ export const LIMITED_CHARACTERS: CharacterDef[] = [
 
 export const ALL_CHARACTERS: CharacterDef[] = [...CHARACTERS, ...LIMITED_CHARACTERS];
 
+export const LEGACY_CHARACTER_ID_ALIASES: Readonly<Record<string, string>> = {
+  sukuna_133701: "sukuna",
+  tanjirou_kamado: "tanjiro",
+};
+
 const CHARACTER_BY_ID = new Map<string, CharacterDef>(
   ALL_CHARACTERS.map((c) => [c.id, c])
 );
 
+export function resolveCanonicalCharacterId(id: string): string {
+  return LEGACY_CHARACTER_ID_ALIASES[id] ?? id;
+}
+
 export function getCharacterById(id: string): CharacterDef {
-  return CHARACTER_BY_ID.get(id) ?? CHARACTERS[0];
+  const canonicalId = resolveCanonicalCharacterId(id);
+  return CHARACTER_BY_ID.get(canonicalId) ?? CHARACTERS[0];
 }
 
 export function getRosterBreakdownByTier(): Record<PopularityTier, number> {

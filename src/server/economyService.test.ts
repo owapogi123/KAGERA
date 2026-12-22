@@ -33,9 +33,9 @@ import {
   rollGlassStarEntityDrop,
 } from "../web/engine/economy";
 import { assignJobBoardSlotTx } from "./socialService";
-import { KAGERA_DEC_2026_ID } from "../web/data/characters";
+import { KAGERA_DEC_2026_ID, getCharacterById } from "../web/data/characters";
 import { selectLowStarDuplicateBurnTargets } from "../web/engine/gacha";
-import { openKageraDatabase } from "./db";
+import { migrateLegacyCharacterIds, openKageraDatabase } from "./db";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -48,6 +48,9 @@ import {
   claimLimitedCardTx,
   claimVoteRewardTx,
   collectDueRemindersTx,
+  ensureUserExists,
+  getCardByCode,
+  getCharacterLookupStats,
   getFullState,
   performSinglePullTx,
   performThreeCardDropTx,
@@ -841,6 +844,53 @@ test("December 2026 limited card enforces Dec 2026 window, 1 claim per collector
       { ...claimed.card, code: "aa2", stars: 1 as const, isNaturalMint: false },
     ];
     assert.deepEqual(selectLowStarDuplicateBurnTargets(syntheticLowStarLimited).codes, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("legacy retired character IDs (sukuna_133701, tanjirou_kamado) remap cleanly without impersonating Gojo or colliding prints", () => {
+  const db = openKageraDatabase(":memory:");
+  try {
+    const t0 = 1_760_000_000_000;
+    const u1 = "user_legacy_1";
+    const u2 = "user_legacy_2";
+    ensureUserExists(db, u1, t0);
+    ensureUserExists(db, u2, t0);
+
+    // Runtime alias lookup immediately resolves legacy IDs to their true characters (never Gojo)
+    assert.equal(getCharacterById("sukuna_133701").id, "sukuna");
+    assert.equal(getCharacterById("tanjirou_kamado").id, "tanjiro");
+
+    // Seed an existing canonical sukuna #1 + a legacy sukuna_133701 #1 + a legacy tanjirou_kamado #1 + a real gojo #1
+    db.prepare(`INSERT INTO character_print_counters (character_id, next_print) VALUES ('gojo', 1), ('sukuna', 1), ('sukuna_133701', 1), ('tanjirou_kamado', 1)`).run();
+    const insertCard = db.prepare(
+      `INSERT INTO cards (code, owner_id, character_id, print_number, stars, is_natural_mint, dropped_at)
+       VALUES (?, ?, ?, ?, 4, 0, ?)`
+    );
+    insertCard.run("pzer", u1, "gojo", 1, t0);
+    insertCard.run("sk01", u1, "sukuna", 1, t0 + 1);
+    insertCard.run("ujbaj", u2, "sukuna_133701", 1, t0 + 2);
+    insertCard.run("tj01", u2, "tanjirou_kamado", 1, t0 + 3);
+
+    const migrated = migrateLegacyCharacterIds(db);
+    assert.equal(migrated, 2);
+
+    // Gojo remains strictly 1 claimed (pzer only)
+    assert.equal(getCharacterLookupStats(db, "gojo").totalClaimed, 1);
+
+    // ujbaj remapped to sukuna with print #2 (avoiding collision with sk01 #1)
+    const ujbaj = getCardByCode(db, "ujbaj");
+    assert.equal(ujbaj?.card.characterId, "sukuna");
+    assert.equal(ujbaj?.card.printNumber, 2);
+    assert.equal(getCharacterLookupStats(db, "sukuna").totalClaimed, 2);
+    assert.equal(getCharacterLookupStats(db, "sukuna").totalGenerated, 2);
+
+    // tj01 remapped to tanjiro keeping print #1
+    const tj01 = getCardByCode(db, "tj01");
+    assert.equal(tj01?.card.characterId, "tanjiro");
+    assert.equal(tj01?.card.printNumber, 1);
+    assert.equal(getCharacterLookupStats(db, "tanjiro").totalClaimed, 1);
   } finally {
     db.close();
   }

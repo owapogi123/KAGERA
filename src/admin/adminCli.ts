@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { openKageraDatabase } from "../server/db";
+import { ALL_CHARACTERS, getCharacterById } from "../web/data/characters";
 import {
   adminAdjustItemTx,
   adminGetAuditLog,
@@ -129,6 +130,53 @@ function main(): void {
         actor: "founder_cli",
       });
       console.log(`✓ [${res.auditId}] All cooldowns & Visit Energy reset for ${res.targetUserId}.`);
+      return;
+    }
+
+    if (cmd === "inspect") {
+      const codes = args.slice(1).map((c) => c.trim().toLowerCase()).filter(Boolean);
+      const validIds = new Set(ALL_CHARACTERS.map((c) => c.id));
+      if (codes.length > 0) {
+        const placeholders = codes.map(() => "?").join(",");
+        const rows = db
+          .prepare(
+            `SELECT code, owner_id, character_id, print_number, stars, dropped_by, grabbed_by, dropped_at
+             FROM cards WHERE LOWER(code) IN (${placeholders})`
+          )
+          .all(...codes) as Array<{
+          code: string;
+          owner_id: string;
+          character_id: string;
+          print_number: number;
+          stars: number;
+          dropped_by: string | null;
+          grabbed_by: string | null;
+          dropped_at: number;
+        }>;
+        console.table(
+          rows.map((r) => ({
+            code: r.code,
+            owner: r.owner_id,
+            characterId: r.character_id,
+            resolvedName: getCharacterById(r.character_id).name,
+            validId: validIds.has(r.character_id),
+            print: `#${r.print_number}`,
+            stars: r.stars,
+            droppedBy: r.dropped_by,
+          }))
+        );
+      }
+      const gojoRows = db
+        .prepare(
+          `SELECT code, owner_id, character_id, print_number, stars FROM cards WHERE character_id = 'gojo'`
+        )
+        .all() as Array<{ code: string; owner_id: string; character_id: string; print_number: number; stars: number }>;
+      const allCardIds = db
+        .prepare(`SELECT DISTINCT character_id FROM cards`)
+        .all() as Array<{ character_id: string }>;
+      const orphanIds = allCardIds.map((r) => r.character_id).filter((id) => !validIds.has(id));
+      console.log(`Gojo rows in cards table: ${gojoRows.length}`, gojoRows);
+      console.log(`Orphan (unrecognized) character_ids in cards table: ${orphanIds.length}`, orphanIds);
       return;
     }
 

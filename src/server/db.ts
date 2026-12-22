@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import path from "node:path";
+import { LEGACY_CHARACTER_ID_ALIASES } from "../web/data/characters";
 
 export type KageraDatabase = Database.Database;
 
@@ -608,7 +609,119 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     CREATE INDEX IF NOT EXISTS idx_morph_sessions_user ON morph_sessions(user_id, status);
   `);
 
+  migrateLegacyCharacterIds(db);
+
   return db;
+}
+
+/**
+ * Automatically remaps retired duplicate AniList character IDs (e.g. sukuna_133701 -> sukuna,
+ * tanjirou_kamado -> tanjiro) to their canonical IDs across all tables so owned cards never
+ * fall back to CHARACTERS[0] (Satoru Gojo) and print numbers never collide.
+ */
+export function migrateLegacyCharacterIds(db: KageraDatabase): number {
+  let totalMigratedCards = 0;
+  const tx = db.transaction(() => {
+    for (const [legacyId, canonicalId] of Object.entries(LEGACY_CHARACTER_ID_ALIASES)) {
+      const legacyCards = db
+        .prepare(
+          `SELECT code, print_number FROM cards WHERE character_id = ? ORDER BY dropped_at ASC, rowid ASC`
+        )
+        .all(legacyId) as { code: string; print_number: number }[];
+
+      const canonicalCards = db
+        .prepare(`SELECT print_number FROM cards WHERE character_id = ?`)
+        .all(canonicalId) as { print_number: number }[];
+
+      const legacyCounter = db
+        .prepare(`SELECT next_print FROM character_print_counters WHERE character_id = ?`)
+        .get(legacyId) as { next_print: number } | undefined;
+      const canonicalCounter = db
+        .prepare(`SELECT next_print FROM character_print_counters WHERE character_id = ?`)
+        .get(canonicalId) as { next_print: number } | undefined;
+
+      if (legacyCards.length > 0) {
+        const occupiedPrints = new Set<number>(canonicalCards.map((c) => c.print_number));
+        let maxPrint = Math.max(
+          canonicalCounter?.next_print ?? 0,
+          ...canonicalCards.map((c) => c.print_number),
+          0
+        );
+
+        const updateCard = db.prepare(
+          `UPDATE cards SET character_id = ?, print_number = ? WHERE code = ?`
+        );
+        for (const row of legacyCards) {
+          let assignedPrint = row.print_number;
+          if (occupiedPrints.has(assignedPrint)) {
+            maxPrint += 1;
+            assignedPrint = maxPrint;
+          } else if (assignedPrint > maxPrint) {
+            maxPrint = assignedPrint;
+          }
+          occupiedPrints.add(assignedPrint);
+          updateCard.run(canonicalId, assignedPrint, row.code);
+          totalMigratedCards += 1;
+        }
+
+        const mergedNextPrint = Math.max(
+          maxPrint,
+          canonicalCounter?.next_print ?? 0,
+          legacyCounter?.next_print ?? 0
+        );
+        db.prepare(
+          `INSERT INTO character_print_counters (character_id, next_print) VALUES (?, ?)
+           ON CONFLICT(character_id) DO UPDATE SET next_print = MAX(next_print, excluded.next_print)`
+        ).run(canonicalId, mergedNextPrint);
+      } else if (legacyCounter) {
+        db.prepare(
+          `INSERT INTO character_print_counters (character_id, next_print) VALUES (?, ?)
+           ON CONFLICT(character_id) DO UPDATE SET next_print = MAX(next_print, excluded.next_print)`
+        ).run(canonicalId, legacyCounter.next_print);
+      }
+
+      if (legacyCounter) {
+        db.prepare(`DELETE FROM character_print_counters WHERE character_id = ?`).run(legacyId);
+      }
+
+      db.prepare(`UPDATE active_drop_slots SET character_id = ? WHERE character_id = ?`).run(
+        canonicalId,
+        legacyId
+      );
+      db.prepare(`UPDATE active_minigames SET character_id = ? WHERE character_id = ?`).run(
+        canonicalId,
+        legacyId
+      );
+      db.prepare(`UPDATE black_market_slots SET character_id = ? WHERE character_id = ?`).run(
+        canonicalId,
+        legacyId
+      );
+      db.prepare(`UPDATE guild_raids SET boss_character_id = ? WHERE boss_character_id = ?`).run(
+        canonicalId,
+        legacyId
+      );
+
+      // Merge wishlists and roster_art safely without violating composite primary keys
+      db.prepare(
+        `INSERT OR IGNORE INTO user_wishlists (user_id, character_id)
+         SELECT user_id, ? FROM user_wishlists WHERE character_id = ?`
+      ).run(canonicalId, legacyId);
+      db.prepare(`DELETE FROM user_wishlists WHERE character_id = ?`).run(legacyId);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO roster_art (user_id, character_id, art_url, pan_y, zoom)
+         SELECT user_id, ?, art_url, pan_y, zoom FROM roster_art WHERE character_id = ?`
+      ).run(canonicalId, legacyId);
+      db.prepare(`DELETE FROM roster_art WHERE character_id = ?`).run(legacyId);
+    }
+  });
+  tx();
+  if (totalMigratedCards > 0) {
+    console.log(
+      `[KAGERA Migration] Automatically remapped ${totalMigratedCards} legacy card(s) to canonical character IDs.`
+    );
+  }
+  return totalMigratedCards;
 }
 
 let sharedDb: KageraDatabase | null = null;
