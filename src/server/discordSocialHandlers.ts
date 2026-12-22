@@ -94,6 +94,7 @@ import {
   type LeaderboardCategory,
   type TradeOfferedItems,
   type TradeRecord,
+  assertCardTransferable,
   assignJobBoardSlotTx,
   autoFillJobBoardTx,
   buyMarketListingTx,
@@ -122,6 +123,7 @@ import { parseTradeChatInput } from "./tradeChatParser";
 export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
 export const MORPH_BUTTON_PREFIX = "kagera_morph";
+export const GIVE_BUTTON_PREFIX = "kagera_give";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
 export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
@@ -553,6 +555,31 @@ export async function handleJobBoardAutoFillButton(
 // 3. Player Gifting & Two-Sided Trading (k!give, k!trade)
 // ---------------------------------------------------------------------------
 
+export function buildGiveCustomId(
+  action: "confirm" | "cancel",
+  senderId: string,
+  recipientId: string,
+  cardCode: string
+): string {
+  return `${GIVE_BUTTON_PREFIX}:${action}:${senderId}:${recipientId}:${cardCode}`;
+}
+
+export function parseGiveCustomId(customId: string): {
+  action: "confirm" | "cancel";
+  senderId: string;
+  recipientId: string;
+  cardCode: string;
+} | null {
+  const parts = customId.split(":");
+  if (parts.length !== 5 || parts[0] !== GIVE_BUTTON_PREFIX) return null;
+  const [, action, senderId, recipientId, cardCode] = parts;
+  if (action !== "confirm" && action !== "cancel") return null;
+  if (!senderId || senderId.length > 32) return null;
+  if (!recipientId || recipientId.length > 32) return null;
+  if (!cardCode || cardCode.length > 16) return null;
+  return { action, senderId, recipientId, cardCode };
+}
+
 export function handleGiveCommand(
   db: KageraDatabase,
   senderId: string,
@@ -563,7 +590,7 @@ export function handleGiveCommand(
   if (!targetUserId) {
     return errReply(
       "Missing Recipient",
-      "Mention a collector to gift to (e.g. `k!give @user k7m` or `k!give @user 250g`)."
+      "Mention a collector to gift to (e.g. `kgive @user k7m` or `kgive @user 250g`)."
     );
   }
   const arg = rawItemArg.trim();
@@ -578,29 +605,49 @@ export function handleGiveCommand(
   const ticketMatch = /^(\d+)\s*(?:t|ticket|tickets)$/i.exec(arg);
 
   try {
+    // Cards require an explicit confirmation button before transferring ownership
+    if (!goldMatch && !ticketMatch) {
+      if (targetUserId.trim() === senderId) {
+        return errReply("Cannot Send Gift", "You cannot gift items or cards to yourself.");
+      }
+      const lookup = getCardByCode(db, arg);
+      if (!lookup || lookup.ownerId !== senderId) {
+        return errReply("Cannot Send Gift", `Card \`[${arg}]\` was not found in your collection.`);
+      }
+      assertCardTransferable(db, lookup.card.code, senderId);
+      const ch = getCharacterById(lookup.card.characterId);
+      const cardLine = ch.limitedEdition?.hideStarsAndPrint
+        ? `**${ch.name}** \`[${lookup.card.code}]\` · ${ch.limitedEdition.editionLabel}`
+        : `**${ch.name}** \`[${lookup.card.code}]\` · #${lookup.card.printNumber} · ${formatStars(lookup.card.stars)}`;
+      return {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_GOLD)
+          .setTitle("Confirm Card Gift")
+          .setDescription(`Give ${cardLine} to ${formatOwner(targetUserId)}?`),
+        buttons: [
+          {
+            customId: buildGiveCustomId("confirm", senderId, targetUserId.trim(), lookup.card.code),
+            label: "Confirm Give",
+            disabled: false,
+            style: "success",
+          },
+          {
+            customId: buildGiveCustomId("cancel", senderId, targetUserId.trim(), lookup.card.code),
+            label: "Cancel",
+            disabled: false,
+            style: "secondary",
+          },
+        ],
+      };
+    }
+
     const result = giveGiftTx(
       db,
       senderId,
       targetUserId,
-      goldMatch
-        ? { gold: Number(goldMatch[1]) }
-        : ticketMatch
-          ? { tickets: Number(ticketMatch[1]) }
-          : { cardCode: arg },
+      goldMatch ? { gold: Number(goldMatch[1]) } : { tickets: Number(ticketMatch![1]) },
       now
     );
-
-    if (result.kind === "card" && result.card) {
-      const ch = getCharacterById(result.card.characterId);
-      return {
-        embed: new EmbedBuilder()
-          .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("Card Gifted")
-          .setDescription(
-            `${formatOwner(senderId)} gifted **${ch.name}** \`[${result.card.code}]\` · #${result.card.printNumber} · ${formatStars(result.card.stars)} to ${formatOwner(targetUserId)}.`
-          ),
-      };
-    }
 
     const label = result.kind === "gold" ? "Gold" : "Drop Tickets";
     return {
@@ -613,6 +660,67 @@ export function handleGiveCommand(
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Cannot Send Gift", err.message);
+    throw err;
+  }
+}
+
+export function handleGiveButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parsed = parseGiveCustomId(customId);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Invalid gift confirmation." };
+  }
+  if (parsed.senderId !== clickerUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Only the sender can confirm or cancel this card gift.",
+    };
+  }
+
+  if (parsed.action === "cancel") {
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_PRIMARY)
+          .setTitle("Card Gift Cancelled")
+          .setDescription(`Cancelled gifting \`[${parsed.cardCode}]\`.`),
+      },
+    };
+  }
+
+  try {
+    const result = giveGiftTx(
+      db,
+      parsed.senderId,
+      parsed.recipientId,
+      { cardCode: parsed.cardCode },
+      now
+    );
+    const card = result.card!;
+    const ch = getCharacterById(card.characterId);
+    const cardLine = ch.limitedEdition?.hideStarsAndPrint
+      ? `**${ch.name}** \`[${card.code}]\` · ${ch.limitedEdition.editionLabel}`
+      : `**${ch.name}** \`[${card.code}]\` · #${card.printNumber} · ${formatStars(card.stars)}`;
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("Card Gifted")
+          .setDescription(
+            `${formatOwner(parsed.senderId)} gifted ${cardLine} to ${formatOwner(parsed.recipientId)}.`
+          ),
+      },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
     throw err;
   }
 }

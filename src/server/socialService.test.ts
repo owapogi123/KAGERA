@@ -11,6 +11,7 @@ import {
   performWorkTx,
 } from "./economyService";
 import {
+  handleGiveButton,
   handleLeaderboardTabButton,
   handleLiveTradeChatMessage,
   handleMorphButton,
@@ -575,6 +576,53 @@ test("kmorph runs 10-roll Color Hunt session with upfront confirm, super-rare Pu
   const resetDone = await handleMorphButton(db, owner, resetPrompt.buttons![0].customId, { now });
   assert.equal(resetDone.ok, true);
   assert.equal(getCardByCode(db, cardCode)?.card.cosmetics.morph, "default_silver");
+
+  db.close();
+});
+
+test("kgive requires Confirm Give / Cancel button before transferring cards and blocks non-senders", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_765_000_000_000;
+  const sender = "111222333444555666";
+  const recipient = "222333444555666777";
+  const [card1, card2] = seedPlayerWithCards(db, sender, 2, now);
+  ensureUserExists(db, recipient, now);
+
+  // Locked card is rejected immediately without showing confirmation buttons
+  setCardLockTx(db, sender, card2, true, now);
+  const lockedReply = await handlePrefixMessage(db, sender, `kgive <@${recipient}> ${card2}`, { now });
+  assert.ok(lockedReply);
+  assert.equal(lockedReply.ephemeral, true);
+  assert.equal(lockedReply.buttons, undefined);
+
+  // Unlocked card returns Confirm Give + Cancel buttons WITHOUT transferring yet
+  const prompt = await handlePrefixMessage(db, sender, `kgive <@${recipient}> ${card1}`, { now });
+  assert.ok(prompt);
+  assert.equal(prompt.ephemeral, undefined);
+  assert.match(prompt.embed.toJSON().title ?? "", /Confirm Card Gift/);
+  assert.equal(prompt.buttons?.length, 2);
+  assert.equal(getCardByCode(db, card1)?.ownerId, sender);
+
+  const confirmBtn = prompt.buttons![0].customId;
+  const cancelBtn = prompt.buttons![1].customId;
+
+  // Recipient cannot click Confirm Give to steal the card
+  const stealAttempt = handleGiveButton(db, recipient, confirmBtn, now);
+  assert.equal(stealAttempt.ok, false);
+  assert.match(stealAttempt.ephemeralMessage ?? "", /Only the sender/i);
+  assert.equal(getCardByCode(db, card1)?.ownerId, sender);
+
+  // Clicking Cancel keeps ownership with sender
+  const cancelled = handleGiveButton(db, sender, cancelBtn, now);
+  assert.equal(cancelled.ok, true);
+  assert.match(cancelled.reply?.embed.toJSON().title ?? "", /Card Gift Cancelled/);
+  assert.equal(getCardByCode(db, card1)?.ownerId, sender);
+
+  // Clicking Confirm Give transfers card atomically to recipient
+  const confirmed = handleGiveButton(db, sender, confirmBtn, now);
+  assert.equal(confirmed.ok, true);
+  assert.match(confirmed.reply?.embed.toJSON().title ?? "", /Card Gifted/);
+  assert.equal(getCardByCode(db, card1)?.ownerId, recipient);
 
   db.close();
 });

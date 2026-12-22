@@ -35,13 +35,18 @@ function isCardListedOnMarket(db: KageraDatabase, cardCode: string): boolean {
   return Boolean(row);
 }
 
-function transferCardOwnershipInternal(
+export function assertCardTransferable(
   db: KageraDatabase,
   cardCode: string,
   fromUserId: string,
-  toUserId: string,
   options: { allowListedMarketTransfer?: boolean; allowActiveTradeTransfer?: boolean } = {}
-): void {
+): {
+  code: string;
+  owner_id: string;
+  frame_instance_id: string | null;
+  aura_instance_id: string | null;
+  is_locked: number;
+} {
   const row = db
     .prepare(
       `SELECT code, owner_id, frame_instance_id, aura_instance_id, is_locked
@@ -81,6 +86,17 @@ function transferCardOwnershipInternal(
       `Card [${row.code}] is currently escrowed in an active Card Auction and cannot be transferred.`
     );
   }
+  return row;
+}
+
+function transferCardOwnershipInternal(
+  db: KageraDatabase,
+  cardCode: string,
+  fromUserId: string,
+  toUserId: string,
+  options: { allowListedMarketTransfer?: boolean; allowActiveTradeTransfer?: boolean } = {}
+): void {
+  const row = assertCardTransferable(db, cardCode, fromUserId, options);
 
   // Remove from previous owner's job board and showcase album, and clear personal tag/lock
   db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(row.code);

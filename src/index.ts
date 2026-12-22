@@ -89,6 +89,7 @@ import {
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
+  GIVE_BUTTON_PREFIX,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   LOOKUP_SELECT_PREFIX,
@@ -140,6 +141,7 @@ import {
   handleFrameCommand,
   handleFrameDismantleButton,
   handleFramesVaultCommand,
+  handleGiveButton,
   handleGiveCommand,
   handleHelpCommand,
   handleHelpTabButton,
@@ -479,6 +481,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       if (!result.ok || !result.reply) {
         await interaction.reply({
           content: result.ephemeralMessage ?? "Unable to process multi-burn action.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${GIVE_BUTTON_PREFIX}:`)) {
+      const result = handleGiveButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to process card gift.",
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -1351,6 +1369,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleGiveCommand(db, userId, targetUser.id, item);
     await interaction.reply({
       embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;

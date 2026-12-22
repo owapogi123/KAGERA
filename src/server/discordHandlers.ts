@@ -113,6 +113,7 @@ import {
 } from "./progressionService";
 import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
+  GIVE_BUTTON_PREFIX,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
@@ -129,6 +130,7 @@ import {
   handleAuraCommand,
   handleBuyCommand,
   handleFrameCommand,
+  handleGiveButton,
   handleGiveCommand,
   handleInvokeFrameRelicCommand,
   handleJobBoardAutoFillButton,
@@ -207,6 +209,7 @@ export {
   DROP_CONTEST_WINDOW_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
+  GIVE_BUTTON_PREFIX,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
@@ -241,6 +244,7 @@ export {
   handleFrameCommand,
   handleFrameDismantleButton,
   handleFramesVaultCommand,
+  handleGiveButton,
   handleGiveCommand,
   handleInvokeFrameRelicCommand,
   handleJobBoardAutoFillButton,
