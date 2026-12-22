@@ -166,9 +166,9 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "geto", name: "Suguru Geto", shortName: "SUGURU GETO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#12101F", "#282247", "#B794F6"] },
   { id: "choso", name: "Choso", shortName: "CHOSO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#21090E", "#4D121D", "#E63946"] },
   // Chainsaw Man
-  { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
+  { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "/portraits/power.png", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
   { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
-  { id: "reze", name: "Reze", shortName: "REZE", series: "Chainsaw Man", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#1B1026", "#3E2052", "#E879F9"] },
+  { id: "reze", name: "Reze", shortName: "REZE", series: "Chainsaw Man", portraitUrl: "/portraits/reze.png", bgScene: "cherry_dusk", bgColors: ["#1B1026", "#3E2052", "#E879F9"] },
   { id: "kishibe", name: "Kishibe", shortName: "KISHIBE", series: "Chainsaw Man", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#18181B", "#323338", "#A1A1AA"] },
   // Solo Leveling
   { id: "chahaein", name: "Cha Hae-In", shortName: "CHA HAE-IN", series: "Solo Leveling", portraitUrl: "", bgScene: "void_sky", bgColors: ["#261C0E", "#523B19", "#FACC15"] },
