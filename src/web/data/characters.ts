@@ -205,8 +205,8 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "urahara", name: "Kisuke Urahara", shortName: "URAHARA", series: "Bleach", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#121F1A", "#244236", "#6EE7B7"] },
   { id: "rukia", name: "Rukia Kuchiki", shortName: "RUKIA", series: "Bleach", portraitUrl: "", bgScene: "void_sky", bgColors: ["#0E1B2B", "#1E3A5C", "#BAE6FD"] },
   // Demon Slayer
-  { id: "tanjiro", name: "Tanjiro Kamado", shortName: "TANJIRO", series: "Demon Slayer", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0F211B", "#24473A", "#F43F5E"] },
-  { id: "nezuko", name: "Nezuko Kamado", shortName: "NEZUKO", series: "Demon Slayer", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#26101B", "#52203A", "#F9A8D4"] },
+  { id: "tanjiro", name: "Tanjiro Kamado", shortName: "TANJIRO", series: "Demon Slayer", portraitUrl: "/portraits/tanjiro.png", bgScene: "moon_shrine", bgColors: ["#0F211B", "#24473A", "#F43F5E"] },
+  { id: "nezuko", name: "Nezuko Kamado", shortName: "NEZUKO", series: "Demon Slayer", portraitUrl: "/portraits/nezuko.png", bgScene: "cherry_dusk", bgColors: ["#26101B", "#52203A", "#F9A8D4"] },
   { id: "rengoku", name: "Kyojuro Rengoku", shortName: "RENGOKU", series: "Demon Slayer", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#2B130B", "#632914", "#FACC15"] },
   { id: "tengen", name: "Tengen Uzui", shortName: "TENGEN UZUI", series: "Demon Slayer", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#1B1226", "#3C2554", "#F472B6"] },
   { id: "shinobu", name: "Shinobu Kocho", shortName: "SHINOBU", series: "Demon Slayer", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#18122B", "#36275E", "#C084FC"] },
