@@ -98,7 +98,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
     name: "Killua Zoldyck",
     shortName: "KILLUA ZOLDYCK",
     series: "Hunter x Hunter",
-    portraitUrl: "/portraits/killua.jpg",
+    portraitUrl: "/portraits/killua.png",
     bgScene: "storm_grid",
     bgColors: ["#0D1833", "#1A3263", "#59E3FF"],
   },
@@ -175,7 +175,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "igris", name: "Igris", shortName: "IGRIS", series: "Solo Leveling", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1A0B18", "#3D1230", "#F43F5E"] },
   { id: "beru", name: "Beru", shortName: "BERU", series: "Solo Leveling", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#0E1428", "#1E2D59", "#38BDF8"] },
   // Hunter x Hunter
-  { id: "gon", name: "Gon Freecss", shortName: "GON FREECSS", series: "Hunter x Hunter", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#0E2418", "#1E4D32", "#4ADE80"] },
+  { id: "gon", name: "Gon Freecss", shortName: "GON FREECSS", series: "Hunter x Hunter", portraitUrl: "/portraits/gon.png", bgScene: "starry_meadow", bgColors: ["#0E2418", "#1E4D32", "#4ADE80"] },
   { id: "kurapika", name: "Kurapika", shortName: "KURAPIKA", series: "Hunter x Hunter", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1B1726", "#3C294A", "#F43F5E"] },
   { id: "hisoka", name: "Hisoka Morow", shortName: "HISOKA", series: "Hunter x Hunter", portraitUrl: "", bgScene: "cherry_dusk", bgColors: ["#260E21", "#521C44", "#F472B6"] },
   { id: "chrollo", name: "Chrollo Lucilfer", shortName: "CHROLLO", series: "Hunter x Hunter", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#12101B", "#26203B", "#C084FC"] },
@@ -192,7 +192,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "stark", name: "Stark", shortName: "STARK", series: "Beyond Journey's End", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#291112", "#592224", "#FB7185"] },
   { id: "himmel", name: "Himmel", shortName: "HIMMEL", series: "Beyond Journey's End", portraitUrl: "", bgScene: "starry_meadow", bgColors: ["#101E33", "#1F3B63", "#7DD3FC"] },
   // One Piece
-  { id: "luffy", name: "Monkey D. Luffy", shortName: "LUFFY", series: "One Piece", portraitUrl: "", bgScene: "sunset_city", bgColors: ["#290F12", "#5C1E24", "#FACC15"] },
+  { id: "luffy", name: "Monkey D. Luffy", shortName: "LUFFY", series: "One Piece", portraitUrl: "/portraits/luffy.png", bgScene: "sunset_city", bgColors: ["#290F12", "#5C1E24", "#FACC15"] },
   { id: "zoro", name: "Roronoa Zoro", shortName: "RORONOA ZORO", series: "One Piece", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#0D2118", "#1A4532", "#34D399"] },
   { id: "law", name: "Trafalgar Law", shortName: "TRAFALGAR LAW", series: "One Piece", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#1A1812", "#3B3520", "#FDE047"] },
   { id: "ace", name: "Portgas D. Ace", shortName: "PORTGAS D. ACE", series: "One Piece", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#2B120C", "#612616", "#FB923C"] },
@@ -473,6 +473,7 @@ export const ALL_CHARACTERS: CharacterDef[] = [...CHARACTERS, ...LIMITED_CHARACT
 export const LEGACY_CHARACTER_ID_ALIASES: Readonly<Record<string, string>> = {
   sukuna_133701: "sukuna",
   tanjirou_kamado: "tanjiro",
+  luffy_monkey: "luffy",
 };
 
 const CHARACTER_BY_ID = new Map<string, CharacterDef>(
