@@ -231,7 +231,15 @@ export async function resolveAndLoadServerCardArtwork(
   options: { allowRemoteAutoFetch?: boolean } = {}
 ): Promise<{ artwork: LoadedNodeArtwork | null; crop: ArtCropConfig; effectiveUrl: string }> {
   const crop = resolveCharacterArtCrop(characterId, rosterArtCrops) ?? { ...DEFAULT_ART_CROP };
+  const bundledUrl = getCharacterById(characterId).portraitUrl;
   let effectiveUrl = resolveCharacterArtUrl(characterId, rosterArtUrls, customPortraitUrl);
+  if (
+    !customPortraitUrl &&
+    bundledUrl.startsWith("/portraits/") &&
+    /^https?:\/\/[^/]*(anilist\.co|myanimelist\.net)\//i.test(effectiveUrl)
+  ) {
+    effectiveUrl = bundledUrl;
+  }
   let artwork = effectiveUrl ? await loadSafeNodeImage(effectiveUrl) : null;
 
   if (!artwork && options.allowRemoteAutoFetch !== false) {

@@ -390,8 +390,13 @@ function hydrateCoreCharacter(ch: CharacterDef): CharacterDef {
   };
 }
 
+const BUNDLED_EXPANDED_PORTRAIT_OVERRIDES: Readonly<Record<string, string>> = {
+  manjirou_sano: "/portraits/manjirou_sano.png",
+};
+
 function hydrateExpandedCharacter(row: ExpandedRosterTuple): CharacterDef {
-  const [id, name, series, mediaOrigin, popularityTier, popularityScore, portraitUrl] = row;
+  const [id, name, series, mediaOrigin, popularityTier, popularityScore, rawPortraitUrl] = row;
+  const portraitUrl = BUNDLED_EXPANDED_PORTRAIT_OVERRIDES[id] ?? rawPortraitUrl;
   const palettes = MEDIA_PALETTES[mediaOrigin] ?? MEDIA_PALETTES.anime;
   const pal = palettes[hashSlug(id) % palettes.length];
   return {
