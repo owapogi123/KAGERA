@@ -3847,7 +3847,6 @@ export async function handleCharInfoCommand(
   const droppedSec = Math.floor(card.droppedAt / 1000);
   const grabbedSec = Math.floor(grabbedAt / 1000);
   const grabDelta = formatGrabDelta(card.droppedAt, grabbedAt);
-  const stats = computeCardStats(card);
   const ownerState = getFullState(db, ownerId);
   const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, ownerId);
   const resolved = await resolveAndLoadServerCardArtwork(
@@ -3862,7 +3861,6 @@ export async function handleCharInfoCommand(
   const pngBuffer = await renderCardInfoCardPng({
     card,
     character,
-    stats,
     grabDeltaText: grabDelta,
     grabbedAt,
     wishlistCount,
@@ -3882,7 +3880,7 @@ export async function handleCharInfoCommand(
 
   const lines = [
     `**${character.name}** \`[${card.code}]\` · Owner: ${formatOwnerDisplay(ownerId)}`,
-    `Print **#${card.printNumber}** · ${formatStars(card.stars)} · **${stats.effort} Effort** (${stats.overallGrade}) · Wishlists: **${wishlistCount.toLocaleString()}**${bondBit}`,
+    `Print **#${card.printNumber}** · ${formatStars(card.stars)} · Wishlists: **${wishlistCount.toLocaleString()}**${bondBit}`,
     `Cosmetics: Frame **${card.frameInstanceId ? frameDef.name : "Default Silver"}** · Morph **${morphDef.name}** · Aura **${card.auraInstanceId ? auraDef.name : "None"}** · Finish **${finishDef.name}**`,
     `Dropped: <t:${droppedSec}:F> (<t:${droppedSec}:R>) · by ${formatOwnerDisplay(droppedBy)}`,
     `Grabbed: <t:${grabbedSec}:F> (<t:${grabbedSec}:R>) · by ${formatOwnerDisplay(grabbedBy)} (**${grabDelta}**)`,

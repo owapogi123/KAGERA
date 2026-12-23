@@ -1399,6 +1399,7 @@ test("k!ci / kci / /charinfo displays character name, series, drop time/dropper,
   assert.equal(ciByCode.attachment.buffer.readUInt32BE(20), 880, "kci Swiss-editorial vertical-square height must be 880");
   const desc = ciByCode.embed.toJSON().description ?? "";
   assert.match(desc, /\*\*Satoru Gojo\*\*/);
+  assert.doesNotMatch(desc, /Effort/i, "kci must not show worker Effort (exclusive to kwi)");
   assert.match(desc, new RegExp(`Dropped: <t:${Math.floor(tDrop / 1000)}:F> \\(<t:${Math.floor(tDrop / 1000)}:R>\\) · by <@${dropperId}>`));
   assert.match(desc, new RegExp(`Grabbed: <t:${Math.floor(tGrab / 1000)}:F> \\(<t:${Math.floor(tGrab / 1000)}:R>\\) · by <@${grabberId}> \\(\\*\\*4\\.2s\\*\\*\\)`));
 

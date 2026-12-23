@@ -1,6 +1,7 @@
 import { type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
 import { CARD_H, CARD_W, ensureSignatureFrameLoaded, renderCardToCanvas } from "../render";
 import type { CharacterDef } from "../web/data/characters";
+import { getFrameById } from "../web/data/cosmetics";
 import { getCardGlowById } from "../web/engine/cardGlows";
 import { type ArtCropConfig, computeFullArtFitRect } from "../web/engine/cardLayout";
 import type { CardStats } from "../web/engine/cardStats";
@@ -700,7 +701,6 @@ export async function renderWorkerInfoCardPng(
 export interface RenderCardInfoCardOptions {
   card: OwnedCard;
   character: CharacterDef;
-  stats: CardStats;
   grabDeltaText: string;
   grabbedAt: number;
   wishlistCount: number;
@@ -712,7 +712,7 @@ export interface RenderCardInfoCardOptions {
 export async function renderCardInfoCardPng(
   options: RenderCardInfoCardOptions
 ): Promise<Buffer> {
-  const { card, character, stats } = options;
+  const { card, character } = options;
   await ensureSignatureFrameLoaded(card.cosmetics.frame);
 
   const canvas = createCanvas(SWISS_CARD_W, SWISS_CARD_H);
@@ -727,6 +727,9 @@ export async function renderCardInfoCardPng(
         : "POLISHED MINT"
       : `${card.stars}★ ARCHIVE`;
 
+  const frameLabel = card.frameInstanceId
+    ? getFrameById(card.cosmetics.frame).name.toUpperCase()
+    : "DEFAULT SILVER";
   const droppedDate = new Date(card.droppedAt).toISOString().slice(0, 10);
 
   drawKageraSwissPoster(ctx, {
@@ -741,14 +744,14 @@ export async function renderCardInfoCardPng(
     rows: [
       { label: "CODE", value: card.code.toUpperCase(), highlight: true },
       { label: "QUALITY", value: qualityLabel },
-      { label: "GRAB SPEED", value: options.grabDeltaText },
+      { label: "FRAME", value: frameLabel },
       { label: "DROPPED", value: droppedDate },
-      { label: "WISHLISTS", value: options.wishlistCount.toLocaleString() },
+      { label: "GRAB SPEED", value: options.grabDeltaText },
     ],
     pillars: [
       { label: "PRINT", value: `#${card.printNumber}`, accent: card.printNumber <= 10 },
-      { label: "EFFORT", value: `${stats.effort}` },
-      { label: "GRADE", value: stats.overallGrade, accent: true },
+      { label: "STARS", value: `${card.stars}★` },
+      { label: "WISHES", value: options.wishlistCount.toLocaleString(), accent: true },
     ],
     footerText: `KAGERA ARCHIVE  ·  [${card.code.toUpperCase()}]  ·  PRINT #${card.printNumber}`,
   });
