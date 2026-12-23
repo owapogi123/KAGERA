@@ -70,8 +70,11 @@ function drawBarcode(
 }
 
 // ===========================================================================
-// 1. GRADED TCG LEGACY CERTIFICATE PNG (960 × 540)
-//    100% hand-coded museum obsidian + champagne gold graded slab dossier
+// 1. GOTHIC-EDITORIAL HERALDIC CARD LEGACY POSTER PNG (960 × 540)
+//    100% hand-coded luxury editorial design: matte obsidian & aged stone
+//    colonnade architecture, diagonal crimson argyle silk sash, central
+//    pointed heraldic relic shield with radiating gold hairline rays,
+//    hanging swallowtail tapestry crest, provenance ledger & autograph seal!
 // ===========================================================================
 
 export interface RenderLegacyCertificateOptions {
@@ -83,6 +86,61 @@ export interface RenderLegacyCertificateOptions {
   wishlistCount: number;
   artwork: LoadedNodeArtwork | null;
   crop?: ArtCropConfig;
+}
+
+function wrapEditorialLines(
+  ctx: SKRSContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+      if (lines.length === maxLines - 1) {
+        const rest = [current, ...words.slice(i + 1)].join(" ");
+        lines.push(truncate(ctx, rest, maxWidth));
+        return lines;
+      }
+    }
+  }
+  lines.push(truncate(ctx, current, maxWidth));
+  return lines.slice(0, maxLines);
+}
+
+function drawChevronPill(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tip: number,
+  fill: string,
+  stroke?: string
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + tip, y);
+  ctx.lineTo(x + w - tip, y);
+  ctx.lineTo(x + w, y + h / 2);
+  ctx.lineTo(x + w - tip, y + h);
+  ctx.lineTo(x + tip, y + h);
+  ctx.lineTo(x, y + h / 2);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
 }
 
 export async function renderCardLegacyCertificatePng(
@@ -101,39 +159,189 @@ export async function renderCardLegacyCertificatePng(
   const ch = getCharacterById(card.characterId);
   const stats = computeCardStats(card);
 
-  // Museum dark obsidian linen background
+  const OBSIDIAN = "#0A0A0C";
+  const STONE_DARK = "#171614";
+  const STONE_MID = "#23211D";
+  const BONE = "#DDD4BF";
+  const BONE_MUTED = "#9B927D";
+  const GOLD_LINE = "#C8B88E";
+  const CRIMSON = "#D91E2A";
+  const CRIMSON_DARK = "#8F1019";
+
+  // 1. Matte Obsidian-Charcoal Architectural Backdrop
   const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, "#0C0D12");
-  bg.addColorStop(0.55, "#12131A");
-  bg.addColorStop(1, "#090A0E");
+  bg.addColorStop(0, "#0D0C0B");
+  bg.addColorStop(0.5, "#11100E");
+  bg.addColorStop(1, "#080809");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle architectural grid watermark
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.045)";
-  ctx.lineWidth = 1;
-  for (let gx = 40; gx < W; gx += 48) {
-    ctx.beginPath();
-    ctx.moveTo(gx, 20);
-    ctx.lineTo(gx, H - 20);
-    ctx.stroke();
-  }
-  for (let gy = 40; gy < H; gy += 48) {
-    ctx.beginPath();
-    ctx.moveTo(20, gy);
-    ctx.lineTo(W - 20, gy);
-    ctx.stroke();
+  // Subtle architectural stone pillars & lower vaulted colonnade arches (pure flat vector geometry!)
+  ctx.save();
+  // Vertical gothic stone columns (left & right background framing)
+  const columns = [
+    { x: 148, w: 30 },
+    { x: 300, w: 22 },
+    { x: 642, w: 22 },
+    { x: 706, w: 28 },
+  ];
+  for (const col of columns) {
+    const colGrad = ctx.createLinearGradient(col.x, 0, col.x + col.w, 0);
+    colGrad.addColorStop(0, "#1A1916");
+    colGrad.addColorStop(0.5, "#25231E");
+    colGrad.addColorStop(1, "#12110F");
+    ctx.fillStyle = colGrad;
+    ctx.fillRect(col.x, 0, col.w, H);
+    // Column capital notches
+    ctx.fillStyle = "#2E2B25";
+    ctx.fillRect(col.x - 5, 58, col.w + 10, 8);
+    ctx.fillRect(col.x - 5, 424, col.w + 10, 8);
   }
 
-  // Double gold foil certificate border
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.55)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(18, 18, W - 36, H - 36);
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.18)";
-  ctx.lineWidth = 1;
-  ctx.strokeRect(25, 25, W - 50, H - 50);
+  // Lower stone balustrade & shadowed arches
+  ctx.fillStyle = STONE_DARK;
+  ctx.fillRect(0, 434, W, H - 434);
+  ctx.fillStyle = "#0B0B0D";
+  for (let ax = 68; ax < W; ax += 156) {
+    ctx.beginPath();
+    ctx.arc(ax, 540, 58, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = "rgba(200, 184, 142, 0.14)";
+  ctx.fillRect(0, 434, W, 1.5);
+  ctx.restore();
 
-  // Left: Graded Card Slab Showcase
+  // 2. Diagonal Regal Crimson Argyle-Diamond Silk Ribbon slashing behind the centerpiece!
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-20, 276);
+  ctx.lineTo(W + 20, 174);
+  ctx.lineTo(W + 20, 224);
+  ctx.lineTo(-20, 326);
+  ctx.closePath();
+  ctx.fillStyle = CRIMSON_DARK;
+  ctx.fill();
+  ctx.clip();
+
+  // Argyle diamond check woven pattern along the ribbon
+  ctx.translate(W / 2, 250);
+  ctx.rotate(-0.105);
+  const dW = 34;
+  const dH = 44;
+  for (let dx = -W; dx <= W; dx += dW) {
+    ctx.fillStyle = ((Math.round(dx / dW) & 1) === 0) ? CRIMSON : "#B31520";
+    ctx.beginPath();
+    ctx.moveTo(dx, -dH / 2);
+    ctx.lineTo(dx + dW / 2, 0);
+    ctx.lineTo(dx, dH / 2);
+    ctx.lineTo(dx - dW / 2, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Subtle ribbon top & bottom dark shadow edges
+  ctx.save();
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-20, 276);
+  ctx.lineTo(W + 20, 174);
+  ctx.moveTo(-20, 326);
+  ctx.lineTo(W + 20, 224);
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. Radiating Fine Gold-Bone Hairline Sunburst Rays behind Center Heraldic Shield
+  const shieldCx = 480;
+  const shieldCy = 262;
+  ctx.save();
+  for (let i = 0; i < 36; i++) {
+    const ang = (i / 36) * Math.PI * 2;
+    const innerR = 134;
+    const outerR = i % 3 === 0 ? 236 : i % 2 === 0 ? 198 : 172;
+    ctx.strokeStyle =
+      i % 3 === 0 ? "rgba(221, 212, 191, 0.42)" : "rgba(200, 184, 142, 0.20)";
+    ctx.lineWidth = i % 3 === 0 ? 1.5 : 0.9;
+    ctx.beginPath();
+    ctx.moveTo(shieldCx + Math.cos(ang) * innerR, shieldCy + Math.sin(ang) * innerR);
+    ctx.lineTo(shieldCx + Math.cos(ang) * outerR, shieldCy + Math.sin(ang) * outerR);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4. CENTERPIECE: Gothic Pointed Heraldic Relic Shield housing the Card
+  const shW = 268;
+  const shLeft = shieldCx - shW / 2; // 346
+  const shRight = shieldCx + shW / 2; // 614
+  const shTop = 26;
+  const shShoulderY = 434;
+  const shTipY = 514;
+
+  const traceShield = (inset = 0) => {
+    const l = shLeft + inset;
+    const r = shRight - inset;
+    const t = shTop + inset;
+    const sy = shShoulderY - inset * 0.45;
+    const ty = shTipY - inset * 1.15;
+    ctx.beginPath();
+    ctx.moveTo(l, t);
+    ctx.lineTo(r, t);
+    ctx.lineTo(r, sy);
+    ctx.lineTo(shieldCx, ty);
+    ctx.lineTo(l, sy);
+    ctx.closePath();
+  };
+
+  // Drop shadow behind shield
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.88)";
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 12;
+  traceShield(0);
+  ctx.fillStyle = "#101013";
+  ctx.fill();
+  ctx.restore();
+
+  // Inner subtle matte shield gradient
+  ctx.save();
+  traceShield(0);
+  const shGrad = ctx.createLinearGradient(shLeft, shTop, shRight, shTipY);
+  shGrad.addColorStop(0, "#1A1918");
+  shGrad.addColorStop(0.5, "#111113");
+  shGrad.addColorStop(1, "#0B0B0D");
+  ctx.fillStyle = shGrad;
+  ctx.fill();
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = GOLD_LINE;
+  ctx.stroke();
+
+  // Inner hairline gothic frame
+  traceShield(9);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(200, 184, 142, 0.45)";
+  ctx.stroke();
+
+  // Delicate sunburst fan corner ticks at top-left & top-right inside shield
+  ctx.strokeStyle = "rgba(200, 184, 142, 0.35)";
+  ctx.lineWidth = 1;
+  for (let k = 0; k < 5; k++) {
+    const aL = 0.15 + k * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(shLeft + 12, shTop + 12);
+    ctx.lineTo(shLeft + 12 + Math.cos(aL) * 28, shTop + 12 + Math.sin(aL) * 28);
+    ctx.stroke();
+
+    const aR = Math.PI - 0.15 - k * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(shRight - 12, shTop + 12);
+    ctx.lineTo(shRight - 12 + Math.cos(aR) * 28, shTop + 12 + Math.sin(aR) * 28);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Render live KAGERA card dead-center inside the Gothic Shield
   const cardCanvas = renderCardToCanvas({
     card,
     wishlistCount: options.wishlistCount,
@@ -142,234 +350,384 @@ export async function renderCardLegacyCertificatePng(
     crop: options.crop,
     timeSec: 0,
   });
-
-  const slabX = 42;
-  const slabY = 44;
-  const slabW = 304;
-  const slabH = 452;
-
-  // Acrylic graded slab casing
-  drawRoundedRect(ctx, slabX, slabY, slabW, slabH, 14);
-  ctx.fillStyle = "#151721";
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.45)";
-  ctx.stroke();
-
-  // Top PSA-style graded slab label strip
-  drawRoundedRect(ctx, slabX + 12, slabY + 12, slabW - 24, 52, 8);
-  ctx.fillStyle = "#0B0C10";
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = "#E6C267";
-  ctx.stroke();
-
-  ctx.fillStyle = "#E6C267";
-  ctx.font = `800 10px ${EDITORIAL_FONTS.mono}`;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  ctx.fillText("KAGERA ARCHIVE CERTIFIED", slabX + 22, slabY + 20);
-
-  ctx.fillStyle = "#F5EFE2";
-  ctx.font = `800 13px ${EDITORIAL_FONTS.display}`;
-  ctx.fillText(
-    truncate(ctx, `[${card.code.toUpperCase()}] · #${card.printNumber} · ${card.stars}★`, 185),
-    slabX + 22,
-    slabY + 36
-  );
-
-  // Grade Box on top-right of slab label
-  const gradeColor =
-    legacy.provenanceGrade === "S+"
-      ? "#FFE600"
-      : legacy.provenanceGrade === "S"
-        ? "#E6C267"
-        : legacy.provenanceGrade === "A"
-          ? "#38BDF8"
-          : "#9CA3AF";
-  drawRoundedRect(ctx, slabX + slabW - 64, slabY + 18, 44, 40, 6);
-  ctx.fillStyle = gradeColor;
-  ctx.fill();
-  ctx.fillStyle = "#09090D";
-  ctx.font = `900 20px ${EDITORIAL_FONTS.display}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(legacy.provenanceGrade, slabX + slabW - 42, slabY + 39);
-
-  // Card image inside slab
-  const cw = 256;
-  const chH = 358;
-  const cx = slabX + Math.round((slabW - cw) / 2);
-  const cy = slabY + 78;
+  const cardW = 224;
+  const cardH = 314;
+  const cardX = shieldCx - Math.round(cardW / 2);
+  const cardY = 66;
   ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
-  ctx.shadowBlur = 20;
+  ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+  ctx.shadowBlur = 22;
   ctx.shadowOffsetY = 8;
-  ctx.drawImage(cardCanvas, cx, cy, cw, chH);
+  ctx.drawImage(cardCanvas, cardX, cardY, cardW, cardH);
   ctx.restore();
 
-  // Right: Living Provenance Dossier
-  const rx = 374;
-  const rw = W - rx - 42;
+  // Crisp gold hairline border around card inside shield
+  ctx.strokeStyle = "rgba(200, 184, 142, 0.55)";
+  ctx.lineWidth = 1.25;
+  ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+  // Subtle flanking geometric diamonds on the shield rim (reference signature!)
+  for (const dx of [shLeft, shRight]) {
+    ctx.fillStyle = BONE;
+    ctx.beginPath();
+    ctx.moveTo(dx, 240);
+    ctx.lineTo(dx + 5, 246);
+    ctx.lineTo(dx, 252);
+    ctx.lineTo(dx - 5, 246);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Sleek horizontal dual nameplate ribbon below the card inside the shield
+  const tagY = 398;
+  drawChevronPill(ctx, shieldCx - 108, tagY, 114, 24, 9, BONE);
+  drawChevronPill(ctx, shieldCx - 2, tagY, 110, 24, 9, CRIMSON);
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  ctx.fillStyle = OBSIDIAN;
+  ctx.font = `900 11.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText(`[${card.code.toUpperCase()}]`, shieldCx - 51, tagY + 12.5);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `900 11.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText(`PRINT #${card.printNumber}`, shieldCx + 53, tagY + 12.5);
+
+  // Lower shield tip primary stamp crest
+  ctx.fillStyle = GOLD_LINE;
+  ctx.font = `800 10.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(truncate(ctx, legacy.stamps[0] ?? "ARCHIVE", 160), shieldCx, 450);
+
+  // Subtle bottom point diamond ornament
+  ctx.fillStyle = CRIMSON;
+  ctx.beginPath();
+  ctx.moveTo(shieldCx, 472);
+  ctx.lineTo(shieldCx + 5, 479);
+  ctx.lineTo(shieldCx, 486);
+  ctx.lineTo(shieldCx - 5, 479);
+  ctx.closePath();
+  ctx.fill();
+
+  // 5. LEFT WING: Luxury Editorial Typography & Battle Record (x = 30..320)
+  const lx = 32;
+  const lw = 286;
+
+  // Top-left dual chevron tag (`LEGACY` · `GRADE S+`)
+  drawChevronPill(ctx, lx, 36, 98, 22, 8, BONE);
+  drawChevronPill(ctx, lx + 92, 36, 102, 22, 8, CRIMSON);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = OBSIDIAN;
+  ctx.font = `900 10.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("LEGACY", lx + 49, 47.5);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `900 10.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText(`GRADE ${legacy.provenanceGrade}`, lx + 143, 47.5);
+
+  // Subtle crimson micro-eyebrow
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = CRIMSON;
+  ctx.font = `800 10px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("ARCHIVE PROVENANCE", lx, 72);
+
+  // Dramatic Editorial Display Character Name (wraps cleanly up to 2 lines!)
+  ctx.save();
+  ctx.font = `900 38px ${EDITORIAL_FONTS.serif}`;
+  const nameLines = wrapEditorialLines(ctx, ch.name.toUpperCase(), lw, 2);
+  let curNameY = 92;
+  for (const line of nameLines) {
+    // Hard dark offset shadow
+    ctx.fillStyle = OBSIDIAN;
+    ctx.fillText(line, lx + 3, curNameY + 3);
+    // Warm bone-parchment metallic gradient fill
+    const nGrad = ctx.createLinearGradient(lx, curNameY, lx, curNameY + 38);
+    nGrad.addColorStop(0, "#F6F0E1");
+    nGrad.addColorStop(1, "#B8AB8D");
+    ctx.fillStyle = nGrad;
+    ctx.fillText(line, lx, curNameY);
+    curNameY += 42;
+  }
+  ctx.restore();
+
+  // Sharp crimson calligraphy slash & star tier pips right beneath character name
+  const starsY = curNameY + 6;
+  ctx.fillStyle = CRIMSON;
+  ctx.fillRect(lx, starsY, 56, 2.5);
+  ctx.fillStyle = GOLD_LINE;
+  ctx.fillRect(lx + 62, starsY + 0.5, 110, 1);
+
+  ctx.font = `900 16px ${EDITORIAL_FONTS.display}`;
+  ctx.fillStyle = BONE;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText("★".repeat(card.stars) + "☆".repeat(5 - card.stars), lx, starsY + 10);
+
+  // Geometric Compass / Astrolabe Emblem + Series / Owner Identity Block (stays cleanly above crimson sash!)
+  const astY = nameLines.length > 1 ? starsY + 34 : starsY + 56;
+  ctx.save();
+  ctx.strokeStyle = "rgba(200, 184, 142, 0.28)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(lx + 24, astY + 18, 22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(lx + 24, astY + 18, 15, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(lx - 4, astY + 18);
+  ctx.lineTo(lx + 52, astY + 18);
+  ctx.moveTo(lx + 24, astY - 10);
+  ctx.lineTo(lx + 24, astY + 46);
+  ctx.stroke();
+
+  // Crimson diamond crest icon inside compass
+  ctx.fillStyle = CRIMSON;
+  ctx.fillRect(lx + 14, astY + 8, 20, 20);
+  ctx.strokeStyle = BONE;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(lx + 14, astY + 8, 20, 20);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = `900 11px ${EDITORIAL_FONTS.mono}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(legacy.provenanceGrade, lx + 24, astY + 18.5);
+  ctx.restore();
 
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillStyle = EDITORIAL_COLORS.gold;
-  ctx.font = `800 11px ${EDITORIAL_FONTS.mono}`;
-  ctx.fillText("LIVING CARD LEGACY  ·  PERMANENT ARCHIVE LEDGER", rx, 46);
+  ctx.fillStyle = BONE_MUTED;
+  ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("SERIES  //  ORIGIN", lx + 58, astY + 2);
+  ctx.fillStyle = BONE;
+  ctx.font = `800 15px ${EDITORIAL_FONTS.display}`;
+  ctx.fillText(truncate(ctx, ch.series.toUpperCase(), lw - 58), lx + 58, astY + 18);
 
-  ctx.fillStyle = "#F8F3E8";
-  ctx.font = `900 32px ${EDITORIAL_FONTS.display}`;
-  ctx.fillText(truncate(ctx, ch.name.toUpperCase(), rw), rx, 66);
+  // Clean Hairline Battle & Market Metrics Grid (2×2 luxury ledger — zero clunky boxes!)
+  const gridY = 336;
+  ctx.fillStyle = "rgba(200, 184, 142, 0.28)";
+  ctx.fillRect(lx, gridY, lw, 1);
 
-  ctx.fillStyle = "#A3ABB8";
-  ctx.font = `600 13px ${EDITORIAL_FONTS.display}`;
+  const leftMetrics = [
+    { label: "DUEL RECORD", value: `${legacy.duelWins}W – ${legacy.duelLosses}L` },
+    { label: "ARENA KOs", value: `${legacy.duelKos}` },
+    {
+      label: "PEAK SALE",
+      value: legacy.highestSaleGold > 0 ? `${legacy.highestSaleGold.toLocaleString()}g` : "UNSOLD",
+    },
+    { label: "EFFORT", value: `${stats.effort}` },
+  ];
+
+  for (let i = 0; i < leftMetrics.length; i++) {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const mx = lx + col * 146;
+    const my = gridY + 14 + row * 58;
+    ctx.fillStyle = BONE_MUTED;
+    ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+    ctx.fillText(leftMetrics[i].label, mx, my);
+
+    ctx.fillStyle = i === 2 && legacy.highestSaleGold >= 5000 ? "#FFE28A" : BONE;
+    ctx.font = `900 22px ${EDITORIAL_FONTS.display}`;
+    ctx.fillText(truncate(ctx, leftMetrics[i].value, 138), mx, my + 16);
+  }
+
+  // Owner / Dropper line
+  ctx.fillStyle = "rgba(200, 184, 142, 0.22)";
+  ctx.fillRect(lx, 464, lw, 1);
+  ctx.fillStyle = BONE_MUTED;
+  ctx.font = `700 11px ${EDITORIAL_FONTS.mono}`;
   ctx.fillText(
-    truncate(
-      ctx,
-      `${ch.series}  ·  Owner: ${options.ownerName}  ·  Dropper: ${options.dropperName}`,
-      rw
-    ),
-    rx,
-    106
+    truncate(ctx, `OWNER: ${options.ownerName.toUpperCase()}  ·  DROPPER: ${options.dropperName.toUpperCase()}`, lw),
+    lx,
+    476
   );
 
-  // Hairline gold rule
-  ctx.fillStyle = "rgba(230, 194, 103, 0.35)";
-  ctx.fillRect(rx, 130, rw, 1.5);
+  // Subtle corner editorial signature
+  ctx.fillStyle = "rgba(221, 212, 191, 0.42)";
+  ctx.font = `700 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText(`KAGERA ARCHIVE  //  ${card.code.toUpperCase()}`, lx, 508);
 
-  // Earned Legacy Stamp Badges (horizontal pills)
-  let px = rx;
-  let py = 142;
-  ctx.font = `800 11px ${EDITORIAL_FONTS.mono}`;
-  for (const stamp of legacy.stamps.slice(0, 5)) {
-    const label = stamp.toUpperCase();
-    const tw = ctx.measureText(label).width + 20;
-    if (px + tw > rx + rw) {
-      px = rx;
-      py += 30;
-    }
+  // 6. RIGHT WING: Hanging Swallowtail Tapestry Banner + Provenance Ledger + Autograph Seal
+  const rx = 640;
+  const rw = W - rx - 32; // 288
+
+  // Top-right Hanging Parchment Swallowtail Banner (iconic Arknights sanctuary banner!)
+  const banW = 132;
+  const banX = W - 32 - banW; // 796
+  const banH = 216;
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+  ctx.shadowBlur = 18;
+  ctx.beginPath();
+  ctx.moveTo(banX, 0);
+  ctx.lineTo(banX + banW, 0);
+  ctx.lineTo(banX + banW, banH);
+  ctx.lineTo(banX + banW / 2, banH - 34);
+  ctx.lineTo(banX, banH);
+  ctx.closePath();
+  const banGrad = ctx.createLinearGradient(banX, 0, banX, banH);
+  banGrad.addColorStop(0, "#DDD3BC");
+  banGrad.addColorStop(0.65, "#B3A88E");
+  banGrad.addColorStop(1, "#7F7663");
+  ctx.fillStyle = banGrad;
+  ctx.fill();
+  ctx.restore();
+
+  // Inner filigree border & radiating crest lines inside hanging tapestry
+  ctx.save();
+  ctx.strokeStyle = "rgba(18, 17, 15, 0.35)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(banX + 7, 0);
+  ctx.lineTo(banX + 7, banH - 12);
+  ctx.moveTo(banX + banW - 7, 0);
+  ctx.lineTo(banX + banW - 7, banH - 12);
+  ctx.stroke();
+
+  // Subtle geometric wings/sun crest at top of tapestry
+  const crestCx = banX + banW / 2;
+  ctx.strokeStyle = "rgba(18, 17, 15, 0.16)";
+  for (let i = -4; i <= 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(crestCx, 24);
+    ctx.lineTo(crestCx + i * 13, 86);
+    ctx.stroke();
+  }
+
+  // Bold dark-ink Grade & Seal on the hanging banner
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "#161513";
+  ctx.font = `900 44px ${EDITORIAL_FONTS.serif}`;
+  ctx.fillText(legacy.provenanceGrade, crestCx, 70);
+
+  ctx.fillStyle = "#2A2721";
+  ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("ARCHIVE GRADE", crestCx, 122);
+  ctx.fillStyle = CRIMSON_DARK;
+  ctx.fillRect(crestCx - 24, 138, 48, 2);
+  ctx.fillStyle = "#1E1C18";
+  ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText(`${legacy.tradeCount} TRANSFER${legacy.tradeCount === 1 ? "" : "S"}`, crestCx, 148);
+  ctx.restore();
+
+  // Earned Legacy Stamps Column tucked cleanly beside the hanging tapestry (x = 640..784)
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = CRIMSON;
+  ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("LEGACY STAMPS", rx, 36);
+
+  let stampY = 58;
+  for (const stamp of legacy.stamps.slice(0, 4)) {
+    const label = truncate(ctx, stamp.toUpperCase(), 132);
     const isElite =
       label.includes("GENESIS") ||
       label.includes("SIGNED") ||
       label.includes("UNDEFEATED") ||
       label.includes("HIGH-ROLLER");
-    drawRoundedRect(ctx, px, py, tw, 24, 5);
-    ctx.fillStyle = isElite ? "rgba(230, 194, 103, 0.18)" : "rgba(255, 255, 255, 0.06)";
-    ctx.fill();
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = isElite ? "#E6C267" : "rgba(255, 255, 255, 0.2)";
-    ctx.stroke();
+    ctx.fillStyle = isElite ? "rgba(217, 30, 42, 0.22)" : "rgba(255, 255, 255, 0.06)";
+    ctx.fillRect(rx, stampY, 142, 24);
+    ctx.fillStyle = isElite ? CRIMSON : GOLD_LINE;
+    ctx.fillRect(rx, stampY, 3, 24);
 
-    ctx.fillStyle = isElite ? "#FFE28A" : "#D6DCE6";
-    ctx.textAlign = "left";
+    ctx.fillStyle = isElite ? "#FFF3D6" : BONE;
+    ctx.font = `800 10px ${EDITORIAL_FONTS.mono}`;
     ctx.textBaseline = "middle";
-    ctx.fillText(label, px + 10, py + 12.5);
-    px += tw + 8;
+    ctx.fillText(label, rx + 10, stampY + 12.5);
+    stampY += 32;
   }
 
-  // 4-Column Battle & Market Metrics Strip
-  const statY = py + 40;
-  const colW = Math.floor((rw - 24) / 4);
-  const metrics = [
-    { label: "DUEL RECORD", value: `${legacy.duelWins}W – ${legacy.duelLosses}L` },
-    { label: "ARENA KOs", value: `${legacy.duelKos}` },
-    { label: "PEAK SALE", value: legacy.highestSaleGold > 0 ? `${legacy.highestSaleGold.toLocaleString()}g` : "UNSOLD" },
-    { label: "EFFORT", value: `${stats.effort}` },
-  ];
-  for (let i = 0; i < metrics.length; i++) {
-    const mx = rx + i * (colW + 8);
-    drawRoundedRect(ctx, mx, statY, colW, 56, 8);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(230, 194, 103, 0.22)";
-    ctx.stroke();
-
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillStyle = "#9AA3B2";
-    ctx.font = `700 9.5px ${EDITORIAL_FONTS.mono}`;
-    ctx.fillText(metrics[i].label, mx + 12, statY + 10);
-
-    ctx.fillStyle = "#F8F3E8";
-    ctx.font = `900 18px ${EDITORIAL_FONTS.display}`;
-    ctx.fillText(truncate(ctx, metrics[i].value, colW - 22), mx + 12, statY + 26);
-  }
-
-  // Provenance Timeline Feed
-  const logY = statY + 72;
+  // Provenance Ledger Feed (x = 640..928, y = 250..374)
+  const logY = 252;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillStyle = EDITORIAL_COLORS.gold;
-  ctx.font = `800 10.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillStyle = GOLD_LINE;
+  ctx.font = `800 10px ${EDITORIAL_FONTS.mono}`;
   ctx.fillText(
-    `PROVENANCE LEDGER  ·  ${legacy.tradeCount} TRANSFER${legacy.tradeCount === 1 ? "" : "S"}  ·  ${legacy.duelDamage.toLocaleString()} TOTAL DUEL DMG`,
+    `PROVENANCE LEDGER  ·  ${legacy.duelDamage.toLocaleString()} DMG`,
     rx,
     logY
   );
+  ctx.fillStyle = "rgba(200, 184, 142, 0.30)";
+  ctx.fillRect(rx, logY + 17, rw, 1);
 
   const timelineItems =
     legacy.events.length > 0
       ? legacy.events.slice(0, 3).map((e) => {
-          const dt = new Date(e.createdAt).toISOString().slice(0, 10);
+          const dt = new Date(e.createdAt).toISOString().slice(5, 10);
           const tag = e.eventType.toUpperCase().replace(/_/g, " ");
-          return `[${dt}] ${tag} — ${e.note ?? (e.goldAmount ? `${e.goldAmount.toLocaleString()}g` : "Recorded")}`;
+          return `${dt} · ${tag} — ${e.note ?? (e.goldAmount ? `${e.goldAmount.toLocaleString()}g` : "Recorded")}`;
         })
-      : [`[${new Date(card.droppedAt).toISOString().slice(0, 10)}] MINTED — Dropped by ${options.dropperName} · Print #${card.printNumber}`];
+      : [
+          `${new Date(card.droppedAt).toISOString().slice(5, 10)} · MINTED — Dropped by ${options.dropperName}`,
+          `PRINT #${card.printNumber} · ${card.stars}★ ${card.isNaturalMint ? "NATURAL MINT" : "ARCHIVE"}`,
+        ];
 
-  ctx.font = `600 12px ${EDITORIAL_FONTS.mono}`;
+  ctx.font = `600 11.5px ${EDITORIAL_FONTS.mono}`;
   for (let i = 0; i < timelineItems.length; i++) {
-    ctx.fillStyle = i === 0 ? "#E5E9F0" : "#9BA4B4";
-    ctx.fillText(truncate(ctx, `▸ ${timelineItems[i]}`, rw), rx, logY + 22 + i * 21);
+    ctx.fillStyle = i === 0 ? BONE : BONE_MUTED;
+    ctx.fillText(truncate(ctx, `▸ ${timelineItems[i]}`, rw), rx, logY + 28 + i * 24);
   }
 
-  // Bottom: Permanent Autograph Wax Seal Box
-  const sigY = 414;
-  drawRoundedRect(ctx, rx, sigY, rw, 82, 10);
-  ctx.fillStyle = legacy.autographText ? "rgba(230, 194, 103, 0.08)" : "rgba(255, 255, 255, 0.025)";
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = legacy.autographText ? "#E6C267" : "rgba(255, 255, 255, 0.14)";
-  ctx.stroke();
+  // Bottom-Right Permanent Autograph Seal Block (ZERO overlap, generous width!)
+  const sigY = 398;
+  const sigH = 104;
+  ctx.fillStyle = "rgba(18, 17, 15, 0.92)";
+  ctx.fillRect(rx, sigY, rw, sigH);
+  ctx.strokeStyle = legacy.autographText ? GOLD_LINE : "rgba(200, 184, 142, 0.25)";
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(rx, sigY, rw, sigH);
+  // Crimson heraldic seal bar on left edge
+  ctx.fillStyle = legacy.autographText ? CRIMSON : "#4B463C";
+  ctx.fillRect(rx, sigY, 4, sigH);
 
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillStyle = legacy.autographText ? "#E6C267" : "#7E8796";
-  ctx.font = `800 10px ${EDITORIAL_FONTS.mono}`;
-  ctx.fillText("ORIGINAL DROPPER AUTOGRAPH", rx + 16, sigY + 12);
+  ctx.fillStyle = legacy.autographText ? CRIMSON : BONE_MUTED;
+  ctx.font = `800 9.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.fillText("ORIGINAL DROPPER AUTOGRAPH", rx + 14, sigY + 12);
 
   if (legacy.autographText) {
-    ctx.fillStyle = "#FFF7E0";
-    const sigFontSize = legacy.autographText.length > 28 ? 16 : 20;
-    ctx.font = `italic 700 ${sigFontSize}px ${EDITORIAL_FONTS.serif}`;
-    ctx.fillText(truncate(ctx, `“${legacy.autographText}”`, rw - 154), rx + 16, sigY + 32);
+    ctx.fillStyle = "#FAF4E4";
+    ctx.font = `italic 700 17px ${EDITORIAL_FONTS.serif}`;
+    const sigLines = wrapEditorialLines(ctx, `“${legacy.autographText}”`, rw - 28, 2);
+    sigLines.forEach((line, idx) => {
+      ctx.fillText(line, rx + 14, sigY + 30 + idx * 21);
+    });
 
     const signedDate = legacy.autographAt
       ? new Date(legacy.autographAt).toISOString().slice(0, 10)
       : "";
-    ctx.fillStyle = "#C9B37E";
-    ctx.font = `700 11px ${EDITORIAL_FONTS.mono}`;
+    ctx.fillStyle = GOLD_LINE;
+    ctx.font = `700 10.5px ${EDITORIAL_FONTS.mono}`;
     ctx.fillText(
-      `— ${options.autographAuthorName ?? options.dropperName}${signedDate ? ` · ${signedDate}` : ""}`,
-      rx + 16,
-      sigY + 60
+      truncate(
+        ctx,
+        `— ${options.autographAuthorName ?? options.dropperName}${signedDate ? `  ·  ${signedDate}` : ""}`,
+        rw - 28
+      ),
+      rx + 14,
+      sigY + 78
     );
   } else {
-    ctx.fillStyle = "#6C7585";
-    ctx.font = `italic 600 15px ${EDITORIAL_FONTS.serif}`;
-    ctx.fillText("Unsigned — Original Dropper can etch with ksign <code> <note>", rx + 16, sigY + 38);
+    ctx.fillStyle = BONE_MUTED;
+    ctx.font = `italic 600 14px ${EDITORIAL_FONTS.serif}`;
+    ctx.fillText("Unsigned Archive Relic", rx + 14, sigY + 34);
+    ctx.fillStyle = "rgba(200, 184, 142, 0.65)";
+    ctx.font = `700 10.5px ${EDITORIAL_FONTS.mono}`;
+    ctx.fillText(
+      truncate(ctx, `Original Dropper: ksign ${card.code} <note>`, rw - 28),
+      rx + 14,
+      sigY + 62
+    );
   }
 
-  drawBarcode(
-    ctx,
-    rx + rw - 134,
-    sigY + 42,
-    118,
-    18,
-    "rgba(230, 194, 103, 0.72)",
-    `KGR-${card.code.toUpperCase()}-#${card.printNumber}`
-  );
+  // Outer fine museum border
+  ctx.strokeStyle = "rgba(200, 184, 142, 0.24)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(10, 10, W - 20, H - 20);
 
   return canvas.toBuffer("image/png");
 }
