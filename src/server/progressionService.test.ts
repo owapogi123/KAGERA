@@ -380,17 +380,19 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
   const t0 = 1_760_000_000_000;
   await handlePrefixMessage(db, uid, "k!prefix k", { now: t0 });
 
-  // 1) Interactive kcd Daily Hub: shows 5 quick action buttons; clicking Daily & Work claims immediately & updates hub!
+  // 1) kcd shows ONLY Grab & Drop cooldowns; Daily Hub button handlers still work safely for legacy messages
   const cdHub = await handlePrefixMessage(db, uid, "kcd", { now: t0 });
   assert.ok(cdHub);
-  assert.equal(cdHub.buttons?.length, 5);
-  assert.equal(cdHub.buttons?.[0].disabled, false); // Daily ready
-  const dailyBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![0].customId, { now: t0 + 10 });
+  assert.equal(cdHub.buttons, undefined);
+  const cdDesc = cdHub.embed.toJSON().description ?? "";
+  assert.match(cdDesc, /\*\*Grab\*\* — Ready/);
+  assert.match(cdDesc, /\*\*Drop\*\* — Ready/);
+  assert.doesNotMatch(cdDesc, /\*\*Daily\*\*/);
+  const dailyBtnRes = await handleDailyHubButton(db, uid, `kagera_hub:${uid}:daily`, { now: t0 + 10 });
   assert.equal(dailyBtnRes.ok, true);
   assert.equal(dailyBtnRes.mode, "update_hub");
-  assert.equal(dailyBtnRes.reply?.buttons?.[0].disabled, true); // Daily now on cooldown!
   // Clicking Work with an empty Job Board rejects cleanly until at least 1 card is assigned!
-  const emptyWorkBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![1].customId, { now: t0 + 15 });
+  const emptyWorkBtnRes = await handleDailyHubButton(db, uid, `kagera_hub:${uid}:work`, { now: t0 + 15 });
   assert.equal(emptyWorkBtnRes.ok, false);
   assert.match(emptyWorkBtnRes.ephemeralMessage ?? "", /Job Board is empty/i);
 
@@ -416,7 +418,7 @@ test("All 5 Player Efficiency QoL upgrades work end-to-end (kcd hub, zero-code/m
 
   // Auto-fill Job Board -> now clicking Daily Hub Work button succeeds & pays Gold + Glass Star Entity!
   await handlePrefixMessage(db, uid, "kjb auto", { now: t0 + 1_100, allowRemoteAutoFetch: false });
-  const workBtnRes = await handleDailyHubButton(db, uid, cdHub.buttons![1].customId, { now: t0 + 1_200 });
+  const workBtnRes = await handleDailyHubButton(db, uid, `kagera_hub:${uid}:work`, { now: t0 + 1_200 });
   assert.equal(workBtnRes.ok, true);
   assert.ok(getFullState(db, uid, t0 + 1_200).inventory.gold > 0);
 

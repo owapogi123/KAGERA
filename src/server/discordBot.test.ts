@@ -921,17 +921,18 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   assert.deepEqual(parsePrefixCommand("k!work"), { command: "work" });
   assert.deepEqual(parsePrefixCommand("k!mg"), { command: "minigame" });
 
-  // k!cd opens the interactive Daily Hub with Grab, Drop, Daily, Work, Minigame, Quests + 5 quick-action buttons
+  // k!cd shows ONLY Grab and Drop cooldowns (clean, clutter-free)
   const cdReady = await handlePrefixMessage(db, userId, "k!cd", { now: t0 });
   assert.ok(cdReady);
   assert.equal(cdReady.embed.toJSON().title, "Cooldowns");
-  assert.equal(cdReady.buttons?.length, 5);
+  assert.equal(cdReady.buttons, undefined);
   const cdReadyDesc = cdReady.embed.toJSON().description ?? "";
   assert.match(cdReadyDesc, /\*\*Grab\*\* — Ready/);
   assert.match(cdReadyDesc, /\*\*Drop\*\* — Ready/);
-  assert.match(cdReadyDesc, /\*\*Daily\*\* — Ready/);
-  assert.match(cdReadyDesc, /\*\*Work\*\* — Ready/);
-  assert.match(cdReadyDesc, /\*\*Minigame\*\* — Ready/);
+  assert.doesNotMatch(cdReadyDesc, /\*\*Daily\*\*/);
+  assert.doesNotMatch(cdReadyDesc, /\*\*Work\*\*/);
+  assert.doesNotMatch(cdReadyDesc, /\*\*Minigame\*\*/);
+  assert.doesNotMatch(cdReadyDesc, /\*\*Quests\*\*/);
 
   // k!rm opens icon-free text-only panel with 5 toggle buttons + Enable/Disable All row
   const rmPanel = await handlePrefixMessage(db, userId, "k!rm", {
@@ -985,8 +986,8 @@ test("k!rm, k!work, and k!mg handle reminders, interactive buttons, and auto-pin
   const cdActiveDesc = cdActive.embed.toJSON().description ?? "";
   assert.match(cdActiveDesc, /\*\*Grab\*\* — `2m 1s`/);
   assert.match(cdActiveDesc, /\*\*Drop\*\* — `14m 0s`/);
-  assert.match(cdActiveDesc, /\*\*Daily\*\* — Ready/);
-  assert.equal(cdActive.buttons?.[4].disabled, true); // Drop button disabled while on cooldown!
+  assert.doesNotMatch(cdActiveDesc, /\*\*Daily\*\*/);
+  assert.equal(cdActive.buttons, undefined);
 
   // After 15m, due reminder triggers with clean single-line icon-free ping text
   assert.equal(collectDueRemindersTx(db, t0 + 300 + 60_000).length, 0);
@@ -1177,7 +1178,9 @@ test("per-user custom prefix lets players use kd/kinv/kcd without affecting othe
   assert.match(invA.embed.toJSON().title ?? "", /Inventory/);
   const cdA = await handlePrefixMessage(db, playerA, "kcd", { now: t0 + 400 });
   assert.ok(cdA);
-  assert.match(cdA.embed.toJSON().footer?.text ?? "", /Use krm to toggle/);
+  assert.equal(cdA.embed.toJSON().title, "Cooldowns");
+  assert.match(cdA.embed.toJSON().description ?? "", /\*\*Grab\*\* — Ready/);
+  assert.match(cdA.embed.toJSON().description ?? "", /\*\*Drop\*\*/);
 
   // Normal English words starting with "k" are strictly ignored for Player A
   for (const casual of ["know", "keep going", "king", "kid", "kinda cool", "killua"]) {

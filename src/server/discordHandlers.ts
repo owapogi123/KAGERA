@@ -3283,9 +3283,6 @@ export function handleCooldownCommand(
   statusBanner?: string
 ): DiscordCommandReply {
   const state = getFullState(db, userId, now);
-  const prefix = getEffectiveUserPrefix(db, userId);
-  const quests = getUserQuestsState(db, userId, now);
-  const claimableQuests = quests.filter((q) => q.completed && !q.claimed).length;
 
   const isReady = (kind: ReminderKind) => {
     const meta = REMINDER_CATALOG_MAP[kind];
@@ -3293,71 +3290,29 @@ export function handleCooldownCommand(
     return lastAt === null || now - lastAt >= meta.cooldownMs;
   };
 
-  const dailyReady = isReady("daily");
-  const workReady = isReady("work");
-  const mgReady = isReady("minigame");
+  const grabReady = isReady("grab");
   const dropReady = isReady("drop");
 
   const lines = [
     formatCooldownStatusLine(state, "grab", now),
     formatCooldownStatusLine(state, "drop", now),
-    formatCooldownStatusLine(state, "daily", now),
-    formatCooldownStatusLine(state, "work", now),
-    formatCooldownStatusLine(state, "minigame", now),
-    `**Quests** — ${claimableQuests > 0 ? `**${claimableQuests} Reward${claimableQuests > 1 ? "s" : ""} Ready!**` : "In Progress"}`,
   ];
 
   const embed = new EmbedBuilder()
-    .setColor(dailyReady || workReady || claimableQuests > 0 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
+    .setColor(grabReady && dropReady ? EMBED_COLOR_SUCCESS : EMBED_COLOR_PRIMARY)
     .setTitle("Cooldowns")
     .setDescription(
       [
-        statusBanner ? `✅ ${statusBanner}\n` : null,
+        statusBanner ? `${statusBanner}\n` : null,
         `${formatOwnerDisplay(userId)}`,
         "",
         ...lines,
       ]
         .filter((line): line is string => line !== null)
         .join("\n")
-    )
-    .setFooter({
-      text: `Click any button below to act instantly · Use ${prefix}rm to toggle cooldown reminders.`,
-    });
+    );
 
-  const buttons: DiscordButtonSpec[] = [
-    {
-      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:daily`,
-      label: dailyReady ? "Claim Daily" : "Daily",
-      disabled: !dailyReady,
-      style: dailyReady ? "success" : "secondary",
-    },
-    {
-      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:work`,
-      label: workReady ? "Work Shift" : "Work",
-      disabled: !workReady,
-      style: workReady ? "success" : "secondary",
-    },
-    {
-      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:quests`,
-      label: claimableQuests > 0 ? `Quests (${claimableQuests})` : "Quests",
-      disabled: claimableQuests === 0,
-      style: claimableQuests > 0 ? "success" : "secondary",
-    },
-    {
-      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:minigame`,
-      label: mgReady ? "Minigame" : "Trivia",
-      disabled: !mgReady,
-      style: mgReady ? "primary" : "secondary",
-    },
-    {
-      customId: `${DAILY_HUB_BUTTON_PREFIX}:${userId}:drop`,
-      label: dropReady ? "Drop 3 Cards" : "Drop",
-      disabled: !dropReady,
-      style: dropReady ? "primary" : "secondary",
-    },
-  ];
-
-  return { embed, buttons };
+  return { embed };
 }
 
 export async function handleDailyHubButton(
