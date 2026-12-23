@@ -1042,19 +1042,19 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
     targetUserId: otherId,
   });
 
-  // Fresh self profile starts cleanly at 0 across all stats
+  // Fresh self profile starts cleanly with concise text-only embed + vertical 750x1000 heirloom PNG
   const freshUi = await handlePrefixMessage(db, userId, "k!ui", {
     now: t0,
     targetDisplayName: "owa",
+    allowRemoteAutoFetch: false,
   });
   assert.ok(freshUi);
   const freshJson = freshUi.embed.toJSON();
-  assert.equal(freshJson.title, "User Info — owa");
-  const freshFields = Object.fromEntries((freshJson.fields ?? []).map((f) => [f.name, f.value]));
-  assert.match(freshFields.Wallet ?? "", /Gold: \*\*0\*\*/);
-  assert.match(freshFields.Collection ?? "", /Cards: \*\*0\*\*/);
-  assert.match(freshFields.Activity ?? "", /Drops: \*\*0\*\*/);
-  assert.equal(freshFields["Top Card"], undefined);
+  assert.equal(freshJson.title, "owa");
+  assert.equal(freshJson.fields ?? undefined, undefined);
+  assert.match(freshJson.description ?? "", /Cards \*\*0\*\*/);
+  assert.match(freshJson.description ?? "", /Gold \*\*0\*\*/);
+  assert.ok(freshUi.attachment?.buffer && freshUi.attachment.buffer.length > 1000);
 
   // Inspecting an unknown user reports cleanly without creating a phantom DB row
   const unknownUi = await handlePrefixMessage(db, userId, `k!ui <@${otherId}>`, { now: t0 + 100 });
@@ -1105,22 +1105,19 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 4_000,
   });
 
-  // Another user inspecting userId sees exact real SQLite stats + Top Card + live footer cooldowns
+  // Another user inspecting userId sees concise real SQLite stats + Top Card + vertical 750x1000 PNG
   const updatedUi = await handlePrefixMessage(db, otherId, `k!ui <@${userId}>`, {
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 5_000,
     targetDisplayName: "owa",
+    allowRemoteAutoFetch: false,
   });
   assert.ok(updatedUi);
   const json = updatedUi.embed.toJSON();
-  const fields = Object.fromEntries((json.fields ?? []).map((f) => [f.name, f.value]));
-  assert.match(fields.Collection ?? "", /Cards: \*\*1\*\*/);
-  assert.match(fields.Collection ?? "", /Wishlist: \*\*1\*\*/);
-  assert.match(fields.Activity ?? "", /Drops: \*\*1\*\*/);
-  assert.match(fields.Activity ?? "", /Grabs: \*\*2\*\*/);
-  assert.match(fields.Activity ?? "", /Burns: \*\*1\*\*/);
-  assert.match(fields.Activity ?? "", /Work: \*\*1\*\*/);
-  assert.match(fields["Top Card"] ?? "", new RegExp(`\\[${claim1.claimedCard!.code}\\]`));
-  assert.match(json.footer?.text ?? "", /Grab: 2m 56s/);
+  assert.equal(json.title, "owa");
+  assert.equal(json.fields ?? undefined, undefined);
+  assert.match(json.description ?? "", /Cards \*\*1\*\*/);
+  assert.match(json.description ?? "", new RegExp(`\\[${claim1.claimedCard!.code}\\]`));
+  assert.ok(updatedUi.attachment?.buffer && updatedUi.attachment.buffer.length > 1000);
 
   db.close();
 });

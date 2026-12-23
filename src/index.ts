@@ -1242,14 +1242,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "userinfo") {
     const targetUser = interaction.options.getUser("user") ?? interaction.user;
-    const reply = handleUserInfoCommand(db, targetUser.id, {
+    await interaction.deferReply();
+    const reply = await handleUserInfoCommand(db, targetUser.id, {
       displayName: targetUser.displayName ?? targetUser.username,
-      avatarUrl: targetUser.displayAvatarURL({ size: 256 }),
+      avatarUrl: targetUser.displayAvatarURL({ extension: "png", size: 256 }),
+      guildId: interaction.guildId,
       isSelf: targetUser.id === interaction.user.id,
+      allowRemoteAutoFetch: true,
     });
-    await interaction.reply({
+    await interaction.editReply({
       embeds: [reply.embed],
-      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
     });
     return;
   }

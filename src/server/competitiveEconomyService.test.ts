@@ -73,7 +73,7 @@ function seedCardForUser(db: ReturnType<typeof openKageraDatabase>, userId: stri
   return claimed.claimedCard.code;
 }
 
-test("Collector Clans: founding sink, weekly drop pooling, work Gold/Ink perks, upkeep dormancy, upgrade & leaderboard", () => {
+test("Collector Clans: founding sink, weekly drop pooling, work Gold/Ink perks, upkeep dormancy, upgrade & leaderboard", async () => {
   const db = openKageraDatabase(":memory:");
   const now = 1_760_000_000_000;
   ensureUserExists(db, "leader1", now);
@@ -118,10 +118,13 @@ test("Collector Clans: founding sink, weekly drop pooling, work Gold/Ink perks, 
   assert.equal(workRes.clanBonus!.bonusInk, 1);
   assert.ok(workRes.payout.inkEssence >= 1);
 
-  // Profile crest appears in kui
-  const uiReply = handleUserInfoCommand(db, "member2", { now: now + 6000 });
+  // Profile crest appears in kui + vertical 750x1000 profile PNG
+  const uiReply = await handleUserInfoCommand(db, "member2", {
+    now: now + 6000,
+    allowRemoteAutoFetch: false,
+  });
   assert.ok((uiReply.embed.data.title ?? "").includes("[KGR]"));
-  assert.ok((uiReply.embed.data.description ?? "").includes("Crimson Pine"));
+  assert.ok(uiReply.attachment?.buffer && readPngDimensions(uiReply.attachment.buffer).height === 1000);
 
   // After 8 days without upkeep payment, perks go dormant
   const expiredTime = now + CLAN_UPKEEP_PERIOD_MS + 86_400_000;

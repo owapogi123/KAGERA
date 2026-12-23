@@ -103,7 +103,8 @@ import {
   renderWorkerInfoCardPng,
 } from "./infoCardRenderer";
 import { renderWorkShiftHarvestPng } from "./workShiftRenderer";
-import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import { renderProfileCardPng } from "./profileCardRenderer";
+import { loadSafeNodeImage, resolveAndLoadServerCardArtwork } from "./serverArtResolver";
 import {
   claimCompletedQuestsTx,
   getUserBannerAndPity,
@@ -3265,16 +3266,18 @@ export async function handleDailyHubButton(
   return { ok: false, ephemeralMessage: "Unknown Daily Hub action." };
 }
 
-export function handleUserInfoCommand(
+export async function handleUserInfoCommand(
   db: KageraDatabase,
   targetUserId: string,
   options: {
     displayName?: string;
     avatarUrl?: string | null;
+    guildId?: string | null;
     isSelf?: boolean;
+    allowRemoteAutoFetch?: boolean;
     now?: number;
   } = {}
-): DiscordCommandReply {
+): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const isSelf = options.isSelf ?? true;
   const profile = getUserProfileSummary(db, targetUserId, {
@@ -3286,7 +3289,7 @@ export function handleUserInfoCommand(
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("User Info")
+        .setTitle("Profile")
         .setDescription(
           `${formatOwnerDisplay(targetUserId)} hasn't started playing KAGERA yet.`
         ),
@@ -3294,82 +3297,88 @@ export function handleUserInfoCommand(
   }
 
   const joinedSec = Math.floor(profile.createdAt / 1000);
-  const title = options.displayName?.trim()
-    ? `User Info — ${options.displayName.trim()}`
-    : "User Info";
-
-  const walletValue = [
-    `${ICON_GOLD} Gold: **${profile.wallet.gold.toLocaleString()}**`,
-    `${ICON_TICKET} Tickets: **${profile.wallet.tickets.toLocaleString()}**`,
-    `${ICON_GEM} Gems: **${profile.wallet.gems.toLocaleString()}**`,
-  ].join("\n");
-
-  const fiveStarLabel =
-    profile.collection.fiveStarCount > 0
-      ? `${profile.collection.fiveStarCount} (${profile.collection.naturalMintCount} Nat.)`
-      : "0";
-
-  const collectionValue = [
-    `Cards: **${profile.collection.totalCards.toLocaleString()}** (${profile.collection.uniqueCharacters}/${profile.collection.rosterSize})`,
-    `Low Prints: **${profile.collection.lowPrintCount}** · 5★: **${fiveStarLabel}**`,
-    `Wishlist: **${profile.collection.wishlistCount}** · Cosmetics: **${profile.collection.cosmeticCount}**`,
-  ].join("\n");
-
-  const activityValue = [
-    `Drops: **${profile.lifetime.dropsCount.toLocaleString()}** · Grabs: **${profile.lifetime.grabsCount.toLocaleString()}**`,
-    `Burns: **${profile.lifetime.burnsCount.toLocaleString()}** · Work: **${profile.lifetime.worksCount.toLocaleString()}**`,
-  ].join("\n");
-
+  const displayName = options.displayName?.trim() || "Collector";
   const clanPerks = getClanActivePerksForUser(db, profile.userId, now);
-  const clanBadge = clanPerks
-    ? `\nCollector Clan: **[${clanPerks.clanTag}] ${clanPerks.clanName}** (Lv.${clanPerks.level}${clanPerks.upkeepActive ? ` · +${clanPerks.workGoldBonusPct}% Work Gold` : " · Upkeep Dormant"})`
-    : "";
 
-  const embed = new EmbedBuilder()
-    .setColor(EMBED_COLOR_PRIMARY)
-    .setTitle(clanPerks ? `[${clanPerks.clanTag}] ${title}` : title)
-    .setDescription(
-      `${formatOwnerDisplay(profile.userId)}${clanBadge}\nJoined KAGERA: <t:${joinedSec}:D> (<t:${joinedSec}:R>)`
-    )
-    .addFields(
-      { name: "Wallet", value: walletValue, inline: true },
-      { name: "Collection", value: collectionValue, inline: true },
-      { name: "Activity", value: activityValue, inline: true }
-    );
+  const xpRow = options.guildId
+    ? (db
+        .prepare(`SELECT level FROM guild_member_xp WHERE guild_id = ? AND user_id = ?`)
+        .get(options.guildId, profile.userId) as { level: number } | undefined)
+    : (db
+        .prepare(`SELECT MAX(level) AS level FROM guild_member_xp WHERE user_id = ?`)
+        .get(profile.userId) as { level: number | null } | undefined);
+  const level = xpRow?.level ?? null;
 
-  if (options.avatarUrl) {
-    embed.setThumbnail(options.avatarUrl);
-  }
+  const allowRemote = options.allowRemoteAutoFetch !== false;
+  const avatar =
+    options.avatarUrl && allowRemote ? await loadSafeNodeImage(options.avatarUrl) : null;
+
+  let topCardPayload:
+    | {
+        card: OwnedCard;
+        wishlistCount: number;
+        isWishlisted: boolean;
+        artwork: Awaited<ReturnType<typeof resolveAndLoadServerCardArtwork>>["artwork"];
+        crop: Awaited<ReturnType<typeof resolveAndLoadServerCardArtwork>>["crop"];
+      }
+    | null = null;
 
   if (profile.topCard) {
-    const ch = getCharacterById(profile.topCard.characterId);
-    const mintTag =
-      profile.topCard.stars === 5
-        ? profile.topCard.isNaturalMint
-          ? " · Natural Mint"
-          : " · Polished Mint"
-        : "";
-    embed.addFields({
-      name: "Top Card",
-      value: `**${ch.name}** \`[${profile.topCard.code}]\` · #${profile.topCard.printNumber} · ${formatStars(profile.topCard.stars)}${mintTag}`,
-      inline: false,
-    });
+    const ownerState = getFullState(db, profile.userId, now);
+    const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, profile.userId);
+    const resolved = await resolveAndLoadServerCardArtwork(
+      db,
+      profile.topCard.characterId,
+      rosterArtUrls,
+      rosterArtCrops,
+      profile.topCard.customPortraitUrl,
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+    const wlCount = getCharacterWishlistCountFromDb(db, profile.topCard.characterId);
+    topCardPayload = {
+      card: profile.topCard,
+      wishlistCount: wlCount,
+      isWishlisted: ownerState.wishlistedCharacterIds.includes(profile.topCard.characterId),
+      artwork: resolved.artwork,
+      crop: resolved.crop,
+    };
   }
 
-  const grabFooter =
-    profile.cooldowns.grabRemainingMs > 0
-      ? formatDurationMs(profile.cooldowns.grabRemainingMs)
-      : "Ready";
-  const dropFooter =
-    profile.cooldowns.dropRemainingMs > 0
-      ? formatDurationMs(profile.cooldowns.dropRemainingMs)
-      : "Ready";
-
-  embed.setFooter({
-    text: `ID: ${profile.userId} · Grab: ${grabFooter} · Drop: ${dropFooter}`,
+  const pngBuffer = await renderProfileCardPng({
+    displayName,
+    clanTag: clanPerks?.clanTag ?? null,
+    level,
+    joinedAt: profile.createdAt,
+    totalCards: profile.collection.totalCards,
+    lowPrintCount: profile.collection.lowPrintCount,
+    gold: profile.wallet.gold,
+    avatar,
+    topCard: topCardPayload,
   });
+  const filename = `kagera-profile-${profile.userId}.png`;
 
-  return { embed };
+  const title = clanPerks ? `[${clanPerks.clanTag}] ${displayName}` : displayName;
+  const summaryLines = [
+    `${formatOwnerDisplay(profile.userId)} · Joined <t:${joinedSec}:D>`,
+    `Cards **${profile.collection.totalCards.toLocaleString()}** · Low Prints **${profile.collection.lowPrintCount}** · Gold **${profile.wallet.gold.toLocaleString()}** · Tickets **${profile.wallet.tickets.toLocaleString()}**`,
+  ];
+  if (profile.topCard) {
+    const ch = getCharacterById(profile.topCard.characterId);
+    summaryLines.push(
+      `Top Card: **${ch.name}** \`[${profile.topCard.code}]\` · #${profile.topCard.printNumber}`
+    );
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0x7c1c28)
+    .setTitle(title)
+    .setDescription(summaryLines.join("\n"))
+    .setImage(`attachment://${filename}`);
+
+  return {
+    embed,
+    attachment: { buffer: pngBuffer, filename },
+  };
 }
 
 export function buildLookupSelectCustomId(userId: string): string {
@@ -4750,7 +4759,9 @@ export async function handlePrefixMessage(
       return handleUserInfoCommand(db, targetId, {
         displayName: options.targetDisplayName,
         avatarUrl: options.targetAvatarUrl,
+        guildId: options.guildId,
         isSelf: targetId === userId,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
         now: options.now,
       });
     }
