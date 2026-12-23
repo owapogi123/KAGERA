@@ -8,6 +8,8 @@ import {
 import { ArrowDownRight, ArrowRight, Crosshair, Play } from "lucide-react";
 import type { MouseEvent } from "react";
 import { useRef } from "react";
+import { CHARACTERS } from "../../data/characters";
+import { BOT_COMMANDS } from "../../data/commands";
 import { SLASH_EASE } from "../motion/variants";
 import { KageraButton } from "./KageraButton";
 import { KageraWordmark } from "./KageraWordmark";
@@ -20,9 +22,9 @@ interface HeroActivateProps {
 }
 
 const TELEMETRY_SPECS = [
-  { value: "2,175+", label: "COLLECTIBLE CARDS", tag: "ROSTER" },
+  { value: `${CHARACTERS.length.toLocaleString()}+`, label: "COLLECTIBLE CARDS", tag: "ROSTER" },
   { value: "600×840", label: "FULL-ART CANVAS", tag: "PRINT" },
-  { value: "63", label: "LIVE COMMANDS", tag: "DISCORD" },
+  { value: String(BOT_COMMANDS.length), label: "LIVE COMMANDS", tag: "DISCORD" },
 ];
 
 export function HeroActivate({

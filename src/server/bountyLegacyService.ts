@@ -574,6 +574,31 @@ export function recordCardDropContestLegacy(
   }
 }
 
+export function recordCardRaidBossKillLegacy(
+  db: KageraDatabase,
+  cardCode: string,
+  params: { bossName: string; userId: string; now?: number }
+): void {
+  const now = params.now ?? Date.now();
+  const exists = db.prepare(`SELECT 1 FROM cards WHERE code = ?`).get(cardCode);
+  if (!exists) return;
+
+  ensureLegacyRow(db, cardCode, now);
+  db.prepare(
+    `UPDATE card_legacy
+     SET raid_finishing_blows = raid_finishing_blows + 1,
+         updated_at = ?
+     WHERE card_code = ?`
+  ).run(now, cardCode);
+
+  appendCardProvenanceEvent(db, cardCode, {
+    eventType: "boss_slayer",
+    actorId: params.userId,
+    note: `Finishing blow vs World Boss ${params.bossName}`,
+    now,
+  });
+}
+
 export function recordCardTransferLegacy(
   db: KageraDatabase,
   cardCode: string,
@@ -773,6 +798,43 @@ export function getCardLegacyProfile(
     note: e.note,
     createdAt: e.created_at,
   }));
+
+  // Also include historical SQL card_sale_history entries if not already present in provenance events
+  if (events.length < 6) {
+    const existingSaleTimes = new Set(events.map((e) => `${e.eventType}:${e.createdAt}`));
+    const historicalSales = db
+      .prepare(
+        `SELECT id, source, price_gold, seller_id, buyer_id, sold_at
+         FROM card_sale_history
+         WHERE card_code = ?
+         ORDER BY sold_at DESC
+         LIMIT 6`
+      )
+      .all(card.code) as Array<{
+      id: string;
+      source: string;
+      price_gold: number;
+      seller_id: string;
+      buyer_id: string;
+      sold_at: number;
+    }>;
+    for (const s of historicalSales) {
+      if (events.length >= 6) break;
+      const key = `${s.source}:${s.sold_at}`;
+      if (existingSaleTimes.has(key)) continue;
+      events.push({
+        id: `hist_${s.id}`,
+        cardCode: card.code,
+        eventType: s.source,
+        actorId: s.seller_id,
+        targetId: s.buyer_id,
+        goldAmount: s.price_gold,
+        note: `Sold on ${s.source} for ${s.price_gold.toLocaleString()}g`,
+        createdAt: s.sold_at,
+      });
+    }
+    events.sort((a, b) => b.createdAt - a.createdAt);
+  }
 
   return {
     cardCode: card.code,

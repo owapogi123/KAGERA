@@ -16,6 +16,7 @@ import {
   type DuelWantedRecord,
   processDuelWantedUpdateTx,
   recordCardDuelLegacy,
+  recordCardRaidBossKillLegacy,
 } from "./bountyLegacyService";
 import { recordWeeklyDuelWin } from "./weeklyEventService";
 
@@ -1664,6 +1665,15 @@ export function strikeGuildRaidTx(
 
     const instantGold = 40 + (dealtFinishingBlow ? 75 : 0);
     addItemQty(db, userId, "gold", instantGold);
+
+    if (dealtFinishingBlow && squad.length > 0) {
+      const ace = [...squad].sort((a, b) => computeCardStats(b).effort - computeCardStats(a).effort)[0];
+      recordCardRaidBossKillLegacy(db, ace.code, {
+        bossName: initialRaid.bossName,
+        userId,
+        now,
+      });
+    }
 
     const bossDef = RAID_BOSSES.find((b) => b.id === initialRaid.bossId);
     let phaseTransitionQuote: string | null = null;

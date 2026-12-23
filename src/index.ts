@@ -91,6 +91,8 @@ import {
   settleExpiredAuctionsTx,
   settleExpiredBlackMarketTx,
 } from "./server/competitiveEconomyService";
+import { expireAndRefundStaleBountiesTx } from "./server/bountyLegacyService";
+import { refundExpiredDuelWagersTx } from "./server/gameplayService";
 import {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
   AUCTION_ACTION_BUTTON_PREFIX,
@@ -3347,9 +3349,11 @@ async function main(): Promise<void> {
       pollingReminders = true;
       try {
         const now = Date.now();
-        // Periodically settle ended Player Card Auctions, Black Market rotations & Giveaways
+        // Periodically settle ended Player Card Auctions, Black Market rotations, Giveaways, Wagers & Bounties
         settleExpiredAuctionsTx(db, now);
         settleExpiredBlackMarketTx(db, now);
+        refundExpiredDuelWagersTx(db, now);
+        expireAndRefundStaleBountiesTx(db, now);
         const settledGiveaways = settleExpiredGiveawaysTx(db, now);
         for (const report of settledGiveaways) {
           const chId = report.giveaway.channelId;

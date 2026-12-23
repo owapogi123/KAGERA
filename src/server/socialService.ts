@@ -14,6 +14,7 @@ import type { GachaState, OwnedCard } from "../web/engine/gacha";
 import { isCardInActiveAuction } from "./competitiveEconomyService";
 import type { KageraDatabase } from "./db";
 import { recordCardSaleHistory, recordTransferHistory } from "./marketValueService";
+import { recordCardTransferLegacy } from "./bountyLegacyService";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -493,6 +494,13 @@ export function giveGiftTx(
         toUserId: cleanRecipient,
         summary: `Gifted ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}]`,
         createdAt: now,
+      });
+      recordCardTransferLegacy(db, lookup.card.code, {
+        eventType: "gift",
+        fromUserId: senderId,
+        toUserId: cleanRecipient,
+        note: `Gifted ${ch.name} #${lookup.card.printNumber}`,
+        now,
       });
       return {
         kind: "card",
@@ -980,10 +988,32 @@ export function confirmTradeTx(
       transferCardOwnershipInternal(db, code, trade.initiatorId, trade.partnerId, {
         allowActiveTradeTransfer: true,
       });
+      recordCardTransferLegacy(db, code, {
+        eventType: "trade",
+        fromUserId: trade.initiatorId,
+        toUserId: trade.partnerId,
+        goldAmount: trade.partnerCards.length === 0 && trade.partnerGold > 0 ? trade.partnerGold : null,
+        note:
+          trade.partnerGold > 0
+            ? `Traded in live deal (${trade.partnerGold.toLocaleString()}g involved)`
+            : "Exchanged in live player trade",
+        now,
+      });
     }
     for (const code of trade.partnerCards) {
       transferCardOwnershipInternal(db, code, trade.partnerId, trade.initiatorId, {
         allowActiveTradeTransfer: true,
+      });
+      recordCardTransferLegacy(db, code, {
+        eventType: "trade",
+        fromUserId: trade.partnerId,
+        toUserId: trade.initiatorId,
+        goldAmount: trade.initiatorCards.length === 0 && trade.initiatorGold > 0 ? trade.initiatorGold : null,
+        note:
+          trade.initiatorGold > 0
+            ? `Traded in live deal (${trade.initiatorGold.toLocaleString()}g involved)`
+            : "Exchanged in live player trade",
+        now,
       });
     }
 
@@ -1272,6 +1302,14 @@ export function buyMarketListingTx(
       toUserId: buyerId,
       summary: `Market: ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}] for ${row.price_gold.toLocaleString()} Gold`,
       createdAt: now,
+    });
+    recordCardTransferLegacy(db, lookup.card.code, {
+      eventType: "market",
+      fromUserId: row.seller_id,
+      toUserId: buyerId,
+      goldAmount: row.price_gold,
+      note: `Sold on Marketplace for ${row.price_gold.toLocaleString()}g`,
+      now,
     });
     const stats = computeCardStats(lookup.card);
     return {

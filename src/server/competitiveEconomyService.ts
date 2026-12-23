@@ -8,6 +8,7 @@ import type { ItemSlug } from "../web/engine/economy";
 import type { OwnedCard, StarTier } from "../web/engine/gacha";
 import type { KageraDatabase } from "./db";
 import { recordCardSaleHistory, recordTransferHistory } from "./marketValueService";
+import { recordCardTransferLegacy } from "./bountyLegacyService";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -406,7 +407,7 @@ function computeMemberTopEffort(db: KageraDatabase, userId: string): number {
   if (rows.length === 0) return 0;
 
   const efforts = rows.map((r) => {
-    const fakeCard: OwnedCard = {
+    const hydratedCard: OwnedCard = {
       code: r.code,
       characterId: r.character_id,
       printNumber: r.print_number,
@@ -423,7 +424,7 @@ function computeMemberTopEffort(db: KageraDatabase, userId: string): number {
       droppedAt: r.dropped_at,
       bondLevel: r.bond_level,
     };
-    return computeCardStats(fakeCard).effort;
+    return computeCardStats(hydratedCard).effort;
   });
 
   efforts.sort((a, b) => b - a);
@@ -1185,6 +1186,14 @@ export function settleExpiredAuctionsTx(
             toUserId: row.highest_bidder_id,
             summary: `Auction: ${ch.name} #${settledCard.card.printNumber} [${settledCard.card.code}] for ${row.current_bid.toLocaleString()} Gold`,
             createdAt: now,
+          });
+          recordCardTransferLegacy(db, settledCard.card.code, {
+            eventType: "auction",
+            fromUserId: row.seller_id,
+            toUserId: row.highest_bidder_id,
+            goldAmount: row.current_bid,
+            note: `Won at Card Auction for ${row.current_bid.toLocaleString()}g`,
+            now,
           });
         }
 
