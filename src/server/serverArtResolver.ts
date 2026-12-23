@@ -21,7 +21,7 @@ export interface LoadedNodeArtwork {
 }
 
 const imageCache = new Map<string, LoadedNodeArtwork>();
-const MAX_IMAGE_CACHE = 48;
+const MAX_IMAGE_CACHE = 20;
 
 const ANILIST_CHARACTER_QUERY = `
   query ($search: String) {
@@ -107,7 +107,12 @@ export async function loadSafeNodeImage(rawUrl: string): Promise<LoadedNodeArtwo
   if (!trimmed) return null;
 
   const cached = imageCache.get(trimmed);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU order so hot portraits stay cached within 512MB RAM budget
+    imageCache.delete(trimmed);
+    imageCache.set(trimmed, cached);
+    return cached;
+  }
 
   let buffer: Buffer | null = null;
 

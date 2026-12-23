@@ -10,6 +10,12 @@ import {
   performSinglePullTx,
   performWorkTx,
 } from "./economyService";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { getCharacterById } from "../web/data/characters";
+import { createCompressedDatabaseBackup, getLastBackupTimestamp } from "./dbBackupService";
 import {
   handleGiveButton,
   handleLeaderboardTabButton,
@@ -18,6 +24,7 @@ import {
   handleMultiBurnButton,
   handlePrefixMessage,
   handleShopTabButton,
+  handleStarterClaimButton,
   handleTradeButton,
 } from "./discordHandlers";
 import {
@@ -623,6 +630,63 @@ test("kgive requires Confirm Give / Cancel button before transferring cards and 
   assert.equal(confirmed.ok, true);
   assert.match(confirmed.reply?.embed.toJSON().title ?? "", /Card Gifted/);
   assert.equal(getCardByCode(db, card1)?.ownerId, recipient);
+
+  db.close();
+});
+
+test("kstart tracks 3-step onboarding checklist, awards Starter Reward once, and db backup produces valid gzipped SQLite snapshot", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_766_000_000_000;
+  const newbie = "333444555666777888";
+  ensureUserExists(db, newbie, now);
+
+  // Unknown character IDs must NEVER impersonate Satoru Gojo
+  const unknown = getCharacterById("nonexistent_character_xyz");
+  assert.notEqual(unknown.id, "gojo");
+  assert.equal(unknown.name, "Unknown Character");
+
+  // 0/3 steps done -> button disabled & direct click blocked
+  const step0 = await handlePrefixMessage(db, newbie, "kstart", { now });
+  assert.ok(step0);
+  assert.match(step0.embed.toJSON().title ?? "", /Starter Guide \(0\/3\)/);
+  assert.equal(step0.buttons?.[0].disabled, true);
+  const earlyClaim = handleStarterClaimButton(db, newbie, step0.buttons![0].customId, now);
+  assert.equal(earlyClaim.ok, false);
+
+  // Complete all 3 steps: own card -> fill Job Board -> run kwork
+  seedPlayerWithCards(db, newbie, 1, now);
+  autoFillJobBoardTx(db, newbie, now + 10);
+  performWorkTx(db, newbie, now + 20);
+
+  const step3 = await handlePrefixMessage(db, newbie, "kstart", { now: now + 30 });
+  assert.ok(step3);
+  assert.match(step3.embed.toJSON().title ?? "", /Starter Guide \(3\/3\)/);
+  assert.equal(step3.buttons?.[0].disabled, false);
+
+  const before = getFullState(db, newbie, now + 30).inventory;
+  const claimed = handleStarterClaimButton(db, newbie, step3.buttons![0].customId, now + 40);
+  assert.equal(claimed.ok, true);
+  const after = getFullState(db, newbie, now + 40).inventory;
+  assert.equal(after.gold, before.gold + 150);
+  assert.equal(after.tickets, before.tickets + 1);
+  assert.equal(after.glass_star_entity, before.glass_star_entity + 1);
+
+  // Double-claim strictly rejected
+  const dup = handleStarterClaimButton(db, newbie, step3.buttons![0].customId, now + 50);
+  assert.equal(dup.ok, false);
+
+  // Automated SQLite online backup produces a valid gzip-compressed SQLite file & records last_backup_at
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kagera-bkp-test-"));
+  try {
+    const bkp = await createCompressedDatabaseBackup(db, { backupDir: tmpDir, now: now + 100 });
+    assert.ok(bkp.compressedBytes > 100);
+    assert.equal(bkp.cardCount, 1);
+    assert.equal(getLastBackupTimestamp(db), now + 100);
+    const unzipped = zlib.gunzipSync(bkp.buffer);
+    assert.equal(unzipped.subarray(0, 15).toString("ascii"), "SQLite format 3");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   db.close();
 });

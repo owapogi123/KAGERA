@@ -28,6 +28,8 @@ const ADMIN_SUBCOMMANDS = new Set([
   "reset-cd",
   "reset",
   "inspect",
+  "backup",
+  "backup-channel",
   "audit",
 ]);
 

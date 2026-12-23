@@ -19,6 +19,12 @@ import {
 } from "discord.js";
 import { getSharedKageraDatabase } from "./server/db";
 import {
+  BACKUP_INTERVAL_MS,
+  createCompressedDatabaseBackup,
+  getConfiguredBackupChannelIds,
+  getLastBackupTimestamp,
+} from "./server/dbBackupService";
+import {
   type AnnouncementPingMode,
   type AnnouncementStyle,
   buildJoinLogEmbed,
@@ -102,6 +108,7 @@ import {
   type ReminderTarget,
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
+  STARTER_CLAIM_BUTTON_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   MORPH_BUTTON_PREFIX,
@@ -177,6 +184,8 @@ import {
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
+  handleStartCommand,
+  handleStarterClaimButton,
   handleTagCommand,
   handleTradeButton,
   handleTradeCommand,
@@ -273,6 +282,12 @@ const RATE_LIMIT_CLEANUP_INTERVAL = setInterval(() => {
   }
 }, 30_000);
 RATE_LIMIT_CLEANUP_INTERVAL.unref();
+
+function isExpiredInteractionError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: number | string }).code;
+  return code === 10062 || code === 40060 || code === "10062" || code === "40060";
+}
 
 function isUserRateLimited(
   userId: string,
@@ -492,6 +507,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${STARTER_CLAIM_BUTTON_PREFIX}:`)) {
+      const result = handleStarterClaimButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to claim starter reward.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${GIVE_BUTTON_PREFIX}:`)) {
       const result = handleGiveButton(db, interaction.user.id, interaction.customId);
       if (!result.ok || !result.reply) {
@@ -530,18 +561,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     }
 
     if (interaction.customId.startsWith(`${USEFRAME_BUTTON_PREFIX}:`)) {
-      const result = await handleUseFrameButton(db, interaction.user.id, interaction.customId);
+      // Always deferUpdate BEFORE rendering the 16-frame animated GIF so Discord's 3s deadline never expires!
+      await interaction.deferUpdate();
+      const result = await handleUseFrameButton(db, interaction.user.id, interaction.customId, {
+        allowRemoteAutoFetch: true,
+      });
       if (!result.ok || !result.reply) {
-        await interaction.reply({
+        await interaction.followUp({
           content: result.ephemeralMessage ?? "Unable to process frame action.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
-      await interaction.update({
+      await interaction.editReply({
         embeds: [result.reply.embed],
         files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
-        attachments: result.reply.attachment ? undefined : [],
+        attachments: [],
         components: [],
       });
       return;
@@ -2025,6 +2060,18 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     return;
   }
 
+  if (cmd === "start") {
+    const reply = handleStartCommand(db, userId, {
+      prefix: getEffectiveUserPrefix(db, userId),
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
   if (cmd === "blackmarket") {
     await interaction.deferReply();
     const reply = await handleBlackMarketCommand(db, userId);
@@ -2597,8 +2644,11 @@ async function main(): Promise<void> {
 
   let reminderTimer: NodeJS.Timeout | null = null;
   let voiceXpTimer: NodeJS.Timeout | null = null;
+  let backupTimer: NodeJS.Timeout | null = null;
+  let initialBackupTimeout: NodeJS.Timeout | null = null;
   let pollingReminders = false;
   let pollingVoiceXp = false;
+  let runningBackup = false;
 
   const createBotClient = (includeGuildMembersIntent: boolean): Client => {
     const intents = [
@@ -2740,6 +2790,40 @@ async function main(): Promise<void> {
       }
     };
 
+    const dispatchScheduledBackup = async (force = false) => {
+      if (runningBackup) return;
+      runningBackup = true;
+      try {
+        const lastAt = getLastBackupTimestamp(db);
+        if (!force && lastAt > 0 && Date.now() - lastAt < BACKUP_INTERVAL_MS - 60_000) {
+          return;
+        }
+        const backup = await createCompressedDatabaseBackup(db);
+        const kb = (backup.compressedBytes / 1024).toFixed(1);
+        console.log(
+          `[KAGERA Backup] Snapshot saved: ${backup.filename} (${kb} KB · ${backup.userCount} users, ${backup.cardCount} cards)`
+        );
+        const channelIds = getConfiguredBackupChannelIds(db);
+        for (const chId of channelIds) {
+          const ch = await nextClient.channels.fetch(chId).catch(() => null);
+          if (ch && ch.isTextBased() && "send" in ch) {
+            await ch
+              .send({
+                content: `KAGERA DB Backup · \`${backup.filename}\` (${kb} KB · **${backup.userCount}** users · **${backup.cardCount}** cards)`,
+                files: [{ attachment: backup.buffer, name: backup.filename }],
+              })
+              .catch((err) => {
+                console.warn(`[KAGERA Backup] Failed to upload backup to channel ${chId}:`, err);
+              });
+          }
+        }
+      } catch (err) {
+        console.error("[KAGERA Backup] Failed to create scheduled backup:", err);
+      } finally {
+        runningBackup = false;
+      }
+    };
+
     nextClient.once(Events.ClientReady, async (readyClient) => {
       console.log(
         `KAGERA Discord bot online as ${readyClient.user.tag} (Auto-Welcome: ${
@@ -2760,6 +2844,13 @@ async function main(): Promise<void> {
       voiceXpTimer = setInterval(() => {
         void dispatchVoiceCallXp();
       }, VOICE_XP_INTERVAL_MS);
+      backupTimer = setInterval(() => {
+        void dispatchScheduledBackup(false);
+      }, 60 * 60 * 1000); // Checks hourly; snapshots every 12h
+      initialBackupTimeout = setTimeout(() => {
+        void dispatchScheduledBackup(false);
+      }, 60_000);
+      initialBackupTimeout.unref();
       void dispatchDueReminders();
     });
 
@@ -2767,6 +2858,10 @@ async function main(): Promise<void> {
       try {
         await handleInteraction(interaction);
       } catch (err) {
+        if (isExpiredInteractionError(err)) {
+          console.warn("[KAGERA] Ignored expired/duplicate Discord interaction token (10062/40060).");
+          return;
+        }
         console.error("Error handling Discord interaction:", err);
         if (interaction.isRepliable()) {
           const message = "Something went wrong while processing that command. Please try again.";
@@ -2822,6 +2917,14 @@ async function main(): Promise<void> {
     if (voiceXpTimer) {
       clearInterval(voiceXpTimer);
       voiceXpTimer = null;
+    }
+    if (backupTimer) {
+      clearInterval(backupTimer);
+      backupTimer = null;
+    }
+    if (initialBackupTimeout) {
+      clearTimeout(initialBackupTimeout);
+      initialBackupTimeout = null;
     }
     for (const contest of activeDropContests.values()) {
       clearTimeout(contest.timer);

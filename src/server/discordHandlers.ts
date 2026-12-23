@@ -122,6 +122,7 @@ import {
   MYSTIC_DYE_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
+  STARTER_CLAIM_BUTTON_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
@@ -152,6 +153,8 @@ import {
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
+  handleStartCommand,
+  handleStarterClaimButton,
   handleTagCommand,
   handleTradeButton,
   handleTradeCommand,
@@ -219,6 +222,7 @@ export {
   RAID_ACTION_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   SHOP_TAB_PREFIX,
+  STARTER_CLAIM_BUTTON_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
@@ -266,6 +270,8 @@ export {
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
+  handleStartCommand,
+  handleStarterClaimButton,
   handleTagCommand,
   handleTradeButton,
   handleTradeCommand,
@@ -1184,6 +1190,9 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("blackmarket")
     .setDescription("Inspect the 6-hour Curated Black Market (Slots A–D) with 100% currency burn & live framed cards"),
+  new SlashCommandBuilder()
+    .setName("start")
+    .setDescription("View your 3-step Starter Guide checklist and claim your Starter Reward"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -4177,6 +4186,7 @@ export type ParsedPrefixCommand =
   | { command: "auction"; args: string }
   | { command: "bid"; args: string }
   | { command: "blackmarket" }
+  | { command: "start" }
   | { command: "help"; query: string };
 
 const HELP_TAB_BUTTONS: readonly { id: HelpTab; label: string }[] = [
@@ -4589,6 +4599,10 @@ export function parsePrefixCommand(
     case "quest":
     case "q":
       return { command: "quests" };
+    case "start":
+    case "guide":
+    case "tutorial":
+      return { command: "start" };
     case "r":
     case "rank":
     case "level":
@@ -4912,6 +4926,11 @@ export async function handlePrefixMessage(
     }
     case "quests":
       return handleQuestsCommand(db, userId, options.now);
+    case "start":
+      return handleStartCommand(db, userId, {
+        now: options.now,
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
     case "frames_vault":
       return handleFramesVaultCommand(db, userId, options.now);
     case "rank": {

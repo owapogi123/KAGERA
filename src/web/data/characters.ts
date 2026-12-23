@@ -474,6 +474,11 @@ export const LEGACY_CHARACTER_ID_ALIASES: Readonly<Record<string, string>> = {
   sukuna_133701: "sukuna",
   tanjirou_kamado: "tanjiro",
   luffy_monkey: "luffy",
+  touji_fushiguro: "toji",
+  ace_portgas: "ace",
+  shinobu_kochou: "shinobu",
+  lucy_284157: "lucy",
+  thorfinn_karlsefni: "thorfinn",
 };
 
 const CHARACTER_BY_ID = new Map<string, CharacterDef>(
@@ -486,7 +491,21 @@ export function resolveCanonicalCharacterId(id: string): string {
 
 export function getCharacterById(id: string): CharacterDef {
   const canonicalId = resolveCanonicalCharacterId(id);
-  return CHARACTER_BY_ID.get(canonicalId) ?? CHARACTERS[0];
+  const found = CHARACTER_BY_ID.get(canonicalId);
+  if (found) return found;
+  // Never silently impersonate CHARACTERS[0] (Satoru Gojo) when an ID is unrecognized!
+  return {
+    id: canonicalId || "unknown_character",
+    name: "Unknown Character",
+    shortName: "UNKNOWN",
+    series: "KAGERA Archive",
+    portraitUrl: "",
+    bgScene: "void_sky",
+    bgColors: ["#12141E", "#1E2232", "#94A3B8"],
+    mediaOrigin: "anime",
+    popularityTier: "unpopular",
+    popularityScore: 1,
+  };
 }
 
 export function getRosterBreakdownByTier(): Record<PopularityTier, number> {

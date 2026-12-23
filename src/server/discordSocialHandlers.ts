@@ -57,9 +57,11 @@ import {
   DEFAULT_PLAYER_ID,
   EconomyError,
   MORPH_SESSION_MAX_ROLLS,
+  addItemQty,
   applyWorkshopActionTx,
   burnCardsTx,
   discardMorphSessionTx,
+  ensureUserExists,
   getCardByCode,
   getCharacterWishlistCountFromDb,
   getEffectiveRosterConfig,
@@ -124,6 +126,7 @@ export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
 export const MORPH_BUTTON_PREFIX = "kagera_morph";
 export const GIVE_BUTTON_PREFIX = "kagera_give";
+export const STARTER_CLAIM_BUTTON_PREFIX = "kagera_start";
 export const TRADE_BUTTON_PREFIX = "kagera_trade";
 export const SHOP_TAB_PREFIX = "kagera_shop";
 export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
@@ -4094,6 +4097,126 @@ export function handleMarketCancelCommand(
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Cannot Cancel Listing", err.message);
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Starter Onboarding Checklist (kstart / /start)
+// ---------------------------------------------------------------------------
+
+export const STARTER_REWARD_GOLD = 150;
+export const STARTER_REWARD_TICKETS = 1;
+export const STARTER_REWARD_GLASS_STARS = 1;
+
+function getStarterProgress(db: KageraDatabase, userId: string, now: number) {
+  const state = getFullState(db, userId, now);
+  const jb = getJobBoardSummary(db, userId, now);
+  const row = db
+    .prepare(`SELECT starter_claimed, grabs_count, works_count FROM users WHERE user_id = ?`)
+    .get(userId) as { starter_claimed?: number; grabs_count?: number; works_count?: number } | undefined;
+
+  const grabsCount = row?.grabs_count ?? 0;
+  const worksCount = row?.works_count ?? 0;
+  const hasCard = state.cards.length > 0 || grabsCount > 0;
+  const hasJobBoardWorker = jb.assignedCount > 0 || worksCount > 0;
+  const hasWorked = worksCount > 0;
+  const claimed = (row?.starter_claimed ?? 0) === 1;
+  const completedCount = (hasCard ? 1 : 0) + (hasJobBoardWorker ? 1 : 0) + (hasWorked ? 1 : 0);
+  return { hasCard, hasJobBoardWorker, hasWorked, claimed, completedCount, readyToClaim: completedCount === 3 && !claimed };
+}
+
+export function handleStartCommand(
+  db: KageraDatabase,
+  userId: string,
+  options: { now?: number; prefix?: string } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  const prefix = options.prefix ?? "k";
+  const prog = getStarterProgress(db, userId, now);
+
+  const check = (done: boolean) => (done ? "✅" : "⬜");
+  const lines = [
+    `${check(prog.hasCard)} **1. Claim your first card** — \`${prefix}d\` then click \`1\`, \`2\`, or \`3\``,
+    `${check(prog.hasJobBoardWorker)} **2. Fill your Job Board** — \`${prefix}jb auto\``,
+    `${check(prog.hasWorked)} **3. Run your first shift** — \`${prefix}work\``,
+    "",
+    prog.claimed
+      ? "Starter Reward: **Claimed** ✓"
+      : `Reward: **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_TICKETS} Ticket** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**`,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(prog.claimed ? EMBED_COLOR_SUCCESS : prog.readyToClaim ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
+    .setTitle(`Starter Guide (${prog.completedCount}/3)`)
+    .setDescription(lines.join("\n"));
+
+  const buttons: DiscordButtonSpec[] | undefined = prog.claimed
+    ? undefined
+    : [
+        {
+          customId: `${STARTER_CLAIM_BUTTON_PREFIX}:claim:${userId}`,
+          label: prog.readyToClaim ? "Claim Starter Reward" : `Complete All 3 Steps (${prog.completedCount}/3)`,
+          disabled: !prog.readyToClaim,
+          style: prog.readyToClaim ? "success" : "secondary",
+        },
+      ];
+
+  return { embed, buttons };
+}
+
+export function handleStarterClaimButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== STARTER_CLAIM_BUTTON_PREFIX || parts[1] !== "claim") {
+    return { ok: false, ephemeralMessage: "Invalid starter reward payload." };
+  }
+  const ownerId = parts[2];
+  if (ownerId !== clickerUserId) {
+    return { ok: false, ephemeralMessage: "Run `kstart` to claim your own Starter Reward." };
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, ownerId, now);
+    const prog = getStarterProgress(db, ownerId, now);
+    if (prog.claimed) {
+      throw new EconomyError(400, "You have already claimed your Starter Reward.");
+    }
+    if (!prog.readyToClaim) {
+      throw new EconomyError(400, `Complete all 3 starter steps first (${prog.completedCount}/3 done).`);
+    }
+    const upd = db
+      .prepare(`UPDATE users SET starter_claimed = 1 WHERE user_id = ? AND starter_claimed = 0`)
+      .run(ownerId);
+    if (upd.changes !== 1) {
+      throw new EconomyError(400, "You have already claimed your Starter Reward.");
+    }
+    addItemQty(db, ownerId, "gold", STARTER_REWARD_GOLD);
+    addItemQty(db, ownerId, "tickets", STARTER_REWARD_TICKETS);
+    addItemQty(db, ownerId, "glass_star_entity", STARTER_REWARD_GLASS_STARS);
+  });
+
+  try {
+    tx();
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(EMBED_COLOR_SUCCESS)
+          .setTitle("Starter Reward Claimed")
+          .setDescription(
+            `${formatOwner(ownerId)} received **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_TICKETS} Ticket** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**.\nNext: try \`kmorph <code>\` or \`kdaily\`!`
+          ),
+      },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
     throw err;
   }
 }

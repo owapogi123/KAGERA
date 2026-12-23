@@ -162,7 +162,7 @@ test("event banners boost featured drops and 5-star hard pity guarantees a 5★ 
   // Simulate 19 non-5-star drops (randomFn = 0.05 -> 1★ every time, never 5★)
   for (let i = 0; i < PITY_HARD_GUARANTEE - 1; i++) {
     const res = performThreeCardDropTx(db, uid, {
-      now: t0 + (i + 1) * 400_000,
+      now: t0 + (i + 1) * 1_000_000,
       randomFn: () => 0.05,
     });
     assert.ok(res.drop.every((s) => s.card.stars < 5));
@@ -171,7 +171,7 @@ test("event banners boost featured drops and 5-star hard pity guarantees a 5★ 
 
   // Drop #20 MUST guarantee a 5★ Natural Mint even with low roll, and reset pity to 0
   const pityDrop = performThreeCardDropTx(db, uid, {
-    now: t0 + PITY_HARD_GUARANTEE * 400_000,
+    now: t0 + PITY_HARD_GUARANTEE * 1_000_000,
     randomFn: () => 0.05,
   });
   assert.ok(
@@ -190,27 +190,27 @@ test("/quests tracks automatic drop progress and Claim button awards real reward
 
   for (let i = 0; i < 3; i++) {
     performThreeCardDropTx(db, uid, {
-      now: t0 + i * 400_000,
+      now: t0 + i * 1_000_000,
       randomFn: () => 0.2,
     });
   }
 
-  const questsState = getUserQuestsState(db, uid, t0 + 900_000);
+  const questsState = getUserQuestsState(db, uid, t0 + 2_100_000);
   const dailyDrop = questsState.find((q) => q.quest.id === "daily_drop_3")!;
   assert.equal(dailyDrop.progress, 3);
   assert.equal(dailyDrop.completed, true);
   assert.equal(dailyDrop.claimed, false);
 
-  const cmdReply = handleQuestsCommand(db, uid, t0 + 900_000);
+  const cmdReply = handleQuestsCommand(db, uid, t0 + 2_100_000);
   assert.equal(cmdReply.buttons?.[0].disabled, false);
 
-  const goldBefore = getFullState(db, uid, t0 + 900_000).inventory.gold;
-  const claimed = handleQuestClaimButton(db, uid, cmdReply.buttons![0].customId, t0 + 900_500);
+  const goldBefore = getFullState(db, uid, t0 + 2_100_000).inventory.gold;
+  const claimed = handleQuestClaimButton(db, uid, cmdReply.buttons![0].customId, t0 + 2_100_500);
   assert.equal(claimed.ok, true);
-  assert.equal(getFullState(db, uid, t0 + 900_500).inventory.gold, goldBefore + 180);
+  assert.equal(getFullState(db, uid, t0 + 2_100_500).inventory.gold, goldBefore + 180);
 
   // Second click rejects cleanly
-  const dup = handleQuestClaimButton(db, uid, cmdReply.buttons![0].customId, t0 + 901_000);
+  const dup = handleQuestClaimButton(db, uid, cmdReply.buttons![0].customId, t0 + 2_101_000);
   assert.equal(dup.ok, false);
 
   db.close();
@@ -299,9 +299,9 @@ test("dynamic scarcity Frame Relics tighten Crown Mythic odds with circulation &
   const shopReply = handleShopCommand(db, uid, "frames", t0);
   assert.equal(shopReply.buttonRows?.length, 3);
   assert.equal(shopReply.buttonRows?.[2].length, 3);
-  assert.match(shopReply.embed.toJSON().description ?? "", /Astral Orrery/);
-  assert.match(shopReply.embed.toJSON().description ?? "", /Higanbana Mirror/);
-  assert.match(shopReply.embed.toJSON().description ?? "", /Sovereign Eclipse/);
+  assert.match(shopReply.embed.toJSON().description ?? "", /\*\*Common\*\*/);
+  assert.match(shopReply.embed.toJSON().description ?? "", /\*\*Legendary\*\*/);
+  assert.match(shopReply.embed.toJSON().description ?? "", /\*\*Mythic\*\*/);
 
   // Invoking Mythic Relic deducts 290 Gems, mints real cosmetic_instances frame, and logs roll
   purchaseGemPackTx(db, uid, "gem_pack_collector", t0 + 100, {

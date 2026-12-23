@@ -1,5 +1,10 @@
 import "dotenv/config";
 import { openKageraDatabase } from "../server/db";
+import {
+  createCompressedDatabaseBackup,
+  getConfiguredBackupChannelIds,
+  setBackupChannelInMeta,
+} from "../server/dbBackupService";
 import { ALL_CHARACTERS, getCharacterById } from "../web/data/characters";
 import {
   adminAdjustItemTx,
@@ -34,7 +39,7 @@ Examples:
 `);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] ?? "").toLowerCase();
   if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
@@ -180,6 +185,43 @@ function main(): void {
       return;
     }
 
+    if (cmd === "backup") {
+      const res = await createCompressedDatabaseBackup(db);
+      const kb = (res.compressedBytes / 1024).toFixed(1);
+      const rawKb = (res.rawBytes / 1024).toFixed(1);
+      const channels = getConfiguredBackupChannelIds(db);
+      console.log(
+        `✓ Backup created: ${res.filename} (${kb} KB gz / ${rawKb} KB raw · ${res.userCount} users, ${res.cardCount} cards)`
+      );
+      console.log(`  Local path: ${res.localPath}`);
+      console.log(
+        `  Configured Discord backup channel(s): ${channels.length > 0 ? channels.join(", ") : "(none — run: admin backup-channel <channelId>)"}`
+      );
+      return;
+    }
+
+    if (cmd === "backup-channel") {
+      const rawId = (args[1] ?? "").trim();
+      if (!rawId) {
+        const cur = getConfiguredBackupChannelIds(db);
+        console.log(
+          `Configured backup channel(s): ${cur.length > 0 ? cur.join(", ") : "(none)"}`
+        );
+        return;
+      }
+      if (rawId.toLowerCase() === "clear" || rawId.toLowerCase() === "off") {
+        setBackupChannelInMeta(db, null);
+        console.log("✓ Cleared Discord backup channel (local ./backups/ snapshots remain active).");
+        return;
+      }
+      if (!/^\d{17,20}$/.test(rawId)) {
+        throw new Error("Provide a valid Discord Channel ID (17-20 digits) or 'clear'.");
+      }
+      setBackupChannelInMeta(db, rawId);
+      console.log(`✓ Automated 12h backups will now upload to Discord channel ${rawId}.`);
+      return;
+    }
+
     if (cmd === "audit") {
       const entries = adminGetAuditLog(db, 25);
       console.table(
@@ -202,9 +244,7 @@ function main(): void {
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
-}
+});

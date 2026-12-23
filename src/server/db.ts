@@ -534,6 +534,9 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   if (!userCols.has("active_banner_id")) {
     db.exec(`ALTER TABLE users ADD COLUMN active_banner_id TEXT`);
   }
+  if (!userCols.has("starter_claimed")) {
+    db.exec(`ALTER TABLE users ADD COLUMN starter_claimed INTEGER NOT NULL DEFAULT 0`);
+  }
 
   const cardCols = new Set(
     (db.prepare(`PRAGMA table_info(cards)`).all() as { name: string }[]).map((c) => c.name)
@@ -592,6 +595,15 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   );
   if (!levelRoleCols.has("custom_emoji")) {
     db.exec(`ALTER TABLE guild_level_roles ADD COLUMN custom_emoji TEXT`);
+  }
+
+  const guildSettingsCols = new Set(
+    (db.prepare(`PRAGMA table_info(guild_settings)`).all() as { name: string }[]).map(
+      (c) => c.name
+    )
+  );
+  if (!guildSettingsCols.has("backup_channel_id")) {
+    db.exec(`ALTER TABLE guild_settings ADD COLUMN backup_channel_id TEXT`);
   }
 
   db.exec(`

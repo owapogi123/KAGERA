@@ -56,28 +56,34 @@ const FONT_MONO = '"DejaVu Sans Mono", "Liberation Mono", monospace';
 
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
 const signatureFrameImageCache = new Map<FrameId, Image | null>();
+const MAX_SIGNATURE_FRAME_CACHE = 16;
 
 export async function ensureSignatureFrameLoaded(frameId: FrameId): Promise<Image | null> {
   if (signatureFrameImageCache.has(frameId)) {
-    return signatureFrameImageCache.get(frameId) ?? null;
+    const hit = signatureFrameImageCache.get(frameId) ?? null;
+    // Refresh LRU order on cache hit
+    signatureFrameImageCache.delete(frameId);
+    signatureFrameImageCache.set(frameId, hit);
+    return hit;
   }
   const meta = getFrameById(frameId);
   if (!meta.overlayUrl) {
-    signatureFrameImageCache.set(frameId, null);
     return null;
   }
   try {
     const rel = meta.overlayUrl.replace(/^\/+/, "");
     const abs = path.resolve(PUBLIC_DIR, rel);
     if (!abs.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(abs)) {
-      signatureFrameImageCache.set(frameId, null);
       return null;
     }
     const img = await loadImage(fs.readFileSync(abs));
+    if (signatureFrameImageCache.size >= MAX_SIGNATURE_FRAME_CACHE) {
+      const oldest = signatureFrameImageCache.keys().next().value;
+      if (oldest) signatureFrameImageCache.delete(oldest);
+    }
     signatureFrameImageCache.set(frameId, img);
     return img;
   } catch {
-    signatureFrameImageCache.set(frameId, null);
     return null;
   }
 }
