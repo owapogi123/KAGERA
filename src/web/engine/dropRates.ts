@@ -88,6 +88,8 @@ export const MEDIA_ORIGIN_LABELS: Readonly<Record<MediaOrigin, string>> = {
 export interface PopularityWeightedCandidate {
   id: string;
   popularityTier?: PopularityTier;
+  /** Optional future UTC timestamp (ms); unreleased cards stay out of live drops until releaseAt */
+  releaseAt?: number;
 }
 
 export const WISHLIST_CHARM_WEIGHT_MULTIPLIER = 3.5;
@@ -174,9 +176,10 @@ export function pickSystemWeightedDistinctCharacters<T extends PopularityWeighte
   randomFn: () => number,
   bannerFeaturedIds: readonly string[] = [],
   bannerFeaturedRate: number = 0,
-  wishlistMultiplierOverride?: number
+  wishlistMultiplierOverride?: number,
+  now: number = Date.now()
 ): T[] {
-  const pool = [...roster];
+  const pool = roster.filter((ch) => !ch.releaseAt || ch.releaseAt <= now);
   const wishlistSet = new Set(wishlistedIds);
   const featuredSet = new Set(bannerFeaturedIds);
   const picked: T[] = [];

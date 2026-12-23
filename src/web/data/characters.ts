@@ -45,6 +45,8 @@ export interface CharacterDef {
   popularityScore?: number;
   /** Optional limited-time event metadata (no stars, no print number, edition date plaque) */
   limitedEdition?: LimitedEditionMeta;
+  /** Optional scheduled UTC release timestamp (ms); unreleased cards stay out of live drops until releaseAt */
+  releaseAt?: number;
 }
 
 const CORE_CHARACTERS_BASE: CharacterDef[] = [
@@ -167,6 +169,17 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "choso", name: "Choso", shortName: "CHOSO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#21090E", "#4D121D", "#E63946"] },
   { id: "mahoraga", name: "Mahoraga", shortName: "MAHORAGA", series: "Jujutsu Kaisen", portraitUrl: "/portraits/mahoraga.png", bgScene: "eclipse_cliff", bgColors: ["#291A06", "#5E3C0A", "#FFD23F"] },
   { id: "hajime_kashimo", name: "Hajime Kashimo", shortName: "HAJIME KASHIMO", series: "Jujutsu Kaisen", portraitUrl: "/portraits/hajime_kashimo.png", bgScene: "storm_grid", bgColors: ["#0E0A1F", "#2D1247", "#00E5FF"] },
+  // Tokyo Revengers (Scheduled Upcoming Release)
+  {
+    id: "senju_kawarasagi",
+    name: "Senju Kawarasagi",
+    shortName: "SENJU KAWARASAGI",
+    series: "Tokyo Revengers",
+    portraitUrl: "/portraits/senju_kawarasagi.png",
+    bgScene: "indigo_mist",
+    bgColors: ["#0F1220", "#222A45", "#F0F4FF"],
+    releaseAt: Date.UTC(2027, 0, 22, 7, 15, 0), // Releases in 30 days (Jan 22, 2027 15:15 +08:00)
+  },
   // Chainsaw Man
   { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "/portraits/power.png", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
   { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
@@ -392,11 +405,18 @@ function hydrateCoreCharacter(ch: CharacterDef): CharacterDef {
 
 const BUNDLED_EXPANDED_PORTRAIT_OVERRIDES: Readonly<Record<string, string>> = {
   manjirou_sano: "/portraits/manjirou_sano.png",
+  rias_gremory: "/portraits/rias_gremory.png",
+};
+
+const BUNDLED_EXPANDED_RELEASE_AT_OVERRIDES: Readonly<Record<string, number>> = {
+  // Releases in 35 days (Jan 27, 2027 15:15 +08:00)
+  rias_gremory: Date.UTC(2027, 0, 27, 7, 15, 0),
 };
 
 function hydrateExpandedCharacter(row: ExpandedRosterTuple): CharacterDef {
   const [id, name, series, mediaOrigin, popularityTier, popularityScore, rawPortraitUrl] = row;
   const portraitUrl = BUNDLED_EXPANDED_PORTRAIT_OVERRIDES[id] ?? rawPortraitUrl;
+  const releaseAt = BUNDLED_EXPANDED_RELEASE_AT_OVERRIDES[id];
   const palettes = MEDIA_PALETTES[mediaOrigin] ?? MEDIA_PALETTES.anime;
   const pal = palettes[hashSlug(id) % palettes.length];
   return {
@@ -410,6 +430,7 @@ function hydrateExpandedCharacter(row: ExpandedRosterTuple): CharacterDef {
     mediaOrigin,
     popularityTier,
     popularityScore,
+    ...(releaseAt ? { releaseAt } : {}),
   };
 }
 
