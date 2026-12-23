@@ -106,9 +106,9 @@ export function buildGiveawayReply(gw: GiveawayRecord): DiscordCommandReply {
 
   const embed = new EmbedBuilder()
     .setColor(isActive ? COLOR_GOLD : gw.status === "completed" ? COLOR_MINT : COLOR_PRIMARY)
-    .setTitle(isActive ? "KAGERA Giveaway" : "KAGERA Giveaway · Ended")
+    .setTitle(isActive ? "Giveaway" : "Giveaway · Ended")
     .setDescription(lines.join("\n"))
-    .setFooter({ text: `ID: ${gw.id}` });
+    .setFooter({ text: gw.id });
 
   const buttons: DiscordButtonSpec[] | undefined = isActive
     ? [
@@ -257,14 +257,12 @@ export function handleCodexCommand(
       `**+${res.totalTickets} Ticket${res.totalTickets === 1 ? "" : "s"}**`,
       res.totalGlassStars > 0 ? `**+${res.totalGlassStars} Glass Star${res.totalGlassStars === 1 ? "" : "s"}**` : "",
     ].filter(Boolean);
-    const titleLines = res.claimedSeries.map((c) => `• **${c.series}** → unlocked title *${c.title}*`);
+    const titleLines = res.claimedSeries.map((c) => `• **${c.series}** — *${c.title}*`);
     return {
       embed: new EmbedBuilder()
         .setColor(COLOR_MINT)
-        .setTitle(`Series Codex Claimed (${res.claimedSeries.length})`)
-        .setDescription(
-          `Received: ${rewardParts.join(" · ")}\n\n${titleLines.join("\n")}\n\nEquip your new title with \`ktitle\`.`
-        ),
+        .setTitle(`Codex Claimed (${res.claimedSeries.length})`)
+        .setDescription(`${rewardParts.join(" · ")}\n\n${titleLines.join("\n")}`),
     };
   }
 
@@ -573,45 +571,44 @@ export function handleProfileThemeCommand(
 
   const custom = getUserProfileCustomization(db, userId);
   const unlockedSet = new Set(custom.unlockedThemeIds);
-  const lines = PROFILE_THEMES.map((t) => {
-    const isActive = t.id === custom.activeTheme.id;
-    const isOwned = unlockedSet.has(t.id);
-    const priceTag = isActive
-      ? "**[Equipped]**"
-      : isOwned
-        ? "Owned"
-        : t.costGems
-          ? `**${t.costGold.toLocaleString()} Gold** or **${t.costGems} Gems**`
-          : `**${t.costGold.toLocaleString()} Gold**`;
-    return `• **${t.name}** — ${priceTag}\n  *${t.shortDesc}*`;
-  });
+    const lines = PROFILE_THEMES.map((t) => {
+      const isActive = t.id === custom.activeTheme.id;
+      const isOwned = unlockedSet.has(t.id);
+      const priceTag = isActive
+        ? "**Equipped**"
+        : isOwned
+          ? "Owned"
+          : t.costGems
+            ? `**${t.costGold.toLocaleString()} Gold** / **${t.costGems} Gems**`
+            : `**${t.costGold.toLocaleString()} Gold**`;
+      return `• **${t.name}** — ${priceTag}`;
+    });
 
-  const selectMenu: DiscordSelectMenuSpec = {
-    customId: `${THEME_SELECT_PREFIX}:${userId}`,
-    placeholder: "Equip or buy a kprofile backdrop theme...",
-    options: PROFILE_THEMES.map((t) => {
-      const owned = unlockedSet.has(t.id);
-      return {
-        label: t.name,
-        value: t.id,
-        description:
-          t.id === custom.activeTheme.id
-            ? "Currently equipped"
-            : owned
-              ? "Owned — click to equip"
-              : `Buy for ${t.costGold.toLocaleString()} Gold`,
-      };
-    }),
-  };
+    const selectMenu: DiscordSelectMenuSpec = {
+      customId: `${THEME_SELECT_PREFIX}:${userId}`,
+      placeholder: "Choose a profile theme...",
+      options: PROFILE_THEMES.map((t) => {
+        const owned = unlockedSet.has(t.id);
+        return {
+          label: t.name,
+          value: t.id,
+          description:
+            t.id === custom.activeTheme.id
+              ? "Equipped"
+              : owned
+                ? "Owned"
+                : `${t.costGold.toLocaleString()} Gold`,
+        };
+      }),
+    };
 
-  return {
-    embed: new EmbedBuilder()
-      .setColor(COLOR_GOLD)
-      .setTitle("Heirloom Profile Themes")
-      .setDescription(lines.join("\n"))
-      .setFooter({ text: "Pick below or run ktheme <name> (add 'gems' for Midnight Velvet)" }),
-    selectMenu,
-  };
+    return {
+      embed: new EmbedBuilder()
+        .setColor(COLOR_GOLD)
+        .setTitle("Profile Themes")
+        .setDescription(lines.join("\n")),
+      selectMenu,
+    };
 }
 
 export function handleProfileThemeSelectMenu(
@@ -671,14 +668,14 @@ export function handleRainCommand(
   if (!trimmed) {
     const activeParty = getActiveDropParty(db, options.guildId ?? null, now);
     const partyStatus = activeParty
-      ? `\n\n✦ **Drop Party LIVE!** Ends <t:${Math.floor(activeParty.endsAt / 1000)}:R> (+100% Wishlist Luck & +${DROP_PARTY_GOLD_BONUS}g per \`kd\`).`
+      ? `\n\n**Drop Party:** LIVE · Ends <t:${Math.floor(activeParty.endsAt / 1000)}:R>`
       : "";
     return {
       embed: new EmbedBuilder()
         .setColor(COLOR_GOLD)
-        .setTitle("Server Rain & Drop Parties")
+        .setTitle("Rain & Drop Party")
         .setDescription(
-          `• \`krain 1000g\` or \`krain 5t\` — Split Gold or Tickets across recent chatters\n• \`krain party\` — Start a 30m Server Drop Party (${DROP_PARTY_COST_GOLD.toLocaleString()}g, free for admins)${partyStatus}`
+          `• \`krain 1000g\` / \`krain 5t\` — Split across recent chatters\n• \`krain party\` — 30m Drop Party (${DROP_PARTY_COST_GOLD.toLocaleString()}g)${partyStatus}`
         ),
     };
   }
@@ -694,9 +691,9 @@ export function handleRainCommand(
       return {
         embed: new EmbedBuilder()
           .setColor(COLOR_MINT)
-          .setTitle("Server Drop Party Started!")
+          .setTitle("Drop Party Live")
           .setDescription(
-            `${formatMention(userId)} launched a **30-minute Drop Party**!\nEvery \`kd\` drop gets **+100% Wishlist Luck** and **+${DROP_PARTY_GOLD_BONUS} Bonus Gold** until <t:${endsSec}:R>.`
+            `Started by ${formatMention(userId)} · Ends <t:${endsSec}:R>\n+100% Wishlist Luck · +${DROP_PARTY_GOLD_BONUS} Gold per \`kd\``
           ),
       };
     } catch (err) {

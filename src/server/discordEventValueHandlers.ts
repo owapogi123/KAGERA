@@ -93,9 +93,9 @@ function matchCharactersByQuery(query: string): {
 function buildMarketValueEmbed(report: CharacterMarketValueReport): EmbedBuilder {
   const ch = report.character;
   const lines: string[] = [
-    `*${ch.series}* · **${report.tierLabel}** · ♥ **${report.wishlistCount.toLocaleString()}** · **${report.totalClaimed.toLocaleString()}** Claimed`,
+    `*${ch.series}* · ♥ **${report.wishlistCount.toLocaleString()}** · **${report.totalClaimed.toLocaleString()}** Claimed`,
     "",
-    "**Estimated Value (Gold)**",
+    "**Estimated Value**",
     `Print #1–#9: **${report.estimatedLowPrintGold.toLocaleString()} Gold**`,
     `Print #10–#99: **${report.estimatedMidPrintGold.toLocaleString()} Gold**`,
     `Print #100+: **${report.estimatedHighPrintGold.toLocaleString()} Gold**`,
@@ -115,7 +115,7 @@ function buildMarketValueEmbed(report: CharacterMarketValueReport): EmbedBuilder
             ? "Black Market"
             : "Market";
       const sec = Math.floor(s.soldAt / 1000);
-      return `• **${s.priceGold.toLocaleString()} Gold** · #${s.printNumber} · ${s.stars}★ · ${tag} · <t:${sec}:R>`;
+      return `• **${s.priceGold.toLocaleString()}g** · #${s.printNumber} · ${s.stars}★ · ${tag} · <t:${sec}:R>`;
     });
     lines.push(...recentLines);
   } else {
@@ -125,12 +125,12 @@ function buildMarketValueEmbed(report: CharacterMarketValueReport): EmbedBuilder
   const liveParts: string[] = [];
   if (report.activeMarketCount > 0 && report.lowestMarketAskGold != null) {
     liveParts.push(
-      `Market: **${report.activeMarketCount}** listed from **${report.lowestMarketAskGold.toLocaleString()} Gold**`
+      `Market: **${report.activeMarketCount}** from **${report.lowestMarketAskGold.toLocaleString()} Gold**`
     );
   }
   if (report.activeAuctionCount > 0 && report.highestAuctionBidGold != null) {
     liveParts.push(
-      `Auctions: **${report.activeAuctionCount}** live (top **${report.highestAuctionBidGold.toLocaleString()} Gold**)`
+      `Auctions: **${report.activeAuctionCount}** (top **${report.highestAuctionBidGold.toLocaleString()} Gold**)`
     );
   }
   if (liveParts.length > 0) {
@@ -140,10 +140,7 @@ function buildMarketValueEmbed(report: CharacterMarketValueReport): EmbedBuilder
   return new EmbedBuilder()
     .setColor(report.totalSales > 0 ? COLOR_GOLD : COLOR_PRIMARY)
     .setTitle(`${ch.name} · Market Value`)
-    .setDescription(lines.join("\n"))
-    .setFooter({
-      text: "Prices auto-update from completed Marketplace & Auction sales",
-    });
+    .setDescription(lines.join("\n"));
 }
 
 export function handleValueCommand(
@@ -255,15 +252,15 @@ export function handleMostWishlistedCommand(
   const lines = rows.map((r) => {
     const medal =
       r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : r.rank === 3 ? "🥉" : `\`${String(r.rank).padStart(2, " ")}.\``;
-    return `${medal} **${r.character.name}** (*${r.character.series}*) — ♥ **${r.wishlistCount}** · ~**${r.estimatedLowPrintGold.toLocaleString()}g** (#1–#9)`;
+    return `${medal} **${r.character.name}** — ♥ **${r.wishlistCount}** · ~${r.estimatedLowPrintGold.toLocaleString()}g`;
   });
 
   return {
     embed: new EmbedBuilder()
       .setColor(COLOR_GOLD)
-      .setTitle(`Most-Wishlisted Characters (Top ${rows.length})`)
+      .setTitle(`Most Wishlisted (Top ${rows.length})`)
       .setDescription(lines.join("\n"))
-      .setFooter({ text: "Run kvalue <character> for full price breakdown" }),
+      .setFooter({ text: "Use kvalue <character> for full prices" }),
   };
 }
 
@@ -295,9 +292,8 @@ export function handleTransferHistoryCommand(
   return {
     embed: new EmbedBuilder()
       .setColor(COLOR_GOLD)
-      .setTitle("Recent Trade & Gift History")
-      .setDescription(lines.join("\n"))
-      .setFooter({ text: `Showing latest ${entries.length} transfers` }),
+      .setTitle("Trade & Gift History")
+      .setDescription(lines.join("\n")),
   };
 }
 
@@ -328,12 +324,11 @@ function buildWeeklyEventReply(
   const resetSec = Math.floor(snap.week.endsAt / 1000);
 
   const weekendLine = snap.weekend.active
-    ? `**Weekend Boost: LIVE** · **2× Wishlist Luck** & **15% Bonus Glass Star** on \`kd\` · Ends <t:${Math.floor((snap.weekend.endsAt ?? now) / 1000)}:R>`
-    : `**Weekend Boost:** Starts <t:${Math.floor((snap.weekend.nextStartsAt ?? now) / 1000)}:R> (**2× Wishlist Luck** & **Bonus Glass Stars**)`;
+    ? `**Weekend 2×:** LIVE (ends <t:${Math.floor((snap.weekend.endsAt ?? now) / 1000)}:R>)`
+    : `**Weekend 2×:** Starts <t:${Math.floor((snap.weekend.nextStartsAt ?? now) / 1000)}:R>`;
 
   const lines: string[] = [
-    weekendLine,
-    `Week **${snap.week.weekKey}** · Resets <t:${resetSec}:R>`,
+    `${weekendLine} · Resets <t:${resetSec}:R>`,
     "",
   ];
 
@@ -341,70 +336,71 @@ function buildWeeklyEventReply(
   const p2 = WEEKLY_PRIZE_TIERS[1];
   const p3 = WEEKLY_PRIZE_TIERS[2];
 
+  let footerRank = `Week ${snap.week.weekKey} · Auto payout Monday`;
+
   if (tab === "drops") {
-    lines.push("**Weekly Top Droppers**");
+    lines.push("**Top Droppers**");
     if (snap.dropTop.length === 0) {
-      lines.push("No drops recorded yet this week. Run `kd` to take #1!");
+      lines.push("No drops yet this week.");
     } else {
       for (const row of snap.dropTop) {
-        lines.push(
-          `**#${row.rank}** ${formatUserLabel(row.userId)} — **${row.score.toLocaleString()}** drops`
-        );
+        const unit = row.score === 1 ? "drop" : "drops";
+        lines.push(`**#${row.rank}** ${formatUserLabel(row.userId)} — **${row.score.toLocaleString()}** ${unit}`);
       }
     }
-    const yourPos =
-      snap.userDropRank != null
-        ? `Your Rank: **#${snap.userDropRank}** (**${snap.userDrops}** drops)`
-        : "Your Rank: Unranked (**0** drops)";
     lines.push(
       "",
-      yourPos,
-      `Prizes: **#1** ${p1.gold.toLocaleString()}g · ${p1.tickets}t · ${p1.glassStars} Glass Stars + *${p1.titleDrops}* · **#2** ${p2.gold}g · ${p2.tickets}t · ${p2.glassStars} Glass Star · **#3** ${p3.gold}g · ${p3.tickets}t`
+      "**Prizes**",
+      `🥇 **1st** — ${p1.gold.toLocaleString()} Gold · ${p1.tickets} Tickets · ${p1.glassStars} Glass Stars · *${p1.titleDrops}*`,
+      `🥈 **2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.tickets} Tickets · ${p2.glassStars} Glass Star`,
+      `🥉 **3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.tickets} Ticket`
     );
+    const dropUnit = snap.userDrops === 1 ? "drop" : "drops";
+    footerRank =
+      snap.userDropRank != null
+        ? `Your Rank: #${snap.userDropRank} (${snap.userDrops} ${dropUnit}) · Auto payout Monday`
+        : `Your Rank: Unranked (0 drops) · Auto payout Monday`;
   } else if (tab === "duels") {
-    lines.push("**Weekly Top Duellists**");
+    lines.push("**Top Duellists**");
     if (snap.duelTop.length === 0) {
-      lines.push("No duel wins recorded yet this week. Run `kduel` to take #1!");
+      lines.push("No duel wins yet this week.");
     } else {
       for (const row of snap.duelTop) {
-        lines.push(
-          `**#${row.rank}** ${formatUserLabel(row.userId)} — **${row.score.toLocaleString()}** wins`
-        );
+        const unit = row.score === 1 ? "win" : "wins";
+        lines.push(`**#${row.rank}** ${formatUserLabel(row.userId)} — **${row.score.toLocaleString()}** ${unit}`);
       }
     }
-    const yourPos =
-      snap.userDuelRank != null
-        ? `Your Rank: **#${snap.userDuelRank}** (**${snap.userDuelWins}** wins)`
-        : "Your Rank: Unranked (**0** wins)";
     lines.push(
       "",
-      yourPos,
-      `Prizes: **#1** ${p1.gold.toLocaleString()}g · ${p1.tickets}t · ${p1.glassStars} Glass Stars + *${p1.titleDuels}* · **#2** ${p2.gold}g · ${p2.tickets}t · ${p2.glassStars} Glass Star · **#3** ${p3.gold}g · ${p3.tickets}t`
+      "**Prizes**",
+      `🥇 **1st** — ${p1.gold.toLocaleString()} Gold · ${p1.tickets} Tickets · ${p1.glassStars} Glass Stars · *${p1.titleDuels}*`,
+      `🥈 **2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.tickets} Tickets · ${p2.glassStars} Glass Star`,
+      `🥉 **3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.tickets} Ticket`
     );
+    const winUnit = snap.userDuelWins === 1 ? "win" : "wins";
+    footerRank =
+      snap.userDuelRank != null
+        ? `Your Rank: #${snap.userDuelRank} (${snap.userDuelWins} ${winUnit}) · Auto payout Monday`
+        : `Your Rank: Unranked (0 wins) · Auto payout Monday`;
   } else {
     if (!snap.lastSettledWeekKey || snap.lastWeekAwards.length === 0) {
-      lines.push(
-        "**Previous Week Champions**",
-        "No weeks have finished yet — current week prizes distribute automatically on Monday 00:00 UTC."
-      );
+      lines.push("**Last Week Winners**", "No completed weeks yet.");
     } else {
-      lines.push(`**Champions · ${snap.lastSettledWeekKey}**`);
+      lines.push(`**Winners · ${snap.lastSettledWeekKey}**`);
       const dropWinners = snap.lastWeekAwards.filter((a) => a.category === "drops");
       const duelWinners = snap.lastWeekAwards.filter((a) => a.category === "duels");
       if (dropWinners.length > 0) {
         lines.push(
-          "**Drop Race:** " +
-            dropWinners
-              .map((w) => `#${w.rank} ${formatUserLabel(w.userId)} (${w.score})`)
-              .join(" · ")
+          "",
+          "**Drop Race**",
+          ...dropWinners.map((w) => `#${w.rank} ${formatUserLabel(w.userId)} — **${w.score}**`)
         );
       }
       if (duelWinners.length > 0) {
         lines.push(
-          "**Duel Race:** " +
-            duelWinners
-              .map((w) => `#${w.rank} ${formatUserLabel(w.userId)} (${w.score})`)
-              .join(" · ")
+          "",
+          "**Duel Race**",
+          ...duelWinners.map((w) => `#${w.rank} ${formatUserLabel(w.userId)} — **${w.score}**`)
         );
       }
     }
@@ -440,15 +436,18 @@ function buildWeeklyEventReply(
     });
   }
 
+  const title =
+    tab === "duels"
+      ? "Weekly Events · Duel Race"
+      : tab === "winners"
+        ? "Weekly Events · Winners"
+        : "Weekly Events · Drop Race";
+
   const embed = new EmbedBuilder()
     .setColor(snap.weekend.active ? COLOR_MINT : COLOR_GOLD)
-    .setTitle("KAGERA Weekly Events & Weekend Boosts")
+    .setTitle(title)
     .setDescription(lines.join("\n"))
-    .setFooter({
-      text: snap.userEventTitle
-        ? `Your Event Title: ${snap.userEventTitle} · Prizes pay out automatically every Monday`
-        : "Prizes pay out automatically every Monday 00:00 UTC",
-    });
+    .setFooter({ text: footerRank });
 
   return { embed, buttons };
 }

@@ -264,16 +264,16 @@ export function handleInvitesCommand(
   });
 
   const viewerIdx = ranked.findIndex((r) => r.userId === viewerUserId);
-  const viewerLine =
+  const viewerFooter =
     viewerIdx >= 0
-      ? `Your Rank: **#${viewerIdx + 1}** (**${ranked[viewerIdx].liveTotal}** invites)`
-      : "Your Rank: **0** invites";
+      ? `Your Rank: #${viewerIdx + 1} (${ranked[viewerIdx].liveTotal} invites)`
+      : "Your Rank: 0 invites";
 
   return {
     embed: new EmbedBuilder()
       .setColor(0xe6c267)
-      .setTitle("Server Invite Leaderboard")
-      .setDescription(`${topLines.join("\n")}\n\n${viewerLine}`)
-      .setFooter({ text: "Rejoins are ignored · Accounts <7 days old are flagged" }),
+      .setTitle("Invite Leaderboard")
+      .setDescription(topLines.join("\n"))
+      .setFooter({ text: viewerFooter }),
   };
 }
