@@ -187,9 +187,11 @@ export async function renderVisitDossierPng(options: RenderVisitDossierOptions):
 }
 
 // ===========================================================================
-// 2. ANIMATED ARCADE FIGHTING-GAME DUEL GIF (960 × 540 · 16:9 WIDESCREEN)
-//    100% crisp hand-coded 2D vector fighting-game stage, angled HUD,
-//    trailing chip-damage HP bars, overdrive meters, lunges, slash VFX & K.O.!
+// 2. NEO-POP COMIC-GRAPHIC ARCADE DUEL VFX (960 × 540 · 16:9 WIDESCREEN)
+//    100% hand-coded crisp vector art inspired by Persona / ZZZ / Japanese
+//    neo-pop action posters: crimson & acid-yellow sunbursts, Ben-Day halftone
+//    screens, kinetic black ink-whip arcs, comic impact clouds, razor shards,
+//    hazard tape accents, starburst "BANG!! / K.O.!!" stamps & play-once swap!
 // ===========================================================================
 
 export interface RenderDuelGifOptions {
@@ -209,130 +211,562 @@ export interface DuelRecapMediaResult {
   totalDurationMs: number;
 }
 
+const POP = {
+  ink: "#09090D",
+  white: "#FFFFFF",
+  crimson: "#E8192C",
+  crimsonDark: "#9E0D1B",
+  yellow: "#FFE600",
+  amber: "#FFB800",
+  cyan: "#00D8FF",
+  cobalt: "#1652F0",
+  mint: "#2EF2B8",
+  slateBg: "#12131B",
+  slateMid: "#1B1E2B",
+} as const;
+
+function drawSunburstRays(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  rayCount: number,
+  radius: number,
+  colorA: string,
+  colorB: string,
+  rotationOffset = 0
+): void {
+  ctx.save();
+  const step = (Math.PI * 2) / rayCount;
+  for (let i = 0; i < rayCount; i++) {
+    const a0 = rotationOffset + i * step;
+    const a1 = a0 + step * 0.52;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius);
+    ctx.lineTo(cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? colorA : colorB;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHalftoneBurst(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  maxR: number,
+  color: string,
+  spacing = 14,
+  maxDotR = 4.4
+): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  const startX = Math.floor((cx - maxR) / spacing) * spacing;
+  const endX = Math.ceil((cx + maxR) / spacing) * spacing;
+  const startY = Math.floor((cy - maxR) / spacing) * spacing;
+  const endY = Math.ceil((cy + maxR) / spacing) * spacing;
+  for (let y = startY; y <= endY; y += spacing) {
+    const rowShift = ((Math.round(y / spacing) & 1) === 1 ? spacing * 0.5 : 0);
+    for (let x = startX; x <= endX; x += spacing) {
+      const px = x + rowShift;
+      const dist = Math.hypot(px - cx, y - cy);
+      if (dist > maxR) continue;
+      const t = 1 - dist / maxR;
+      const r = maxDotR * (0.22 + 0.78 * t);
+      if (r < 1.1) continue;
+      ctx.beginPath();
+      ctx.arc(px, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawHazardStripeBar(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  colorA: string,
+  colorB: string,
+  stripeW = 14
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.fillStyle = colorA;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = colorB;
+  for (let sx = x - h; sx < x + w + h; sx += stripeW * 2) {
+    ctx.beginPath();
+    ctx.moveTo(sx, y + h);
+    ctx.lineTo(sx + stripeW, y + h);
+    ctx.lineTo(sx + stripeW + h, y);
+    ctx.lineTo(sx + h, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawBarcodeStamp(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+  label: string
+): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  const bars = [2, 1, 3, 1, 2, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 2, 3, 1, 2, 1];
+  const totalUnits = bars.reduce((a, b) => a + b, 0) + bars.length;
+  const unitW = w / totalUnits;
+  let curX = x;
+  for (let i = 0; i < bars.length; i++) {
+    const bw = bars[i] * unitW;
+    ctx.fillRect(curX, y, bw, h);
+    curX += bw + unitW;
+  }
+  ctx.font = `800 9px ${EDITORIAL_FONTS.mono}`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "top";
+  ctx.fillText(label, x + w, y + h + 3);
+  ctx.restore();
+}
+
+function drawComicStarburst(
+  ctx: SKRSContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  points: number,
+  fill: string,
+  stroke: string = POP.ink,
+  strokeWidth = 5,
+  rotation = 0,
+  scaleX = 1.38
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scaleX, 1);
+  ctx.rotate(rotation);
+
+  const tracePoly = (ox: number, oy: number) => {
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const ang = (i * Math.PI) / points;
+      const jitter = i % 4 === 0 ? 1.12 : i % 2 === 0 ? 0.94 : 1;
+      const r = (i % 2 === 0 ? outerR : innerR) * jitter;
+      const px = ox + Math.cos(ang) * r;
+      const py = oy + Math.sin(ang) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  // Solid ink offset drop shadow
+  tracePoly(5, 6);
+  ctx.fillStyle = POP.ink;
+  ctx.fill();
+
+  // Main jagged comic starburst
+  tracePoly(0, 0);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineJoin = "miter";
+  ctx.miterLimit = 3;
+  ctx.lineWidth = strokeWidth;
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawComicCloudPuff(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  scale = 1,
+  flip = false
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(flip ? -scale : scale, scale);
+
+  // Stylized graphic kumo cloud silhouette (bold ink outline, stark white fill)
+  const drawShape = () => {
+    ctx.beginPath();
+    ctx.moveTo(-34, 14);
+    ctx.bezierCurveTo(-46, 12, -46, -8, -30, -10);
+    ctx.bezierCurveTo(-28, -28, -4, -32, 6, -18);
+    ctx.bezierCurveTo(18, -32, 42, -22, 38, -4);
+    ctx.bezierCurveTo(52, 0, 50, 18, 34, 18);
+    ctx.lineTo(-28, 18);
+    ctx.closePath();
+  };
+
+  // Hard ink shadow
+  ctx.save();
+  ctx.translate(4, 4);
+  drawShape();
+  ctx.fillStyle = POP.ink;
+  ctx.fill();
+  ctx.restore();
+
+  drawShape();
+  ctx.fillStyle = POP.white;
+  ctx.fill();
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = POP.ink;
+  ctx.stroke();
+
+  // Japanese cloud inner swirl accent
+  ctx.beginPath();
+  ctx.arc(6, 0, 8, Math.PI * 0.15, Math.PI * 1.45);
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = POP.ink;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(-16, 4, 5.5, Math.PI * 0.9, Math.PI * 2.15);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawKineticInkWhip(
+  ctx: SKRSContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  arcLift: number,
+  accentColor: string
+): void {
+  ctx.save();
+  const mx = (x0 + x1) / 2;
+  const my = (y0 + y1) / 2 + arcLift;
+
+  // Bright neo-pop outer trail
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.quadraticCurveTo(mx, my - 10, x1, y1);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 10;
+  ctx.lineCap = "round";
+  ctx.stroke();
+
+  // Sweeping razor-black calligraphic whip line (reference signature!)
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 + 2);
+  ctx.quadraticCurveTo(mx, my + 4, x1, y1);
+  ctx.strokeStyle = POP.ink;
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = "round";
+  ctx.stroke();
+
+  // Secondary parallel hair-whip loop
+  ctx.beginPath();
+  ctx.moveTo(x0 + 18, y0 - 16);
+  ctx.quadraticCurveTo(mx + 14, my - 34, x1 - 12, y1 + 12);
+  ctx.strokeStyle = POP.ink;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawRazorPanelRibbon(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  slant: number,
+  fill: string,
+  borderColor: string = POP.ink,
+  borderWidth = 4.5
+): void {
+  ctx.save();
+  const trace = (ox: number, oy: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + ox + slant, y + oy);
+    ctx.lineTo(x + ox + w + slant, y + oy);
+    ctx.lineTo(x + ox + w, y + oy + h);
+    ctx.lineTo(x + ox, y + oy + h);
+    ctx.closePath();
+  };
+  trace(6, 7);
+  ctx.fillStyle = POP.ink;
+  ctx.fill();
+
+  trace(0, 0);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = borderWidth;
+  ctx.strokeStyle = borderColor;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawArcadeArenaStage(
   ctx: SKRSContext2D,
   W: number,
   H: number,
-  options: { shakeX: number; shakeY: number; flashAlpha: number; impactSide: "A" | "B" | null }
+  options: {
+    shakeX: number;
+    shakeY: number;
+    flashAlpha: number;
+    impactSide: "A" | "B" | null;
+    mode?: "standoff" | "clash" | "impact" | "heavy" | "victory" | "defeat";
+    accentColor?: string;
+    seed?: number;
+  }
 ): void {
   const { shakeX, shakeY, flashAlpha, impactSide } = options;
+  const mode = options.mode ?? "standoff";
+  const accent = options.accentColor ?? POP.yellow;
+  const seed = options.seed ?? 0;
 
   ctx.save();
-  // Base dark stadium sky
-  const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, "#0A0D14");
-  sky.addColorStop(0.54, "#131926");
-  sky.addColorStop(0.62, "#1A141B");
-  sky.addColorStop(1, "#0B0D12");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, W, H);
-
   ctx.translate(shakeX, shakeY);
 
-  const horizonY = 332;
+  if (mode === "clash") {
+    // High-energy diagonal split-screen (Cobalt/Cyan Left vs Crimson Right + Acid Yellow center flare!)
+    ctx.fillStyle = POP.crimson;
+    ctx.fillRect(-30, -30, W + 60, H + 60);
 
-  // Crisp architectural arena skyline silhouettes (pillars & roof trusses — pure geometry)
-  ctx.fillStyle = "#0F131D";
-  // Far symmetric colonnade pillars
-  const pillarXs = [64, 154, 248, 712, 806, 900];
-  for (const px of pillarXs) {
-    ctx.fillRect(px - 18, 92, 36, horizonY - 92);
-    ctx.fillStyle = "#1B2233";
-    ctx.fillRect(px - 22, 88, 44, 10);
-    ctx.fillStyle = "#0F131D";
-  }
-  // Center arched stadium gate silhouette
-  ctx.fillStyle = "#101520";
-  ctx.fillRect(356, 118, 248, horizonY - 118);
-  ctx.fillStyle = "#0A0D14";
-  ctx.fillRect(396, 152, 168, horizonY - 152);
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.22)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(396, 152, 168, horizonY - 152);
-
-  // Subtle diagonal stadium spotlight beams
-  const beamLeft = ctx.createLinearGradient(160, 70, 310, horizonY + 80);
-  beamLeft.addColorStop(0, "rgba(68, 178, 255, 0.14)");
-  beamLeft.addColorStop(1, "rgba(68, 178, 255, 0)");
-  ctx.fillStyle = beamLeft;
-  ctx.beginPath();
-  ctx.moveTo(80, 0);
-  ctx.lineTo(250, 0);
-  ctx.lineTo(390, H);
-  ctx.lineTo(130, H);
-  ctx.closePath();
-  ctx.fill();
-
-  const beamRight = ctx.createLinearGradient(W - 160, 70, W - 310, horizonY + 80);
-  beamRight.addColorStop(0, "rgba(230, 62, 68, 0.16)");
-  beamRight.addColorStop(1, "rgba(230, 62, 68, 0)");
-  ctx.fillStyle = beamRight;
-  ctx.beginPath();
-  ctx.moveTo(W - 80, 0);
-  ctx.lineTo(W - 250, 0);
-  ctx.lineTo(W - 390, H);
-  ctx.lineTo(W - 130, H);
-  ctx.closePath();
-  ctx.fill();
-
-  // Perspective fighting-game arena floor
-  const floorGrad = ctx.createLinearGradient(0, horizonY, 0, H);
-  floorGrad.addColorStop(0, "#1A1E2A");
-  floorGrad.addColorStop(0.4, "#12151E");
-  floorGrad.addColorStop(1, "#090B10");
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(-20, horizonY, W + 40, H - horizonY + 20);
-
-  // Horizon steel trim line
-  ctx.fillStyle = "rgba(230, 194, 103, 0.45)";
-  ctx.fillRect(-20, horizonY, W + 40, 2);
-
-  // Perspective radial tile lines
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-  ctx.lineWidth = 1.25;
-  const vanishX = W / 2;
-  const vanishY = horizonY - 120;
-  for (let i = -8; i <= 8; i++) {
-    const bottomX = vanishX + i * 115;
+    // Left electric cobalt diagonal slash
+    ctx.fillStyle = POP.cobalt;
     ctx.beginPath();
-    ctx.moveTo(vanishX + i * 38, horizonY);
-    ctx.lineTo(bottomX, H + 20);
-    ctx.stroke();
-  }
-  // Horizontal perspective depth lines
-  const depthYs = [354, 384, 424, 476];
-  for (const dy of depthYs) {
+    ctx.moveTo(-30, -30);
+    ctx.lineTo(W * 0.56, -30);
+    ctx.lineTo(W * 0.42, H + 30);
+    ctx.lineTo(-30, H + 30);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunburst rays radiating from clash center
+    drawSunburstRays(
+      ctx,
+      W / 2,
+      H * 0.48,
+      20,
+      700,
+      "rgba(255, 230, 0, 0.24)",
+      "rgba(9, 9, 13, 0.16)",
+      0.15
+    );
+
+    // Diagonal lightning divider bar
+    ctx.fillStyle = POP.yellow;
     ctx.beginPath();
-    ctx.moveTo(-20, dy);
-    ctx.lineTo(W + 20, dy);
+    ctx.moveTo(W * 0.56 - 14, -30);
+    ctx.lineTo(W * 0.56 + 18, -30);
+    ctx.lineTo(W * 0.42 + 18, H + 30);
+    ctx.lineTo(W * 0.42 - 14, H + 30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = POP.ink;
     ctx.stroke();
+
+    // Pop-art Ben-Day halftone patches on both flanks
+    drawHalftoneBurst(ctx, 130, 260, 170, "rgba(0, 216, 255, 0.34)", 14, 4.4);
+    drawHalftoneBurst(ctx, W - 130, 260, 170, "rgba(255, 230, 0, 0.34)", 14, 4.4);
+  } else if (mode === "heavy" || mode === "impact") {
+    // EXPLOSIVE "BANG BANG BANG!" NEO-POP ACTION STAGE!
+    const isHeavy = mode === "heavy";
+    ctx.fillStyle = isHeavy ? POP.crimson : "#161824";
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+
+    const focalX = impactSide === "B" ? 685 : impactSide === "A" ? 275 : W / 2;
+    const focalY = 268;
+
+    // Alternating bold sunburst wedges erupting from impact point
+    drawSunburstRays(
+      ctx,
+      focalX,
+      focalY,
+      24,
+      920,
+      isHeavy ? "rgba(255, 230, 0, 0.42)" : "rgba(232, 25, 44, 0.32)",
+      isHeavy ? "rgba(9, 9, 13, 0.24)" : "rgba(0, 216, 255, 0.12)",
+      seed * 0.18
+    );
+
+    // Dramatic angled graphic shard panels (just like the reference's stark white/yellow/blue geometric cuts!)
+    ctx.save();
+    ctx.fillStyle = POP.ink;
+    ctx.beginPath();
+    ctx.moveTo(-20, H - 156);
+    ctx.lineTo(W + 20, H - 196);
+    ctx.lineTo(W + 20, H + 30);
+    ctx.lineTo(-20, H + 30);
+    ctx.closePath();
+    ctx.fill();
+
+    // Accent diagonal laser cut line across background
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(-20, H - 160);
+    ctx.lineTo(W + 20, H - 200);
+    ctx.lineTo(W + 20, H - 188);
+    ctx.lineTo(-20, H - 148);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = POP.ink;
+    ctx.stroke();
+
+    // Secondary bright cobalt/cyan geometric shard behind attacker
+    const shardX = impactSide === "B" ? 70 : W - 290;
+    ctx.fillStyle = impactSide === "B" ? POP.cobalt : POP.crimsonDark;
+    ctx.beginPath();
+    ctx.moveTo(shardX, 95);
+    ctx.lineTo(shardX + 230, 128);
+    ctx.lineTo(shardX + 185, 405);
+    ctx.lineTo(shardX - 24, 375);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = POP.ink;
+    ctx.stroke();
+    ctx.restore();
+
+    // Pop-art halftone burst around impact focal point
+    drawHalftoneBurst(
+      ctx,
+      focalX,
+      focalY,
+      210,
+      isHeavy ? "rgba(255, 255, 255, 0.28)" : "rgba(255, 230, 0, 0.24)",
+      14,
+      4.5
+    );
+  } else if (mode === "victory" || mode === "defeat") {
+    // High-impact Neo-Pop Poster Finale!
+    const isDefeat = mode === "defeat";
+    ctx.fillStyle = isDefeat ? "#130B10" : POP.crimson;
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+
+    drawSunburstRays(
+      ctx,
+      W / 2,
+      H * 0.48,
+      26,
+      820,
+      isDefeat ? "rgba(232, 25, 44, 0.42)" : "rgba(255, 230, 0, 0.44)",
+      isDefeat ? "rgba(9, 9, 13, 0.55)" : "rgba(158, 13, 27, 0.35)",
+      0.08
+    );
+
+    // Graphic diagonal dark floor cut
+    ctx.fillStyle = POP.ink;
+    ctx.beginPath();
+    ctx.moveTo(-20, 366);
+    ctx.lineTo(W + 20, 336);
+    ctx.lineTo(W + 20, H + 20);
+    ctx.lineTo(-20, H + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bold angled comic panel behind winner
+    ctx.save();
+    ctx.fillStyle = isDefeat ? "#2A0A12" : POP.cobalt;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.14, 92);
+    ctx.lineTo(W * 0.86, 76);
+    ctx.lineTo(W * 0.82, 412);
+    ctx.lineTo(W * 0.1, 428);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = POP.ink;
+    ctx.stroke();
+    ctx.restore();
+
+    drawHalftoneBurst(
+      ctx,
+      W / 2,
+      H / 2,
+      290,
+      isDefeat ? "rgba(232, 25, 44, 0.26)" : "rgba(255, 230, 0, 0.26)",
+      15,
+      4.6
+    );
+  } else {
+    // Standoff / Recovery frame — crisp graphic ink-slate with angled Crimson & Cyan comic panels
+    ctx.fillStyle = POP.slateBg;
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+
+    // Left electric blue angled graphic block
+    ctx.fillStyle = "rgba(22, 82, 240, 0.34)";
+    ctx.beginPath();
+    ctx.moveTo(-20, 72);
+    ctx.lineTo(395, 72);
+    ctx.lineTo(315, 344);
+    ctx.lineTo(-20, 344);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = POP.ink;
+    ctx.stroke();
+
+    // Right crimson angled graphic block
+    ctx.fillStyle = "rgba(232, 25, 44, 0.34)";
+    ctx.beginPath();
+    ctx.moveTo(W + 20, 72);
+    ctx.lineTo(W - 395, 72);
+    ctx.lineTo(W - 315, 344);
+    ctx.lineTo(W + 20, 344);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = POP.ink;
+    ctx.stroke();
+
+    // Subtle Ben-Day halftone corner accents
+    drawHalftoneBurst(ctx, 90, 190, 140, "rgba(0, 216, 255, 0.22)", 14, 3.8);
+    drawHalftoneBurst(ctx, W - 90, 190, 140, "rgba(232, 25, 44, 0.24)", 14, 3.8);
+
+    // Crisp perspective arena floor with hazard stripe horizon trim
+    ctx.fillStyle = "#0D0F16";
+    ctx.fillRect(-20, 344, W + 40, H - 324);
+    drawHazardStripeBar(ctx, -20, 340, W + 40, 8, POP.yellow, POP.ink, 16);
+
+    // Perspective vector floor lines
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+    ctx.lineWidth = 1.4;
+    const vanishX = W / 2;
+    for (let i = -7; i <= 7; i++) {
+      ctx.beginPath();
+      ctx.moveTo(vanishX + i * 42, 348);
+      ctx.lineTo(vanishX + i * 124, H + 20);
+      ctx.stroke();
+    }
+    for (const dy of [376, 414, 462]) {
+      ctx.beginPath();
+      ctx.moveTo(-20, dy);
+      ctx.lineTo(W + 20, dy);
+      ctx.stroke();
+    }
   }
 
-  // Center arena battle ring ellipse on floor
-  ctx.save();
-  ctx.strokeStyle = "rgba(230, 194, 103, 0.28)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.ellipse(W / 2, 412, 240, 42, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = "rgba(217, 45, 52, 0.28)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.ellipse(W / 2, 412, 168, 28, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-
-  // Impact speed-lines on heavy strike frames
+  // Manga impact speed-lines radiating inward on attack frames
   if (impactSide) {
     ctx.save();
-    const focalX = impactSide === "B" ? 685 : 275;
-    const focalY = 278;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    for (let i = 0; i < 28; i++) {
-      const ang = (i / 28) * Math.PI * 2;
-      const r1 = 155 + (i % 3) * 28;
-      const r2 = 540;
-      ctx.lineWidth = i % 2 === 0 ? 2.5 : 1.2;
+    const focalX = impactSide === "B" ? 680 : 280;
+    const focalY = 272;
+    for (let i = 0; i < 34; i++) {
+      const ang = (i / 34) * Math.PI * 2 + seed * 0.07;
+      const r1 = 152 + (i % 3) * 26;
+      const r2 = 620;
+      ctx.strokeStyle = i % 3 === 0 ? "rgba(255, 255, 255, 0.38)" : "rgba(9, 9, 13, 0.45)";
+      ctx.lineWidth = i % 2 === 0 ? 3.2 : 1.5;
       ctx.beginPath();
       ctx.moveTo(focalX + Math.cos(ang) * r1, focalY + Math.sin(ang) * r1);
       ctx.lineTo(focalX + Math.cos(ang) * r2, focalY + Math.sin(ang) * r2);
@@ -344,7 +778,7 @@ function drawArcadeArenaStage(
   ctx.restore();
 
   if (flashAlpha > 0) {
-    ctx.fillStyle = `rgba(255, 248, 232, ${flashAlpha})`;
+    ctx.fillStyle = `rgba(255, 248, 224, ${flashAlpha})`;
     ctx.fillRect(0, 0, W, H);
   }
 }
@@ -362,28 +796,33 @@ function drawSkewedBar(
   fillColors: [string, string],
   chipColor: string
 ): void {
-  const buildPath = (bx: number, bw: number) => {
+  const buildPath = (bx: number, bw: number, ox = 0, oy = 0) => {
     ctx.beginPath();
-    ctx.moveTo(bx + skew, y);
-    ctx.lineTo(bx + bw + skew, y);
-    ctx.lineTo(bx + bw, y + h);
-    ctx.lineTo(bx, y + h);
+    ctx.moveTo(bx + ox + skew, y + oy);
+    ctx.lineTo(bx + ox + bw + skew, y + oy);
+    ctx.lineTo(bx + ox + bw, y + oy + h);
+    ctx.lineTo(bx + ox, y + oy + h);
     ctx.closePath();
   };
 
-  // Outer bold ink casing
   ctx.save();
-  buildPath(x, w);
-  ctx.fillStyle = "#090B10";
+  // Hard comic ink drop-shadow
+  buildPath(x, w, 4, 4);
+  ctx.fillStyle = POP.ink;
   ctx.fill();
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = "#E8EEF8";
+
+  // Outer bold ink + stark white comic casing
+  buildPath(x, w);
+  ctx.fillStyle = POP.ink;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = POP.white;
   ctx.stroke();
 
   // Clip interior
   ctx.clip();
-  ctx.fillStyle = "#1D2230";
-  ctx.fillRect(x - 16, y, w + 32, h);
+  ctx.fillStyle = "#181B26";
+  ctx.fillRect(x - 18, y, w + 36, h);
 
   const clampedFill = Math.max(0, Math.min(1, fillPct));
   const clampedChip = Math.max(clampedFill, Math.min(1, chipPct));
@@ -402,7 +841,7 @@ function drawSkewedBar(
     ctx.fill();
   };
 
-  // Red trailing chip-damage bar
+  // Hot crimson trailing chip-damage bar
   if (clampedChip > clampedFill) {
     drawSegment(clampedChip, chipColor);
   }
@@ -414,7 +853,7 @@ function drawSkewedBar(
   drawSegment(clampedFill, grad);
 
   // Sharp top specular highlight bar (authentic arcade gloss)
-  ctx.fillStyle = "rgba(255, 255, 255, 0.26)";
+  ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
   ctx.fillRect(x - 10, y + 2, w + 20, 4);
   ctx.restore();
 }
@@ -430,26 +869,34 @@ function drawPortraitBadge(
   mirror: boolean
 ): void {
   ctx.save();
-  // Chamfered portrait frame
   const cut = 12;
-  ctx.beginPath();
-  if (!mirror) {
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + size - cut, y);
-    ctx.lineTo(x + size, y + cut);
-    ctx.lineTo(x + size, y + size);
-    ctx.lineTo(x + cut, y + size);
-    ctx.lineTo(x, y + size - cut);
-  } else {
-    ctx.moveTo(x + cut, y);
-    ctx.lineTo(x + size, y);
-    ctx.lineTo(x + size, y + size - cut);
-    ctx.lineTo(x + size - cut, y + size);
-    ctx.lineTo(x, y + size);
-    ctx.lineTo(x, y + cut);
-  }
-  ctx.closePath();
-  ctx.fillStyle = "#111520";
+  const trace = (ox = 0, oy = 0) => {
+    ctx.beginPath();
+    if (!mirror) {
+      ctx.moveTo(x + ox, y + oy);
+      ctx.lineTo(x + ox + size - cut, y + oy);
+      ctx.lineTo(x + ox + size, y + oy + cut);
+      ctx.lineTo(x + ox + size, y + oy + size);
+      ctx.lineTo(x + ox + cut, y + oy + size);
+      ctx.lineTo(x + ox, y + oy + size - cut);
+    } else {
+      ctx.moveTo(x + ox + cut, y + oy);
+      ctx.lineTo(x + ox + size, y + oy);
+      ctx.lineTo(x + ox + size, y + oy + size - cut);
+      ctx.lineTo(x + ox + size - cut, y + oy + size);
+      ctx.lineTo(x + ox, y + oy + size);
+      ctx.lineTo(x + ox, y + oy + cut);
+    }
+    ctx.closePath();
+  };
+
+  // Hard comic ink shadow
+  trace(4, 4);
+  ctx.fillStyle = POP.ink;
+  ctx.fill();
+
+  trace();
+  ctx.fillStyle = POP.ink;
   ctx.fill();
 
   ctx.save();
@@ -462,7 +909,7 @@ function drawPortraitBadge(
   } else {
     ctx.fillStyle = "#22293A";
     ctx.fillRect(x, y, size, size);
-    ctx.fillStyle = "#F5EAD6";
+    ctx.fillStyle = POP.yellow;
     ctx.font = `900 32px ${EDITORIAL_FONTS.display}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -470,10 +917,11 @@ function drawPortraitBadge(
   }
   ctx.restore();
 
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = "#080A0F";
+  trace();
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = POP.ink;
   ctx.stroke();
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.strokeStyle = borderColor;
   ctx.stroke();
   ctx.restore();
@@ -506,13 +954,13 @@ function drawOutlinedArcadeText(
 
   const sh = options.shadowOffset ?? 4;
   if (sh > 0) {
-    ctx.fillStyle = "#06080C";
+    ctx.fillStyle = POP.ink;
     ctx.fillText(text, sh, sh, options.maxWidth);
   }
   ctx.lineJoin = "round";
   ctx.miterLimit = 2;
   ctx.lineWidth = options.strokeWidth ?? 6;
-  ctx.strokeStyle = options.stroke ?? "#06080C";
+  ctx.strokeStyle = options.stroke ?? POP.ink;
   ctx.strokeText(text, 0, 0, options.maxWidth);
   ctx.fillStyle = options.fill;
   ctx.fillText(text, 0, 0, options.maxWidth);
@@ -527,44 +975,60 @@ function drawStrikeSlashVfx(
 ): void {
   const dir = options.fromLeft ? 1 : -1;
   const primary = options.isKo
-    ? "#FF2D43"
+    ? POP.crimson
     : options.isTechnique
-      ? "#3CE6FF"
+      ? POP.cyan
       : options.isCrit
-        ? "#FFD23F"
-        : "#FF5252";
-  const secondary = options.isTechnique ? "#E0FBFF" : "#FFF8DF";
+        ? POP.yellow
+        : "#FF3B4E";
+  const secondary = options.isTechnique ? "#E6FCFF" : POP.white;
 
   ctx.save();
   ctx.translate(targetX, targetY);
 
+  // Outer jagged comic impact flash behind blades
+  if (options.isCrit || options.isTechnique || options.isKo) {
+    drawComicStarburst(
+      ctx,
+      0,
+      0,
+      options.isKo ? 92 : 76,
+      options.isKo ? 40 : 32,
+      10,
+      options.isTechnique ? POP.cyan : POP.yellow,
+      POP.ink,
+      4.5,
+      dir * 0.2,
+      1.15
+    );
+  }
+
   // Crisp cel-shaded multi-slash crescent blades
-  const slashAngles = options.isCrit || options.isKo ? [-0.62, 0.25, -0.18] : [-0.48, 0.14];
+  const slashAngles = options.isCrit || options.isKo ? [-0.66, 0.28, -0.18] : [-0.52, 0.16];
   for (let i = 0; i < slashAngles.length; i++) {
     ctx.save();
     ctx.rotate(slashAngles[i] * dir);
-    const len = (options.isKo ? 185 : options.isCrit ? 165 : 135) - i * 18;
-    const thick = (options.isKo ? 20 : 14) - i * 3;
+    const len = (options.isKo ? 205 : options.isCrit ? 182 : 148) - i * 18;
+    const thick = (options.isKo ? 22 : 16) - i * 3;
 
-    // Dark ink outline for comic crispness
     ctx.beginPath();
     ctx.moveTo(-len, 0);
     ctx.quadraticCurveTo(0, -thick, len, 0);
-    ctx.quadraticCurveTo(0, thick * 0.42, -len, 0);
+    ctx.quadraticCurveTo(0, thick * 0.44, -len, 0);
     ctx.closePath();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = "#080A0F";
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = POP.ink;
     ctx.stroke();
     ctx.fillStyle = i === 0 ? primary : secondary;
     ctx.fill();
     ctx.restore();
   }
 
-  // Sharp 4-point impact starburst at strike core
-  const starR = options.isKo ? 56 : options.isCrit ? 46 : 34;
+  // Sharp 4-point impact starburst core
+  const starR = options.isKo ? 62 : options.isCrit ? 50 : 38;
   ctx.beginPath();
   for (let i = 0; i < 8; i++) {
-    const r = i % 2 === 0 ? starR : starR * 0.26;
+    const r = i % 2 === 0 ? starR : starR * 0.24;
     const a = (i * Math.PI) / 4;
     const px = Math.cos(a) * r;
     const py = Math.sin(a) * r;
@@ -572,30 +1036,30 @@ function drawStrikeSlashVfx(
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = "#080A0F";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = POP.ink;
   ctx.stroke();
   ctx.fillStyle = secondary;
   ctx.fill();
 
-  // Sharp geometric debris sparks flying outward
-  const sparkCount = options.isCrit || options.isKo ? 10 : 6;
+  // Sharp comic debris shards flying outward
+  const sparkCount = options.isCrit || options.isKo ? 12 : 7;
   for (let i = 0; i < sparkCount; i++) {
-    const ang = ((i / sparkCount) * Math.PI * 1.4 - 0.7) * dir + (dir < 0 ? Math.PI : 0);
-    const dist = 54 + (i % 3) * 32;
+    const ang = ((i / sparkCount) * Math.PI * 1.5 - 0.75) * dir + (dir < 0 ? Math.PI : 0);
+    const dist = 60 + (i % 3) * 36;
     const sx = Math.cos(ang) * dist;
     const sy = Math.sin(ang) * dist;
     ctx.save();
     ctx.translate(sx, sy);
     ctx.rotate(ang);
-    ctx.fillStyle = i % 2 === 0 ? primary : secondary;
-    ctx.strokeStyle = "#080A0F";
-    ctx.lineWidth = 2;
+    ctx.fillStyle = i % 3 === 0 ? POP.yellow : i % 2 === 0 ? primary : secondary;
+    ctx.strokeStyle = POP.ink;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.moveTo(-12, 0);
-    ctx.lineTo(0, -4.5);
-    ctx.lineTo(14, 0);
-    ctx.lineTo(0, 4.5);
+    ctx.moveTo(-14, 0);
+    ctx.lineTo(0, -5);
+    ctx.lineTo(16, 0);
+    ctx.lineTo(0, 5);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -627,79 +1091,112 @@ function drawTopFightingHud(
     centerHighlight: boolean;
   }
 ): void {
-  // Left & Right Fighter Portrait Boxes
-  drawPortraitBadge(ctx, params.artA, params.nameA[0] ?? "A", 18, 14, 70, "#46C8FF", false);
-  drawPortraitBadge(ctx, params.artB, params.nameB[0] ?? "B", W - 88, 14, 70, "#FF4A5A", true);
+  // Left & Right Chamfered Portrait Badges
+  drawPortraitBadge(ctx, params.artA, params.nameA[0] ?? "A", 18, 14, 70, POP.cyan, false);
+  drawPortraitBadge(ctx, params.artB, params.nameB[0] ?? "B", W - 88, 14, 70, POP.crimson, true);
 
-  // HP Bars draining inward toward the Center Timer Box
-  const barY = 22;
+  // HP Bars draining inward toward the Center Timer Plate
+  const barY = 20;
   const barH = 26;
   const barW = 326;
   const leftBarX = 96;
   const rightBarX = W - 96 - barW;
 
   const colorsA: [string, string] =
-    params.hpPctA <= 0.25 ? ["#FF5B4D", "#C81E2B"] : ["#FFE45E", "#F59E0B"];
+    params.hpPctA <= 0.25 ? ["#FF4D4D", "#C81020"] : [POP.yellow, POP.amber];
   const colorsB: [string, string] =
-    params.hpPctB <= 0.25 ? ["#FF5B4D", "#C81E2B"] : ["#FFE45E", "#F59E0B"];
+    params.hpPctB <= 0.25 ? ["#FF4D4D", "#C81020"] : [POP.yellow, POP.amber];
 
-  drawSkewedBar(ctx, leftBarX, barY, barW, barH, 10, params.hpPctA, params.chipPctA, true, colorsA, "#E11D48");
-  drawSkewedBar(ctx, rightBarX, barY, barW, barH, -10, params.hpPctB, params.chipPctB, false, colorsB, "#E11D48");
+  drawSkewedBar(ctx, leftBarX, barY, barW, barH, 10, params.hpPctA, params.chipPctA, true, colorsA, POP.crimson);
+  drawSkewedBar(ctx, rightBarX, barY, barW, barH, -10, params.hpPctB, params.chipPctB, false, colorsB, POP.crimson);
 
-  // Center Bold Turn / KO Plate
+  // Center Bold Turn / KO Plate (Neo-Pop ink + acid yellow/crimson)
   ctx.save();
   const cx = W / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx - 46, 12);
-  ctx.lineTo(cx + 46, 12);
-  ctx.lineTo(cx + 38, 66);
-  ctx.lineTo(cx - 38, 66);
-  ctx.closePath();
-  ctx.fillStyle = params.centerHighlight ? "#D91B24" : "#0F1420";
+  const tracePlate = (ox = 0, oy = 0) => {
+    ctx.beginPath();
+    ctx.moveTo(cx - 48 + ox, 10 + oy);
+    ctx.lineTo(cx + 48 + ox, 10 + oy);
+    ctx.lineTo(cx + 39 + ox, 66 + oy);
+    ctx.lineTo(cx - 39 + ox, 66 + oy);
+    ctx.closePath();
+  };
+  tracePlate(4, 4);
+  ctx.fillStyle = POP.ink;
   ctx.fill();
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = params.centerHighlight ? "#FFE45E" : "#E8EEF8";
+
+  tracePlate();
+  ctx.fillStyle = params.centerHighlight ? POP.crimson : POP.ink;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = params.centerHighlight ? POP.yellow : POP.white;
   ctx.stroke();
 
-  drawOutlinedArcadeText(ctx, params.centerLabel, cx, 40, {
+  drawOutlinedArcadeText(ctx, params.centerLabel, cx, 39, {
     font: `900 26px ${EDITORIAL_FONTS.display}`,
-    fill: "#FFFFFF",
+    fill: params.centerHighlight ? POP.yellow : POP.white,
     strokeWidth: 5,
     shadowOffset: 2,
   });
   ctx.restore();
 
-  // Slanted Fighter / Player Names below each HP Bar
+  // Slanted High-Contrast Black Nameplate Tags (100% readable on ANY bright pop background!)
+  ctx.save();
+  // Left nameplate tag
+  ctx.fillStyle = POP.ink;
+  ctx.beginPath();
+  ctx.moveTo(leftBarX + 4, 52);
+  ctx.lineTo(leftBarX + 224, 52);
+  ctx.lineTo(leftBarX + 216, 76);
+  ctx.lineTo(leftBarX - 2, 76);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = POP.cyan;
+  ctx.fillRect(leftBarX + 2, 52, 5, 24);
+
+  // Right nameplate tag
+  ctx.fillStyle = POP.ink;
+  ctx.beginPath();
+  ctx.moveTo(rightBarX + barW - 224, 52);
+  ctx.lineTo(rightBarX + barW - 4, 52);
+  ctx.lineTo(rightBarX + barW + 2, 76);
+  ctx.lineTo(rightBarX + barW - 216, 76);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = POP.crimson;
+  ctx.fillRect(rightBarX + barW - 7, 52, 5, 24);
+  ctx.restore();
+
   drawOutlinedArcadeText(
     ctx,
-    truncate(ctx, params.nameA.toUpperCase(), 210),
-    leftBarX + 8,
-    66,
+    truncate(ctx, params.nameA.toUpperCase(), 196),
+    leftBarX + 14,
+    64,
     {
-      font: `900 18px ${EDITORIAL_FONTS.display}`,
-      fill: "#FFFFFF",
-      stroke: "#090B10",
-      strokeWidth: 5,
+      font: `900 17px ${EDITORIAL_FONTS.display}`,
+      fill: POP.white,
+      stroke: POP.ink,
+      strokeWidth: 4,
       align: "left",
-      skewX: -0.18,
-      shadowOffset: 3,
-      maxWidth: 210,
+      skewX: -0.16,
+      shadowOffset: 2,
+      maxWidth: 196,
     }
   );
   drawOutlinedArcadeText(
     ctx,
-    truncate(ctx, params.nameB.toUpperCase(), 210),
-    rightBarX + barW - 8,
-    66,
+    truncate(ctx, params.nameB.toUpperCase(), 196),
+    rightBarX + barW - 14,
+    64,
     {
-      font: `900 18px ${EDITORIAL_FONTS.display}`,
-      fill: "#FFFFFF",
-      stroke: "#090B10",
-      strokeWidth: 5,
+      font: `900 17px ${EDITORIAL_FONTS.display}`,
+      fill: POP.white,
+      stroke: POP.ink,
+      strokeWidth: 4,
       align: "right",
-      skewX: 0.18,
-      shadowOffset: 3,
-      maxWidth: 210,
+      skewX: 0.16,
+      shadowOffset: 2,
+      maxWidth: 196,
     }
   );
 
@@ -707,32 +1204,53 @@ function drawTopFightingHud(
   for (let i = 0; i < params.totalA; i++) {
     const alive = i < params.aliveA;
     const ox = leftBarX + barW - 14 - i * 18;
-    ctx.fillStyle = alive ? "#46C8FF" : "#252C3D";
-    ctx.strokeStyle = "#080A0F";
-    ctx.lineWidth = 2;
-    ctx.fillRect(ox - 5, 57, 11, 11);
-    ctx.strokeRect(ox - 5, 57, 11, 11);
+    ctx.fillStyle = alive ? POP.cyan : "#252936";
+    ctx.strokeStyle = POP.ink;
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(ox - 5, 57, 12, 12);
+    ctx.strokeRect(ox - 5, 57, 12, 12);
   }
   for (let i = 0; i < params.totalB; i++) {
     const alive = i < params.aliveB;
     const ox = rightBarX + 14 + i * 18;
-    ctx.fillStyle = alive ? "#FF4A5A" : "#252C3D";
-    ctx.strokeStyle = "#080A0F";
-    ctx.lineWidth = 2;
-    ctx.fillRect(ox - 5, 57, 11, 11);
-    ctx.strokeRect(ox - 5, 57, 11, 11);
+    ctx.fillStyle = alive ? POP.crimson : "#252936";
+    ctx.strokeStyle = POP.ink;
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(ox - 5, 57, 12, 12);
+    ctx.strokeRect(ox - 5, 57, 12, 12);
   }
 
-  // Active Fighter Card Names subtle tag
-  ctx.save();
-  ctx.font = `700 11px ${EDITORIAL_FONTS.mono}`;
-  ctx.fillStyle = "#A9C8EB";
-  ctx.textAlign = "left";
-  ctx.fillText(truncate(ctx, params.fighterNameA.toUpperCase(), 220), leftBarX + 8, 86);
-  ctx.fillStyle = "#F5A8B0";
-  ctx.textAlign = "right";
-  ctx.fillText(truncate(ctx, params.fighterNameB.toUpperCase(), 220), rightBarX + barW - 8, 86);
-  ctx.restore();
+  // Active Fighter Card Name micro-pill
+  drawOutlinedArcadeText(
+    ctx,
+    truncate(ctx, params.fighterNameA.toUpperCase(), 210),
+    leftBarX + 10,
+    88,
+    {
+      font: `800 11px ${EDITORIAL_FONTS.mono}`,
+      fill: POP.cyan,
+      stroke: POP.ink,
+      strokeWidth: 4,
+      align: "left",
+      shadowOffset: 0,
+      maxWidth: 210,
+    }
+  );
+  drawOutlinedArcadeText(
+    ctx,
+    truncate(ctx, params.fighterNameB.toUpperCase(), 210),
+    rightBarX + barW - 10,
+    88,
+    {
+      font: `800 11px ${EDITORIAL_FONTS.mono}`,
+      fill: POP.yellow,
+      stroke: POP.ink,
+      strokeWidth: 4,
+      align: "right",
+      shadowOffset: 0,
+      maxWidth: 210,
+    }
+  );
 }
 
 function drawBottomOverdriveMeters(
@@ -743,20 +1261,20 @@ function drawBottomOverdriveMeters(
   meterB: number,
   formatLabel: string
 ): void {
-  const barW = 260;
+  const barW = 248;
   const barH = 14;
-  const y = H - 30;
+  const y = H - 28;
 
   // Left Overdrive Meter (A)
   drawOutlinedArcadeText(
     ctx,
-    meterA >= 0.99 ? "BURST MAX" : `OVERDRIVE ${Math.round(meterA * 100)}%`,
+    meterA >= 0.99 ? "BURST MAX!!" : `OVERDRIVE ${Math.round(meterA * 100)}%`,
     26,
     y - 14,
     {
       font: `900 13px ${EDITORIAL_FONTS.display}`,
-      fill: meterA >= 0.99 ? "#FFE45E" : "#9FD8FF",
-      strokeWidth: 4,
+      fill: meterA >= 0.99 ? POP.yellow : POP.cyan,
+      strokeWidth: 4.5,
       align: "left",
       skewX: -0.16,
       shadowOffset: 2,
@@ -772,20 +1290,20 @@ function drawBottomOverdriveMeters(
     meterA,
     meterA,
     false,
-    meterA >= 0.99 ? ["#FFE45E", "#F59E0B"] : ["#38BDF8", "#2563EB"],
-    "#38BDF8"
+    meterA >= 0.99 ? [POP.yellow, POP.amber] : [POP.cyan, POP.cobalt],
+    POP.cyan
   );
 
   // Right Overdrive Meter (B)
   drawOutlinedArcadeText(
     ctx,
-    meterB >= 0.99 ? "BURST MAX" : `OVERDRIVE ${Math.round(meterB * 100)}%`,
+    meterB >= 0.99 ? "BURST MAX!!" : `OVERDRIVE ${Math.round(meterB * 100)}%`,
     W - 26,
     y - 14,
     {
       font: `900 13px ${EDITORIAL_FONTS.display}`,
-      fill: meterB >= 0.99 ? "#FFE45E" : "#FFA3AE",
-      strokeWidth: 4,
+      fill: meterB >= 0.99 ? POP.yellow : "#FF6B7A",
+      strokeWidth: 4.5,
       align: "right",
       skewX: 0.16,
       shadowOffset: 2,
@@ -801,30 +1319,31 @@ function drawBottomOverdriveMeters(
     meterB,
     meterB,
     true,
-    meterB >= 0.99 ? ["#FFE45E", "#F59E0B"] : ["#FB7185", "#DC2626"],
-    "#FB7185"
+    meterB >= 0.99 ? [POP.yellow, POP.amber] : ["#FF4A5A", POP.crimson],
+    POP.crimson
   );
 
-  // Subtle center arena badge
-  ctx.save();
-  ctx.font = `700 11px ${EDITORIAL_FONTS.mono}`;
-  ctx.textAlign = "center";
-  ctx.fillStyle = "rgba(232, 238, 248, 0.55)";
-  ctx.fillText(`KAGERA ARENA · ${formatLabel.toUpperCase()}`, W / 2, H - 18);
-  ctx.restore();
+  // Center neo-pop editorial barcode & arena serial badge
+  drawBarcodeStamp(
+    ctx,
+    W / 2 - 64,
+    H - 36,
+    128,
+    15,
+    "rgba(255, 255, 255, 0.72)",
+    `KAGERA // ${formatLabel.toUpperCase()}-LIVE`
+  );
 }
 
 function selectHighlightEvents(events: readonly DuelRecap["events"][number][], maxCount = 6) {
   if (events.length <= maxCount) return [...events];
   const chosenIndices = new Set<number>([0, events.length - 1]);
-  // Prioritize KOs, crits, and special techniques
   for (let i = 1; i < events.length - 1 && chosenIndices.size < maxCount; i++) {
     if (events[i].ko) chosenIndices.add(i);
   }
   for (let i = 1; i < events.length - 1 && chosenIndices.size < maxCount; i++) {
     if (events[i].isCrit || events[i].isTechnique) chosenIndices.add(i);
   }
-  // Fill evenly across remaining timeline
   const step = (events.length - 1) / Math.max(1, maxCount - 1);
   for (let k = 1; k < maxCount - 1 && chosenIndices.size < maxCount; k++) {
     chosenIndices.add(Math.min(events.length - 2, Math.max(1, Math.round(k * step))));
@@ -888,8 +1407,8 @@ export async function renderDuelRecapMedia(
 
   const cardW = 198;
   const cardH = 277;
-  const baseLeftX = 166;
-  const baseRightX = W - 166 - cardW;
+  const baseLeftX = 152;
+  const baseRightX = W - 152 - cardW;
   const baseCardY = 128;
 
   const drawFighterCard = (
@@ -897,7 +1416,13 @@ export async function renderDuelRecapMedia(
     x: number,
     y: number,
     rotDeg: number,
-    opts: { hitFlash?: boolean; defeated?: boolean; ghostOffsetX?: number; spotlight?: boolean } = {}
+    opts: {
+      hitFlash?: boolean;
+      defeated?: boolean;
+      ghostOffsetX?: number;
+      spotlight?: boolean;
+      rimColor?: string;
+    } = {}
   ) => {
     if (!cardCanvas) return;
     const cx = x + cardW / 2;
@@ -905,16 +1430,16 @@ export async function renderDuelRecapMedia(
 
     // Ground ellipse shadow on arena floor
     ctx.save();
-    ctx.fillStyle = "rgba(0, 0, 0, 0.62)";
+    ctx.fillStyle = "rgba(9, 9, 13, 0.72)";
     ctx.beginPath();
-    ctx.ellipse(cx, y + cardH + 14, cardW * 0.48, 13, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, y + cardH + 14, cardW * 0.5, 13, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
-    // Motion afterimage trail when lunging
+    // High-energy motion afterimage ghost when lunging
     if (opts.ghostOffsetX) {
       ctx.save();
-      ctx.globalAlpha = 0.28;
+      ctx.globalAlpha = 0.34;
       ctx.translate(cx + opts.ghostOffsetX, cy);
       ctx.rotate((rotDeg * Math.PI) / 180);
       ctx.drawImage(cardCanvas, -cardW / 2, -cardH / 2, cardW, cardH);
@@ -925,82 +1450,104 @@ export async function renderDuelRecapMedia(
     ctx.translate(cx, cy);
     ctx.rotate((rotDeg * Math.PI) / 180);
 
+    // Bold neo-pop hard ink comic backing offset behind the card
+    ctx.fillStyle = POP.ink;
+    ctx.fillRect(-cardW / 2 + 8, -cardH / 2 + 8, cardW, cardH);
+
     if (opts.spotlight) {
-      ctx.shadowColor = "rgba(255, 224, 94, 0.72)";
-      ctx.shadowBlur = 32;
-    } else {
-      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-      ctx.shadowBlur = 22;
-      ctx.shadowOffsetY = 10;
+      // Crisp bright acid-yellow graphic rim frame (no muddy glow!)
+      ctx.fillStyle = POP.yellow;
+      ctx.fillRect(-cardW / 2 - 5, -cardH / 2 - 5, cardW + 10, cardH + 10);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = POP.ink;
+      ctx.strokeRect(-cardW / 2 - 5, -cardH / 2 - 5, cardW + 10, cardH + 10);
+    } else if (opts.rimColor) {
+      ctx.fillStyle = opts.rimColor;
+      ctx.fillRect(-cardW / 2 - 3, -cardH / 2 - 3, cardW + 6, cardH + 6);
     }
 
     if (opts.defeated) {
-      ctx.globalAlpha = 0.42;
+      ctx.globalAlpha = 0.48;
     }
     ctx.drawImage(cardCanvas, -cardW / 2, -cardH / 2, cardW, cardH);
 
+    // Crisp outer comic ink border around card
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = POP.ink;
+    ctx.strokeRect(-cardW / 2, -cardH / 2, cardW, cardH);
+
     if (opts.hitFlash) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+      ctx.fillStyle = "rgba(255, 255, 255, 0.56)";
       ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
     }
     if (opts.defeated) {
-      // Crisp K.O. shatter lines
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = "#FF2D43";
-      ctx.lineWidth = 4;
+      // Crisp comic K.O. shatter slash X
+      ctx.strokeStyle = POP.ink;
+      ctx.lineWidth = 10;
       ctx.beginPath();
-      ctx.moveTo(-cardW * 0.42, -cardH * 0.32);
-      ctx.lineTo(cardW * 0.42, cardH * 0.32);
-      ctx.moveTo(cardW * 0.36, -cardH * 0.36);
-      ctx.lineTo(-cardW * 0.36, cardH * 0.36);
+      ctx.moveTo(-cardW * 0.44, -cardH * 0.34);
+      ctx.lineTo(cardW * 0.44, cardH * 0.34);
+      ctx.moveTo(cardW * 0.38, -cardH * 0.38);
+      ctx.lineTo(-cardW * 0.38, cardH * 0.38);
+      ctx.stroke();
+
+      ctx.strokeStyle = POP.crimson;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-cardW * 0.44, -cardH * 0.34);
+      ctx.lineTo(cardW * 0.44, cardH * 0.34);
+      ctx.moveTo(cardW * 0.38, -cardH * 0.38);
+      ctx.lineTo(-cardW * 0.38, cardH * 0.38);
       ctx.stroke();
     }
     ctx.restore();
   };
 
-  // --- FRAME 0: INTRO CLASH ("VS · FIGHT!") ---
+  // --- FRAME 0: EXPLOSIVE NEO-POP INTRO CLASH ("VS · CLASH!!") ---
   let activeIdxA = 0;
   let activeIdxB = 0;
   let hpPctA = 1;
   let hpPctB = 1;
   let aliveA = recap.teamA.length;
   let aliveB = recap.teamB.length;
-  let meterA = 0.2;
-  let meterB = 0.2;
+  let meterA = 0.25;
+  let meterB = 0.25;
 
-  drawArcadeArenaStage(ctx, W, H, { shakeX: 0, shakeY: 0, flashAlpha: 0, impactSide: null });
-  drawFighterCard(teamACanvases[0] ?? null, baseLeftX - 10, baseCardY, -2);
-  drawFighterCard(teamBCanvases[0] ?? null, baseRightX + 10, baseCardY, 2);
+  drawArcadeArenaStage(ctx, W, H, {
+    shakeX: 0,
+    shakeY: 0,
+    flashAlpha: 0,
+    impactSide: null,
+    mode: "clash",
+  });
+  drawComicCloudPuff(ctx, 118, 396, 0.92, false);
+  drawComicCloudPuff(ctx, W - 118, 152, 0.85, true);
+  drawFighterCard(teamACanvases[0] ?? null, baseLeftX - 12, baseCardY, -3, { rimColor: POP.cyan });
+  drawFighterCard(teamBCanvases[0] ?? null, baseRightX + 12, baseCardY, 3, { rimColor: POP.yellow });
 
-  // Diagonal crimson clash ribbon behind "VS"
-  ctx.save();
-  ctx.fillStyle = "rgba(10, 12, 18, 0.82)";
-  ctx.beginPath();
-  ctx.moveTo(W / 2 - 120, 215);
-  ctx.lineTo(W / 2 + 140, 195);
-  ctx.lineTo(W / 2 + 120, 325);
-  ctx.lineTo(W / 2 - 140, 345);
-  ctx.closePath();
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "#FFE45E";
-  ctx.stroke();
-  drawOutlinedArcadeText(ctx, "VS", W / 2, 264, {
+  // Sweeping kinetic ink whip connecting both fighters
+  drawKineticInkWhip(ctx, baseLeftX + cardW - 10, 290, baseRightX + 10, 235, -70, POP.yellow);
+
+  // Giant Jagged Neo-Pop Starburst + "VS" + White Razor Ribbon "FIGHT!!"
+  drawComicStarburst(ctx, W / 2, 258, 92, 52, 12, POP.yellow, POP.ink, 5.5, 0.12, 1.24);
+  drawOutlinedArcadeText(ctx, "VS", W / 2, 256, {
     font: `900 72px ${EDITORIAL_FONTS.display}`,
-    fill: "#FFE45E",
-    stroke: "#080A0F",
-    strokeWidth: 10,
+    fill: POP.white,
+    stroke: POP.ink,
+    strokeWidth: 11,
     skewX: -0.18,
     shadowOffset: 6,
   });
-  drawOutlinedArcadeText(ctx, "FIGHT!", W / 2, 316, {
-    font: `900 22px ${EDITORIAL_FONTS.display}`,
-    fill: "#FF3B4E",
-    strokeWidth: 6,
-    skewX: -0.15,
-    shadowOffset: 3,
+  drawRazorPanelRibbon(ctx, W / 2 - 96, 304, 192, 36, 14, POP.white, POP.ink, 4);
+  drawOutlinedArcadeText(ctx, "FIGHT!!", W / 2 + 4, 323, {
+    font: `900 24px ${EDITORIAL_FONTS.display}`,
+    fill: POP.crimson,
+    stroke: POP.ink,
+    strokeWidth: 5,
+    skewX: -0.16,
+    shadowOffset: 2,
   });
-  ctx.restore();
 
   drawTopFightingHud(ctx, W, {
     nameA: options.nameA,
@@ -1023,9 +1570,10 @@ export async function renderDuelRecapMedia(
   drawBottomOverdriveMeters(ctx, W, H, meterA, meterB, recap.format);
   encodeCurrentFrame(520);
 
-  // --- COMBAT EXCHANGE FRAMES (Impact + Recovery per highlight turn) ---
+  // --- COMBAT EXCHANGE FRAMES ("BANG BANG BANG!" Neo-Pop Action!) ---
   let comboA = 0;
   let comboB = 0;
+  const punchWords = ["BANG!!", "CRASH!!", "SLASH!!", "SMASH!!"];
 
   for (let i = 0; i < highlights.length; i++) {
     const ev = highlights[i];
@@ -1037,15 +1585,15 @@ export async function renderDuelRecapMedia(
       activeIdxB = Math.min(recap.teamB.length - 1, ev.defenderIndex);
       comboA += 1;
       comboB = 0;
-      meterA = ev.isTechnique ? 0.15 : Math.min(1, meterA + 0.32);
-      meterB = Math.min(1, meterB + 0.22);
+      meterA = ev.isTechnique ? 0.15 : Math.min(1, meterA + 0.34);
+      meterB = Math.min(1, meterB + 0.24);
     } else {
       activeIdxB = Math.min(recap.teamB.length - 1, ev.attackerIndex);
       activeIdxA = Math.min(recap.teamA.length - 1, ev.defenderIndex);
       comboB += 1;
       comboA = 0;
-      meterB = ev.isTechnique ? 0.15 : Math.min(1, meterB + 0.32);
-      meterA = Math.min(1, meterA + 0.22);
+      meterB = ev.isTechnique ? 0.15 : Math.min(1, meterB + 0.34);
+      meterA = Math.min(1, meterA + 0.24);
     }
 
     const normPct = (v: number) => Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
@@ -1062,42 +1610,82 @@ export async function renderDuelRecapMedia(
     const artB = fB ? options.artMap.get(fB.characterId)?.artwork ?? null : null;
     const isHeavy = ev.isCrit || ev.isTechnique || ev.ko;
 
-    // 1) IMPACT FRAME (Lunge + Slash VFX + Screen Shake + Hit Callout + Red Chip Bar!)
-    const shakeMag = ev.ko ? 10 : isHeavy ? 7 : 4;
+    // 1) IMPACT FRAME (Explosive Sunburst + Ink Whip + Comic Cloud + Starburst Callout!)
+    const shakeMag = ev.ko ? 12 : isHeavy ? 8 : 5;
     const shakeX = ev.attackerSide === "A" ? shakeMag : -shakeMag;
-    const shakeY = i % 2 === 0 ? -3 : 3;
+    const shakeY = i % 2 === 0 ? -4 : 4;
+    const impactAccent = ev.ko
+      ? POP.yellow
+      : ev.isTechnique
+        ? POP.cyan
+        : ev.isCrit
+          ? POP.yellow
+          : POP.crimson;
 
     drawArcadeArenaStage(ctx, W, H, {
       shakeX,
       shakeY,
-      flashAlpha: ev.ko ? 0.26 : isHeavy ? 0.12 : 0,
+      flashAlpha: ev.ko ? 0.24 : isHeavy ? 0.1 : 0,
       impactSide: ev.attackerSide === "A" ? "B" : "A",
+      mode: isHeavy ? "heavy" : "impact",
+      accentColor: impactAccent,
+      seed: i + 1,
     });
 
     if (ev.attackerSide === "A") {
+      // Comic dust puff erupting behind recoiling defender B
+      drawComicCloudPuff(ctx, baseRightX + cardW + 24, baseCardY + 62, isHeavy ? 1.05 : 0.82, true);
+      drawComicCloudPuff(ctx, baseLeftX - 20, baseCardY + cardH - 36, 0.72, false);
+
+      // Kinetic black ink whip arc lunging from A to B
+      drawKineticInkWhip(
+        ctx,
+        baseLeftX + cardW + 20,
+        baseCardY + 185,
+        baseRightX + 46,
+        baseCardY + 115,
+        -76,
+        impactAccent
+      );
+
       // Defender B recoils first, then Attacker A lunges in front!
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 26, baseCardY - 4, 6, {
+      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 34, baseCardY - 4, 8, {
         hitFlash: true,
         defeated: ev.ko,
       });
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX + 78, baseCardY - 8, 5, {
-        ghostOffsetX: -48,
+      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX + 92, baseCardY - 10, 6, {
+        ghostOffsetX: -54,
+        rimColor: impactAccent,
       });
-      drawStrikeSlashVfx(ctx, baseRightX + cardW * 0.45, baseCardY + cardH * 0.46, {
+      drawStrikeSlashVfx(ctx, baseRightX + cardW * 0.44, baseCardY + cardH * 0.45, {
         isCrit: ev.isCrit,
         isTechnique: ev.isTechnique,
         isKo: ev.ko,
         fromLeft: true,
       });
     } else {
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 26, baseCardY - 4, -6, {
+      drawComicCloudPuff(ctx, baseLeftX - 24, baseCardY + 62, isHeavy ? 1.05 : 0.82, false);
+      drawComicCloudPuff(ctx, baseRightX + cardW + 20, baseCardY + cardH - 36, 0.72, true);
+
+      drawKineticInkWhip(
+        ctx,
+        baseRightX - 20,
+        baseCardY + 185,
+        baseLeftX + cardW - 46,
+        baseCardY + 115,
+        -76,
+        impactAccent
+      );
+
+      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 34, baseCardY - 4, -8, {
         hitFlash: true,
         defeated: ev.ko,
       });
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX - 78, baseCardY - 8, -5, {
-        ghostOffsetX: 48,
+      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX - 92, baseCardY - 10, -6, {
+        ghostOffsetX: 54,
+        rimColor: impactAccent,
       });
-      drawStrikeSlashVfx(ctx, baseLeftX + cardW * 0.55, baseCardY + cardH * 0.46, {
+      drawStrikeSlashVfx(ctx, baseLeftX + cardW * 0.56, baseCardY + cardH * 0.45, {
         isCrit: ev.isCrit,
         isTechnique: ev.isTechnique,
         isKo: ev.ko,
@@ -1105,41 +1693,59 @@ export async function renderDuelRecapMedia(
       });
     }
 
-    // Giant Comic/Arcade Hit Callout Stamp!
-    const calloutX = ev.attackerSide === "A" ? 660 : 300;
-    const calloutY = 392;
+    // Explosive Comic Starburst Callout Stamp ("BANG!!", "OVERDRIVE!!", "CRITICAL!!", "K.O.!!")
+    const calloutX = ev.attackerSide === "A" ? 654 : 306;
+    const calloutY = 390;
+    const activeCombo = ev.attackerSide === "A" ? comboA : comboB;
     const tagText = ev.ko
       ? "K.O.!!"
       : ev.isTechnique
         ? "OVERDRIVE!!"
         : ev.isCrit
           ? "CRITICAL!!"
-          : (ev.attackerSide === "A" ? comboA : comboB) >= 2
-            ? `${ev.attackerSide === "A" ? comboA : comboB} HIT COMBO!`
-            : "DIRECT HIT!";
-    const tagColor = ev.ko
-      ? "#FF2D43"
+          : activeCombo >= 2
+            ? `${activeCombo}× SMASH!!`
+            : punchWords[i % punchWords.length];
+    const burstFill = ev.ko
+      ? POP.crimson
       : ev.isTechnique
-        ? "#3CE6FF"
+        ? POP.cyan
         : ev.isCrit
-          ? "#FFE45E"
-          : "#FF6B4A";
+          ? POP.yellow
+          : POP.yellow;
+    const tagTextFill = ev.ko ? POP.yellow : POP.white;
 
-    drawOutlinedArcadeText(ctx, tagText, calloutX, calloutY - 26, {
-      font: `900 ${ev.ko ? 42 : 30}px ${EDITORIAL_FONTS.display}`,
-      fill: tagColor,
-      stroke: "#06080C",
+    drawComicStarburst(
+      ctx,
+      calloutX,
+      calloutY - 10,
+      ev.ko ? 82 : isHeavy ? 72 : 60,
+      ev.ko ? 48 : isHeavy ? 42 : 36,
+      11,
+      burstFill,
+      POP.ink,
+      4.5,
+      ev.attackerSide === "A" ? -0.1 : 0.1,
+      1.62
+    );
+
+    drawOutlinedArcadeText(ctx, tagText, calloutX, calloutY - 24, {
+      font: `900 ${ev.ko ? 42 : 31}px ${EDITORIAL_FONTS.display}`,
+      fill: tagTextFill,
+      stroke: POP.ink,
       strokeWidth: 8,
       skewX: -0.18,
-      shadowOffset: 5,
-    });
-    drawOutlinedArcadeText(ctx, `-${ev.damage.toLocaleString()} DMG`, calloutX, calloutY + 14, {
-      font: `900 34px ${EDITORIAL_FONTS.display}`,
-      fill: "#FFFFFF",
-      stroke: "#06080C",
-      strokeWidth: 8,
-      skewX: -0.14,
       shadowOffset: 4,
+    });
+    // Crisp dark damage ribbon right under the starburst callout
+    drawRazorPanelRibbon(ctx, calloutX - 106, calloutY + 2, 212, 34, 12, POP.ink, POP.white, 2.5);
+    drawOutlinedArcadeText(ctx, `-${ev.damage.toLocaleString()} DMG`, calloutX + 4, calloutY + 20, {
+      font: `900 24px ${EDITORIAL_FONTS.display}`,
+      fill: ev.ko ? POP.yellow : POP.white,
+      stroke: POP.ink,
+      strokeWidth: 5,
+      skewX: -0.14,
+      shadowOffset: 0,
     });
 
     drawTopFightingHud(ctx, W, {
@@ -1163,11 +1769,17 @@ export async function renderDuelRecapMedia(
     drawBottomOverdriveMeters(ctx, W, H, meterA, meterB, recap.format);
     encodeCurrentFrame(ev.ko ? 520 : isHeavy ? 420 : 340);
 
-    // 2) QUICK RECOVERY / CHIP-DRAIN FRAME (smooth arcade pacing!)
+    // 2) QUICK RECOVERY / CHIP-DRAIN FRAME (clean reset beat so next BANG hits harder!)
     if (i < highlights.length - 1) {
-      drawArcadeArenaStage(ctx, W, H, { shakeX: 0, shakeY: 0, flashAlpha: 0, impactSide: null });
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX, baseCardY, -1.5);
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX, baseCardY, 1.5);
+      drawArcadeArenaStage(ctx, W, H, {
+        shakeX: 0,
+        shakeY: 0,
+        flashAlpha: 0,
+        impactSide: null,
+        mode: "standoff",
+      });
+      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX, baseCardY, -2);
+      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX, baseCardY, 2);
       drawTopFightingHud(ctx, W, {
         nameA: options.nameA,
         nameB: options.nameB,
@@ -1191,7 +1803,7 @@ export async function renderDuelRecapMedia(
     }
   }
 
-  // --- FINAL VICTORY / DEFEATED CLIMAX FRAME (also exported as crisp static PNG!) ---
+  // --- FINAL NEO-POP POSTER RESULT FRAME (VICTORY!! / DEFEATED · ALSO STATIC PNG!) ---
   const finalHpA = recap.winnerSide === "A" ? Math.max(0.06, hpPctA) : 0;
   const finalHpB = recap.winnerSide === "B" ? Math.max(0.06, hpPctB) : 0;
   const finalAliveA = recap.winnerSide === "A" ? Math.max(1, aliveA) : 0;
@@ -1206,62 +1818,116 @@ export async function renderDuelRecapMedia(
     shakeY: 0,
     flashAlpha: 0,
     impactSide: recap.winnerSide === "A" ? "B" : "A",
+    mode: isPlayerDefeat ? "defeat" : "victory",
   });
 
+  // Stylized comic clouds framing the dramatic poster finish
+  drawComicCloudPuff(ctx, 96, 376, 1.0, false);
+  drawComicCloudPuff(ctx, W - 96, 148, 0.9, true);
+
   if (recap.winnerSide === "A") {
-    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 32, baseCardY + 14, 11, {
+    drawKineticInkWhip(ctx, baseLeftX + cardW - 10, 210, baseRightX + 40, 320, -68, POP.yellow);
+    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 44, baseCardY + 14, 12, {
       defeated: true,
     });
-    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX + 26, baseCardY - 12, -2, {
+    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 10, baseCardY - 12, -2.5, {
       spotlight: true,
     });
   } else {
-    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 32, baseCardY + 14, -11, {
+    drawKineticInkWhip(
+      ctx,
+      baseRightX + 10,
+      210,
+      baseLeftX + cardW - 40,
+      320,
+      -68,
+      isPlayerDefeat ? POP.crimson : POP.yellow
+    );
+    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 44, baseCardY + 14, -12, {
       defeated: true,
     });
-    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX - 26, baseCardY - 12, 2, {
-      spotlight: true,
+    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 10, baseCardY - 12, 2.5, {
+      spotlight: !isPlayerDefeat,
+      rimColor: isPlayerDefeat ? POP.crimson : POP.yellow,
     });
   }
 
-  // Dramatic Outcome Banner across center ("VICTORY!!" vs "DEFEATED")
+  // Bold Neo-Pop Outcome Banner ("VICTORY!!" in Acid Yellow / "DEFEATED" in Crimson + Hazard Tape!)
   ctx.save();
-  ctx.fillStyle = "rgba(8, 10, 16, 0.84)";
-  ctx.fillRect(0, 222, W, 110);
-  ctx.fillStyle = isPlayerDefeat ? "#FF2D43" : "#D91B24";
-  ctx.fillRect(0, 222, W, 4);
-  ctx.fillStyle = isPlayerDefeat ? "#991B1B" : "#FFE45E";
-  ctx.fillRect(0, 328, W, 4);
+  ctx.fillStyle = "rgba(9, 9, 13, 0.90)";
+  ctx.fillRect(0, 224, W, 114);
 
-  drawOutlinedArcadeText(ctx, isPlayerDefeat ? "DEFEATED" : "VICTORY!!", W / 2, 256, {
-    font: `900 44px ${EDITORIAL_FONTS.display}`,
-    fill: isPlayerDefeat ? "#FF3B4E" : "#FFE45E",
-    strokeWidth: 9,
-    skewX: -0.16,
-    shadowOffset: 5,
+  drawHazardStripeBar(
+    ctx,
+    0,
+    218,
+    W,
+    8,
+    isPlayerDefeat ? POP.crimson : POP.yellow,
+    POP.ink,
+    18
+  );
+  drawHazardStripeBar(
+    ctx,
+    0,
+    336,
+    W,
+    8,
+    isPlayerDefeat ? POP.crimson : POP.yellow,
+    POP.ink,
+    18
+  );
+
+  // Crisp jagged starburst centered cleanly between both fighter cards
+  drawComicStarburst(
+    ctx,
+    W / 2,
+    258,
+    88,
+    54,
+    12,
+    isPlayerDefeat ? POP.crimsonDark : POP.crimson,
+    POP.ink,
+    4,
+    0.06,
+    1.85
+  );
+
+  drawOutlinedArcadeText(ctx, isPlayerDefeat ? "DEFEATED" : "VICTORY!!", W / 2, 258, {
+    font: `900 48px ${EDITORIAL_FONTS.display}`,
+    fill: isPlayerDefeat ? "#FF4254" : POP.yellow,
+    stroke: POP.ink,
+    strokeWidth: 10,
+    skewX: -0.18,
+    shadowOffset: 6,
   });
+
+  // Crisp angled white winner nameplate ribbon
+  drawRazorPanelRibbon(ctx, W / 2 - 205, 286, 410, 27, 12, POP.white, POP.ink, 3);
   drawOutlinedArcadeText(
     ctx,
-    truncate(ctx, `${winnerName.toUpperCase()} WINS`, 640),
-    W / 2,
-    294,
+    truncate(ctx, `${winnerName.toUpperCase()} WINS`, 376),
+    W / 2 + 4,
+    300,
     {
-      font: `900 20px ${EDITORIAL_FONTS.display}`,
-      fill: "#FFFFFF",
-      strokeWidth: 6,
-      skewX: -0.1,
-      shadowOffset: 3,
-      maxWidth: 640,
+      font: `900 18px ${EDITORIAL_FONTS.display}`,
+      fill: POP.ink,
+      stroke: POP.white,
+      strokeWidth: 0,
+      skewX: -0.12,
+      shadowOffset: 0,
+      maxWidth: 376,
     }
   );
+
   const deltaStr = options.ratingDeltaA >= 0 ? `+${options.ratingDeltaA}` : `${options.ratingDeltaA}`;
-  ctx.font = `700 12.5px ${EDITORIAL_FONTS.mono}`;
+  ctx.font = `800 12.5px ${EDITORIAL_FONTS.mono}`;
   ctx.textAlign = "center";
-  ctx.fillStyle = "#D7E2F2";
+  ctx.fillStyle = POP.white;
   ctx.fillText(
     `MVP: ${recap.mvpName.toUpperCase()} (${recap.mvpDamage.toLocaleString()} DMG)  ·  ${options.nameA.toUpperCase()} ${deltaStr} ELO`,
     W / 2,
-    318
+    326
   );
   ctx.restore();
 
@@ -1283,7 +1949,14 @@ export async function renderDuelRecapMedia(
     centerLabel: "KO",
     centerHighlight: true,
   });
-  drawBottomOverdriveMeters(ctx, W, H, recap.winnerSide === "A" ? 1 : 0, recap.winnerSide === "B" ? 1 : 0, recap.format);
+  drawBottomOverdriveMeters(
+    ctx,
+    W,
+    H,
+    recap.winnerSide === "A" ? 1 : 0,
+    recap.winnerSide === "B" ? 1 : 0,
+    recap.format
+  );
 
   // Capture crisp full-color 24-bit static PNG of the exact final screen
   const finalPngBuffer = canvas.toBuffer("image/png");
