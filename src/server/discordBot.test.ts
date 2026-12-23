@@ -1395,8 +1395,8 @@ test("k!ci / kci / /charinfo displays character name, series, drop time/dropper,
   assert.ok(ciByCode);
   assert.equal(ciByCode.embed.toJSON().title, "Character Info");
   assert.ok(ciByCode.attachment);
-  assert.equal(ciByCode.attachment.buffer.readUInt32BE(16), 680, "kci vertical mobile UI width must be 680");
-  assert.equal(ciByCode.attachment.buffer.readUInt32BE(20), 1020, "kci vertical mobile UI height must be 1020");
+  assert.equal(ciByCode.attachment.buffer.readUInt32BE(16), 760, "kci Swiss-editorial vertical-square width must be 760");
+  assert.equal(ciByCode.attachment.buffer.readUInt32BE(20), 880, "kci Swiss-editorial vertical-square height must be 880");
   const desc = ciByCode.embed.toJSON().description ?? "";
   assert.match(desc, /\*\*Satoru Gojo\*\*/);
   assert.match(desc, new RegExp(`Dropped: <t:${Math.floor(tDrop / 1000)}:F> \\(<t:${Math.floor(tDrop / 1000)}:R>\\) · by <@${dropperId}>`));
@@ -1451,8 +1451,8 @@ test("k!wi / kwi / /workerinfo displays balanced card stats driven by star tier 
   assert.ok(mintWi);
   assert.equal(mintWi.embed.toJSON().title, "Worker Info");
   assert.ok(mintWi.attachment);
-  assert.equal(mintWi.attachment.buffer.readUInt32BE(16), 680, "kwi vertical mobile UI width must be 680");
-  assert.equal(mintWi.attachment.buffer.readUInt32BE(20), 1020, "kwi vertical mobile UI height must be 1020");
+  assert.equal(mintWi.attachment.buffer.readUInt32BE(16), 760, "kwi Swiss-editorial vertical-square width must be 760");
+  assert.equal(mintWi.attachment.buffer.readUInt32BE(20), 880, "kwi Swiss-editorial vertical-square height must be 880");
   const mintDesc = mintWi.embed.toJSON().description ?? "";
   assert.match(mintDesc, /Rank \*\*S\+\*\* · \*\*196 Effort\*\*/);
 
