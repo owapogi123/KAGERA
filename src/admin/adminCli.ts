@@ -12,6 +12,7 @@ import {
   adminGrantCosmeticTx,
   adminListUsers,
   adminMintCardTx,
+  adminRemoveCosmeticTx,
   adminResetCooldownsTx,
 } from "./adminService";
 
@@ -121,6 +122,24 @@ async function main(): Promise<void> {
       });
       console.log(
         `✓ [${res.auditId}] Granted ${res.type} "${res.presetName}" (${res.instanceId}) -> ${res.targetUserId}`
+      );
+      return;
+    }
+
+    if (cmd === "remove-frame" || cmd === "remove-glow" || cmd === "remove-aura") {
+      const [, userId, ...targetParts] = args;
+      const target = targetParts.join(" ").trim();
+      if (!userId || !target) {
+        throw new Error(`Usage: npm run admin -- ${cmd} <userId> <instanceId|presetId>`);
+      }
+      const res = adminRemoveCosmeticTx(db, {
+        targetUserId: userId,
+        type: cmd === "remove-frame" ? "frame" : "aura",
+        instanceOrPreset: target,
+        actor: "founder_cli",
+      });
+      console.log(
+        `✓ [${res.auditId}] Removed ${res.type} "${res.presetId}" (${res.instanceId}) from ${res.targetUserId}`
       );
       return;
     }

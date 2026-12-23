@@ -477,6 +477,76 @@ export function adminGrantCosmeticTx(
   return tx();
 }
 
+export function adminRemoveCosmeticTx(
+  db: KageraDatabase,
+  options: {
+    targetUserId: string;
+    type: "frame" | "aura";
+    instanceOrPreset: string;
+    actor?: string;
+    reason?: string | null;
+    now?: number;
+  }
+): {
+  auditId: string;
+  instanceId: string;
+  targetUserId: string;
+  type: "frame" | "aura";
+  presetId: string;
+} {
+  const now = options.now ?? Date.now();
+  const targetUserId = validateTargetUserId(options.targetUserId);
+  const query = options.instanceOrPreset.trim();
+  if (!query) throw new EconomyError(400, "Provide a cosmetic instance ID or preset ID to remove.");
+
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT id, preset_id
+         FROM cosmetic_instances
+         WHERE owner_id = ? AND type = ? AND (LOWER(id) = LOWER(?) OR LOWER(preset_id) = LOWER(?))
+         ORDER BY created_at DESC
+         LIMIT 1`
+      )
+      .get(targetUserId, options.type, query, query) as { id: string; preset_id: string } | undefined;
+
+    if (!row) {
+      throw new EconomyError(
+        404,
+        `No ${options.type} matching "${query}" found in user ${targetUserId}'s inventory.`
+      );
+    }
+
+    // Unequip cleanly if attached to a card before deleting
+    if (options.type === "frame") {
+      db.prepare(`UPDATE cards SET frame_instance_id = NULL WHERE frame_instance_id = ?`).run(row.id);
+    } else {
+      db.prepare(`UPDATE cards SET aura_instance_id = NULL WHERE aura_instance_id = ?`).run(row.id);
+    }
+    db.prepare(`DELETE FROM cosmetic_instances WHERE id = ?`).run(row.id);
+
+    const auditId = recordAuditInternal(
+      db,
+      options.actor ?? "founder",
+      `remove_${options.type}`,
+      targetUserId,
+      { instanceId: row.id, type: options.type, presetId: row.preset_id },
+      options.reason ?? null,
+      now
+    );
+
+    return {
+      auditId,
+      instanceId: row.id,
+      targetUserId,
+      type: options.type,
+      presetId: row.preset_id,
+    };
+  });
+
+  return tx();
+}
+
 export function adminResetCooldownsTx(
   db: KageraDatabase,
   options: {
