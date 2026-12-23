@@ -1392,17 +1392,35 @@ export async function renderDuelRecapMedia(
     })
   );
 
-  const highlights = selectHighlightEvents(recap.events, 6);
+  const highlights = selectHighlightEvents(recap.events, 4);
+  const GIF_OUT_W = 640;
+  const GIF_OUT_H = 360;
+  const gifCanvas = createCanvas(GIF_OUT_W, GIF_OUT_H);
+  const gifCtx = gifCanvas.getContext("2d");
+  gifCtx.imageSmoothingEnabled = true;
+  gifCtx.imageSmoothingQuality = "medium";
+
   const encoder = GIFEncoder();
   let totalDurationMs = 0;
+  let sharedPalette: ReturnType<typeof quantize> | null = null;
+  const yieldCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
 
-  // repeat: -1 omits NETSCAPE2.0 extension so the GIF plays ONCE and freezes on the final frame
-  const encodeCurrentFrame = (delayMs: number) => {
+  // repeat: -1 omits NETSCAPE2.0 extension so the GIF plays ONCE and freezes on the final frame.
+  // Downscales to 640x360 + rgb444 shared palette + yields between frames to stay well under 35% CPU!
+  const encodeCurrentFrame = async (delayMs: number, refreshPalette = false) => {
     totalDurationMs += delayMs;
-    const imgData = ctx.getImageData(0, 0, W, H);
-    const palette = quantize(imgData.data, 128);
-    const index = applyPalette(imgData.data, palette);
-    encoder.writeFrame(index, W, H, { palette, delay: delayMs, repeat: -1 });
+    gifCtx.drawImage(canvas, 0, 0, W, H, 0, 0, GIF_OUT_W, GIF_OUT_H);
+    const imgData = gifCtx.getImageData(0, 0, GIF_OUT_W, GIF_OUT_H);
+    const useNewPalette = !sharedPalette || refreshPalette;
+    const palette = useNewPalette ? quantize(imgData.data, 128, { format: "rgb444" }) : sharedPalette!;
+    if (!sharedPalette) sharedPalette = palette;
+    const index = applyPalette(imgData.data, palette, "rgb444");
+    encoder.writeFrame(index, GIF_OUT_W, GIF_OUT_H, {
+      palette: useNewPalette ? palette : undefined,
+      delay: delayMs,
+      repeat: -1,
+    });
+    await yieldCpu();
   };
 
   const cardW = 198;
@@ -1568,7 +1586,7 @@ export async function renderDuelRecapMedia(
     centerHighlight: true,
   });
   drawBottomOverdriveMeters(ctx, W, H, meterA, meterB, recap.format);
-  encodeCurrentFrame(520);
+  await encodeCurrentFrame(520, true);
 
   // --- COMBAT EXCHANGE FRAMES ("BANG BANG BANG!" Neo-Pop Action!) ---
   let comboA = 0;
@@ -1767,7 +1785,7 @@ export async function renderDuelRecapMedia(
       centerHighlight: ev.ko || isHeavy,
     });
     drawBottomOverdriveMeters(ctx, W, H, meterA, meterB, recap.format);
-    encodeCurrentFrame(ev.ko ? 520 : isHeavy ? 420 : 340);
+    await encodeCurrentFrame(ev.ko ? 520 : isHeavy ? 420 : 340);
 
     // 2) QUICK RECOVERY / CHIP-DRAIN FRAME (clean reset beat so next BANG hits harder!)
     if (i < highlights.length - 1) {
@@ -1799,7 +1817,7 @@ export async function renderDuelRecapMedia(
         centerHighlight: false,
       });
       drawBottomOverdriveMeters(ctx, W, H, meterA, meterB, recap.format);
-      encodeCurrentFrame(190);
+      await encodeCurrentFrame(190);
     }
   }
 
@@ -1961,7 +1979,7 @@ export async function renderDuelRecapMedia(
   // Capture crisp full-color 24-bit static PNG of the exact final screen
   const finalPngBuffer = canvas.toBuffer("image/png");
 
-  encodeCurrentFrame(1400);
+  await encodeCurrentFrame(1400, true);
   encoder.finish();
   return {
     gifBuffer: Buffer.from(encoder.bytes()),

@@ -775,9 +775,13 @@ function drawSakugaGrimoireStage(
   }
 }
 
+const RELIC_SHOWCASE_DISK_CACHE = path.resolve(process.cwd(), "data", "relics-showcase-v2.gif");
+const yieldGifCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+
 /**
- * Renders a seamlessly looping Black Clover Grimoire Collector's Showcase animated GIF (820x370, 28 frames)
+ * Renders a seamlessly looping Black Clover Grimoire Collector's Showcase animated GIF (820x370, 14 frames)
  * with 2D/2.5D illustrated Grimoires and real-time domain-warped fluid sakuga anime aura VFX.
+ * Cached in memory and on disk so restarts incur 0% CPU.
  */
 export async function renderFrameRelicsShopShowcaseGif(
   options: { forceRegenerate?: boolean; frameCount?: number } = {}
@@ -785,11 +789,22 @@ export async function renderFrameRelicsShopShowcaseGif(
   if (cachedShopShowcaseGif && !options.forceRegenerate && !options.frameCount) {
     return cachedShopShowcaseGif;
   }
+  if (!options.forceRegenerate && !options.frameCount && fs.existsSync(RELIC_SHOWCASE_DISK_CACHE)) {
+    try {
+      const diskBuf = fs.readFileSync(RELIC_SHOWCASE_DISK_CACHE);
+      if (diskBuf.length > 1024) {
+        cachedShopShowcaseGif = diskBuf;
+        return diskBuf;
+      }
+    } catch {
+      // Regenerate below if cache file is unreadable
+    }
+  }
 
   const icons = await Promise.all(FRAME_RELICS.map((r) => loadPublicRelicIcon(r.id)));
   const W = RELIC_SHOP_GIF_W;
   const H = RELIC_SHOP_GIF_H;
-  const frameCount = Math.max(12, Math.min(36, options.frameCount ?? 28));
+  const frameCount = Math.max(10, Math.min(28, options.frameCount ?? 14));
 
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
@@ -984,33 +999,38 @@ export async function renderFrameRelicsShopShowcaseGif(
     return ctx.getImageData(0, 0, W, H).data;
   };
 
-  // Sample 4 evenly spaced loop phases to build a vivid 256-color palette (gold + emerald + black/crimson-rose!)
+  // Sample 2 evenly spaced loop phases with fast rgb444 quantization to keep CPU low on free containers
   const s0 = drawFrameAt(0);
-  const s1 = drawFrameAt(0.25);
-  const s2 = drawFrameAt(0.5);
-  const s3 = drawFrameAt(0.75);
-  const combined = new Uint8ClampedArray(s0.length * 4);
+  await yieldGifCpu();
+  const s1 = drawFrameAt(0.5);
+  await yieldGifCpu();
+  const combined = new Uint8ClampedArray(s0.length * 2);
   combined.set(s0, 0);
   combined.set(s1, s0.length);
-  combined.set(s2, s0.length * 2);
-  combined.set(s3, s0.length * 3);
-  const palette = quantize(combined, 256, { format: "rgb565" });
+  const palette = quantize(combined, 192, { format: "rgb444" });
 
   const gif = GIFEncoder();
   for (let i = 0; i < frameCount; i++) {
     const rgba = drawFrameAt(i / frameCount);
-    const indexed = applyPalette(rgba, palette, "rgb565");
+    const indexed = applyPalette(rgba, palette, "rgb444");
     gif.writeFrame(indexed, W, H, {
       palette: i === 0 ? palette : undefined,
-      delay: 55,
+      delay: 95,
       repeat: 0,
     });
+    await yieldGifCpu();
   }
 
   gif.finish();
   const out = Buffer.from(gif.bytes());
   if (!options.frameCount) {
     cachedShopShowcaseGif = out;
+    try {
+      fs.mkdirSync(path.dirname(RELIC_SHOWCASE_DISK_CACHE), { recursive: true });
+      fs.writeFileSync(RELIC_SHOWCASE_DISK_CACHE, out);
+    } catch {
+      // Non-fatal if disk cache dir is read-only
+    }
   }
   return out;
 }
@@ -1050,7 +1070,7 @@ export async function renderRelicInvocationRevealGif(input: {
 
   const W = RELIC_REVEAL_GIF_W;
   const H = RELIC_REVEAL_GIF_H;
-  const frameCount = Math.max(12, Math.min(26, input.frameCount ?? 22));
+  const frameCount = Math.max(10, Math.min(22, input.frameCount ?? 14));
   const bandColor = BAND_COLORS[band];
 
   const canvas = createCanvas(W, H);
@@ -1231,22 +1251,25 @@ export async function renderRelicInvocationRevealGif(input: {
   };
 
   const sampleCharge = drawStep(Math.floor(frameCount * 0.22));
+  await yieldGifCpu();
   const sampleReveal = drawStep(frameCount - 2);
+  await yieldGifCpu();
   const combined = new Uint8ClampedArray(sampleCharge.length * 2);
   combined.set(sampleCharge, 0);
   combined.set(sampleReveal, sampleCharge.length);
-  const palette = quantize(combined, 256, { format: "rgb565" });
+  const palette = quantize(combined, 192, { format: "rgb444" });
 
   const gif = GIFEncoder();
   for (let i = 0; i < frameCount; i++) {
     const rgba = drawStep(i);
-    const indexed = applyPalette(rgba, palette, "rgb565");
+    const indexed = applyPalette(rgba, palette, "rgb444");
     const isLast = i === frameCount - 1;
     gif.writeFrame(indexed, W, H, {
       palette: i === 0 ? palette : undefined,
-      delay: isLast ? 1500 : 65,
+      delay: isLast ? 1500 : 95,
       repeat: 0,
     });
+    await yieldGifCpu();
   }
 
   gif.finish();

@@ -456,13 +456,14 @@ function scheduleDelayedFinalReply(
 // Per-user sliding-window anti-spam throttle (prevents macro flooding & race-condition abuse)
 const userActionRateBuckets = new Map<string, number[]>();
 const RATE_LIMIT_CLEANUP_INTERVAL = setInterval(() => {
+  if (userActionRateBuckets.size === 0) return;
   const cutoff = Date.now() - 15_000;
   for (const [key, stamps] of userActionRateBuckets) {
     const fresh = stamps.filter((t) => t > cutoff);
     if (fresh.length === 0) userActionRateBuckets.delete(key);
     else userActionRateBuckets.set(key, fresh);
   }
-}, 30_000);
+}, 120_000);
 RATE_LIMIT_CLEANUP_INTERVAL.unref();
 
 function isExpiredInteractionError(err: unknown): boolean {
@@ -3398,43 +3399,47 @@ async function main(): Promise<void> {
       },
     });
 
+    let reminderSweepTick = 0;
     const dispatchDueReminders = async () => {
       if (pollingReminders) return;
       pollingReminders = true;
       try {
         const now = Date.now();
-        // Periodically settle ended Player Card Auctions, Black Market rotations, Giveaways, Wagers & Bounties
-        settleExpiredAuctionsTx(db, now);
-        settleExpiredBlackMarketTx(db, now);
-        refundExpiredDuelWagersTx(db, now);
-        expireAndRefundStaleBountiesTx(db, now);
-        const settledGiveaways = settleExpiredGiveawaysTx(db, now);
-        for (const report of settledGiveaways) {
-          const chId = report.giveaway.channelId;
-          if (!chId) continue;
-          try {
-            const channel = await nextClient.channels.fetch(chId);
-            if (channel && channel.isTextBased() && "send" in channel) {
-              if (report.giveaway.messageId && "messages" in channel) {
-                const origMsg = await channel.messages
-                  .fetch(report.giveaway.messageId)
-                  .catch(() => null);
-                if (origMsg) {
-                  const closedReply = buildGiveawayReply(report.giveaway);
-                  await origMsg
-                    .edit({ embeds: [closedReply.embed], components: [] })
-                    .catch(() => {});
+        reminderSweepTick += 1;
+        // Run heavier economy expiry sweepers once per minute (every 2nd 30s tick) to minimize idle CPU
+        if (reminderSweepTick === 1 || reminderSweepTick % 2 === 0) {
+          settleExpiredAuctionsTx(db, now);
+          settleExpiredBlackMarketTx(db, now);
+          refundExpiredDuelWagersTx(db, now);
+          expireAndRefundStaleBountiesTx(db, now);
+          const settledGiveaways = settleExpiredGiveawaysTx(db, now);
+          for (const report of settledGiveaways) {
+            const chId = report.giveaway.channelId;
+            if (!chId) continue;
+            try {
+              const channel = await nextClient.channels.fetch(chId);
+              if (channel && channel.isTextBased() && "send" in channel) {
+                if (report.giveaway.messageId && "messages" in channel) {
+                  const origMsg = await channel.messages
+                    .fetch(report.giveaway.messageId)
+                    .catch(() => null);
+                  if (origMsg) {
+                    const closedReply = buildGiveawayReply(report.giveaway);
+                    await origMsg
+                      .edit({ embeds: [closedReply.embed], components: [] })
+                      .catch(() => {});
+                  }
                 }
+                await channel
+                  .send({
+                    content: report.winnerId ? `<@${report.winnerId}>` : undefined,
+                    embeds: [buildSettledGiveawayEmbed(report)],
+                  })
+                  .catch(() => {});
               }
-              await channel
-                .send({
-                  content: report.winnerId ? `<@${report.winnerId}>` : undefined,
-                  embeds: [buildSettledGiveawayEmbed(report)],
-                })
-                .catch(() => {});
+            } catch {
+              // Channel inaccessible; prize transfer is already safely committed in SQLite
             }
-          } catch {
-            // Channel inaccessible; prize transfer is already safely committed in SQLite
           }
         }
         const dueList = collectDueRemindersTx(db, now);
@@ -3613,7 +3618,7 @@ async function main(): Promise<void> {
       });
       reminderTimer = setInterval(() => {
         void dispatchDueReminders();
-      }, 10_000);
+      }, 30_000);
       voiceXpTimer = setInterval(() => {
         void dispatchVoiceCallXp();
       }, VOICE_XP_INTERVAL_MS);
