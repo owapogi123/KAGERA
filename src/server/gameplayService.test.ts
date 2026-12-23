@@ -4,6 +4,7 @@ import { computeCardStats } from "../web/engine/cardStats";
 import { openKageraDatabase } from "./db";
 import {
   handleDuelActionButton,
+  handleDuelCardSelectMenu,
   handleDuelCommand,
   handlePrefixMessage,
   handleRaidActionButton,
@@ -174,6 +175,42 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
 
   const lb = getDuelLeaderboard(db, 10);
   assert.equal(lb.length, 2);
+
+  // 3) Direct 1v1 specific-card duel (`kduel <code>` vs AI & `kduel @bob <code>` with dropdown counter-card!)
+  const aliceCards = getFullState(db, alice, tPvp + DUEL_COOLDOWN_MS + 2000).cards;
+  const bobCards = getFullState(db, bob, tPvp + DUEL_COOLDOWN_MS + 2000).cards;
+  const t1v1 = tPvp + DUEL_COOLDOWN_MS * 2 + 5000;
+  const solo1v1 = await handleDuelCommand(db, alice, aliceCards[2].code, {
+    now: t1v1,
+    challengerName: "Alice",
+    randomFn: () => 0.45,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(solo1v1.embed.data.title, "Arena Duel · 1V1");
+  assert.ok(solo1v1.delayedFinalReply?.attachment);
+
+  const t1v1Pvp = t1v1 + DUEL_COOLDOWN_MS + 2000;
+  const pvp1v1 = await handleDuelCommand(db, alice, `<@${bob}> ${aliceCards[1].code}`, {
+    now: t1v1Pvp,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(pvp1v1.embed.data.title, "Duel Challenge · 1V1");
+  assert.ok(pvp1v1.selectMenu, "1v1 PvP challenge should offer a counter-card picker dropdown");
+  const pickedAccept = await handleDuelCardSelectMenu(
+    db,
+    bob,
+    pvp1v1.selectMenu!.customId,
+    bobCards[2].code,
+    {
+      now: t1v1Pvp + 500,
+      challengerName: "Alice",
+      opponentName: "Bob",
+      randomFn: () => 0.5,
+      allowRemoteAutoFetch: false,
+    }
+  );
+  assert.equal(pickedAccept.ok, true);
+  assert.equal(pickedAccept.reply?.embed.data.title, "Arena Duel · 1V1");
 
   db.close();
 });

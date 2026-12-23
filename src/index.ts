@@ -109,6 +109,7 @@ import {
   DROP_CONTEST_WINDOW_MS,
   DROP_EXPIRATION_MS,
   DUEL_ACTION_BUTTON_PREFIX,
+  DUEL_CARD_SELECT_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
@@ -179,6 +180,7 @@ import {
   handleDailyHubButton,
   handleDropCommand,
   handleDuelActionButton,
+  handleDuelCardSelectMenu,
   handleDuelCommand,
   handleFrameCommand,
   handleFrameDismantleButton,
@@ -544,6 +546,57 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId.startsWith(`${DUEL_CARD_SELECT_PREFIX}:`)) {
+      const selectedCardCode = interaction.values[0] ?? "";
+      await interaction.deferUpdate();
+      const challengeId = interaction.customId.split(":")[1] ?? "";
+      let challengerName: string | undefined;
+      try {
+        const row = db
+          .prepare(`SELECT challenger_id FROM duel_challenges WHERE id = ?`)
+          .get(challengeId) as { challenger_id?: string } | undefined;
+        if (row?.challenger_id) {
+          const cachedMember = interaction.guild?.members.cache.get(row.challenger_id);
+          const cachedUser =
+            cachedMember?.user ??
+            interaction.client.users.cache.get(row.challenger_id) ??
+            (await interaction.client.users.fetch(row.challenger_id).catch(() => undefined));
+          challengerName =
+            cachedMember?.displayName ?? cachedUser?.displayName ?? cachedUser?.username;
+        }
+      } catch {
+        // Fallback inside handler
+      }
+      const opponentMember = interaction.guild?.members.cache.get(interaction.user.id);
+      const result = await handleDuelCardSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedCardCode,
+        {
+          challengerName,
+          opponentName:
+            opponentMember?.displayName ?? interaction.user.displayName ?? interaction.user.username,
+        }
+      );
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Could not accept 1v1 duel with selected card.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      scheduleDelayedFinalReply(result.reply.delayedFinalReply, (payload) =>
+        interaction.editReply(payload)
+      );
+      return;
+    }
+
     if (interaction.customId.startsWith(`${USEFRAME_SELECT_PREFIX}:`)) {
       const selectedInstanceId = interaction.values[0] ?? "";
       await interaction.deferUpdate();
@@ -2552,12 +2605,13 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "duel") {
     const opp = interaction.options.getUser("opponent");
-    const fmt = interaction.options.getString("format") ?? "3v3";
+    const cardOpt = interaction.options.getString("card") ?? "";
+    const fmt = interaction.options.getString("format") ?? "";
     const wagerArg = interaction.options.getString("wager") ?? "";
     const args =
       fmt === "top"
         ? "top"
-        : [opp ? opp.id : "", fmt, wagerArg].filter(Boolean).join(" ");
+        : [opp ? opp.id : "", cardOpt, fmt, wagerArg].filter(Boolean).join(" ");
     await interaction.deferReply();
     const challengerMember = interaction.guild?.members.cache.get(userId);
     const oppMember = opp ? interaction.guild?.members.cache.get(opp.id) : undefined;

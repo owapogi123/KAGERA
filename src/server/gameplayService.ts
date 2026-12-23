@@ -421,7 +421,7 @@ export function setCardBondTitleTx(
 // 2. CARD DUELS / PvP + ARCHIVE CHAMPION AI (kduel)
 // ===========================================================================
 
-export type DuelFormat = "3v3" | "5v5";
+export type DuelFormat = "1v1" | "3v3" | "5v5";
 export const DUEL_COOLDOWN_MS = 2 * 60 * 1000; // 2 min cooldown between duels
 export const DUEL_DAILY_REWARD_CAP = 5;
 export const DUEL_CHALLENGE_TTL_MS = 3 * 60 * 1000;
@@ -605,31 +605,46 @@ function buildFighterFromCard(card: OwnedCard): DuelFighterCard {
 }
 
 /**
- * Drafts a player's active Duel Squad (size 3 or 5):
- * Uses their Job Board workers first, then fills remaining slots with highest-Effort owned cards.
+ * Drafts a player's active Duel Squad (size 1, 3, or 5):
+ * If `pinnedCardCode` is given, that exact owned card leads Slot 1 (and is the sole fighter in 1v1).
+ * Remaining slots use Job Board workers first, then highest-Effort owned cards.
  */
 export function draftDuelSquad(
   db: KageraDatabase,
   userId: string,
   format: DuelFormat,
-  now: number = Date.now()
+  now: number = Date.now(),
+  pinnedCardCode?: string | null
 ): OwnedCard[] {
-  const needed = format === "5v5" ? 5 : 3;
+  const needed = format === "5v5" ? 5 : format === "1v1" ? 1 : 3;
   const state = getFullState(db, userId, now);
   if (state.cards.length < needed) {
     throw new EconomyError(
       400,
-      `You need at least **${needed}** cards in your collection for a **${format}** duel (you have **${state.cards.length}**).`
+      `You need at least **${needed}** card${needed === 1 ? "" : "s"} in your collection for a **${format}** duel (you have **${state.cards.length}**).`
     );
   }
 
-  const byCode = new Map(state.cards.map((c) => [c.code, c]));
+  const byCode = new Map(state.cards.map((c) => [c.code.toLowerCase(), c]));
   const squad: OwnedCard[] = [];
   const used = new Set<string>();
 
+  if (pinnedCardCode && pinnedCardCode.trim()) {
+    const target = byCode.get(pinnedCardCode.trim().toLowerCase());
+    if (!target) {
+      throw new EconomyError(
+        404,
+        `Card \`[${pinnedCardCode.trim()}]\` was not found in your collection.`
+      );
+    }
+    squad.push(target);
+    used.add(target.code);
+    if (squad.length >= needed) return squad;
+  }
+
   for (const code of state.jobBoardSlots ?? []) {
     if (!code || used.has(code)) continue;
-    const card = byCode.get(code);
+    const card = byCode.get(code.toLowerCase());
     if (card) {
       squad.push(card);
       used.add(card.code);
@@ -652,7 +667,7 @@ export function draftDuelSquad(
 }
 
 function buildAiChampionSquad(playerSquad: readonly OwnedCard[], format: DuelFormat, seed: number): OwnedCard[] {
-  const needed = format === "5v5" ? 5 : 3;
+  const needed = format === "5v5" ? 5 : format === "1v1" ? 1 : 3;
   const avgEffort =
     playerSquad.reduce((s, c) => s + computeCardStats(c).effort, 0) / Math.max(1, playerSquad.length);
   const aiStars = avgEffort >= 155 ? 5 : avgEffort >= 110 ? 4 : avgEffort >= 70 ? 3 : 2;
@@ -814,6 +829,7 @@ export interface DuelChallengeRecord {
   format: DuelFormat;
   wagerCurrency: DuelWagerCurrency | null;
   wagerAmount: number;
+  challengerCardCode: string | null;
   status: "pending" | "completed" | "declined" | "expired";
   createdAt: number;
   expiresAt: number;
@@ -856,7 +872,8 @@ export function createDuelChallengeTx(
   format: DuelFormat,
   channelId: string | null = null,
   now: number = Date.now(),
-  wager?: { currency: DuelWagerCurrency; amount: number } | null
+  wager?: { currency: DuelWagerCurrency; amount: number } | null,
+  challengerCardCode?: string | null
 ): DuelChallengeRecord {
   if (challengerId === opponentId) {
     throw new EconomyError(400, "You cannot challenge yourself. Run `kduel` with no mention to battle the Archive Champion AI!");
@@ -896,15 +913,16 @@ export function createDuelChallengeTx(
       throw new EconomyError(400, `Duel cooldown active — ready again in **${waitSec}s**.`);
     }
 
-    // Validate both players have enough cards for the format
-    draftDuelSquad(db, challengerId, format, now);
+    // Validate both players have enough cards for the format (and challenger owns pinned card if given)
+    const validatedSquadA = draftDuelSquad(db, challengerId, format, now, challengerCardCode);
+    const resolvedCardCode = challengerCardCode ? validatedSquadA[0].code : null;
     try {
       draftDuelSquad(db, opponentId, format, now);
     } catch {
-      const needed = format === "5v5" ? 5 : 3;
+      const needed = format === "5v5" ? 5 : format === "1v1" ? 1 : 3;
       throw new EconomyError(
         400,
-        `Your opponent needs at least **${needed}** cards in their collection for a **${format}** duel.`
+        `Your opponent needs at least **${needed}** card${needed === 1 ? "" : "s"} in their collection for a **${format}** duel.`
       );
     }
 
@@ -923,9 +941,9 @@ export function createDuelChallengeTx(
     const expiresAt = now + DUEL_CHALLENGE_TTL_MS;
     db.prepare(
       `INSERT INTO duel_challenges
-        (id, challenger_id, opponent_id, channel_id, format, wager_currency, wager_amount, status, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-    ).run(id, challengerId, opponentId, channelId, format, wagerCurrency, wagerAmount, now, expiresAt);
+        (id, challenger_id, opponent_id, channel_id, format, wager_currency, wager_amount, challenger_card_code, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    ).run(id, challengerId, opponentId, channelId, format, wagerCurrency, wagerAmount, resolvedCardCode, now, expiresAt);
 
     return {
       id,
@@ -935,6 +953,7 @@ export function createDuelChallengeTx(
       format,
       wagerCurrency,
       wagerAmount,
+      challengerCardCode: resolvedCardCode,
       status: "pending" as const,
       createdAt: now,
       expiresAt,
@@ -1033,7 +1052,7 @@ export function acceptDuelChallengeTx(
   db: KageraDatabase,
   challengeId: string,
   acceptingUserId: string,
-  options: { now?: number; randomFn?: () => number } = {}
+  options: { now?: number; randomFn?: () => number; opponentCardCode?: string | null } = {}
 ): DuelResolutionResult {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
@@ -1049,6 +1068,8 @@ export function acceptDuelChallengeTx(
           format: DuelFormat;
           wager_currency: DuelWagerCurrency | null;
           wager_amount: number;
+          challenger_card_code: string | null;
+          opponent_card_code: string | null;
           status: string;
           expires_at: number;
         }
@@ -1089,8 +1110,14 @@ export function acceptDuelChallengeTx(
       );
     }
 
-    const squadA = draftDuelSquad(db, row.challenger_id, row.format, now);
-    const squadB = draftDuelSquad(db, row.opponent_id, row.format, now);
+    const squadA = draftDuelSquad(db, row.challenger_id, row.format, now, row.challenger_card_code);
+    const squadB = draftDuelSquad(
+      db,
+      row.opponent_id,
+      row.format,
+      now,
+      options.opponentCardCode ?? row.opponent_card_code
+    );
     const recap = simulateTacticalCardDuel(squadA, squadB, row.format, randomFn);
 
     const profA = getDuelProfile(db, row.challenger_id, now);
@@ -1098,7 +1125,10 @@ export function acceptDuelChallengeTx(
     const resA = applyEloAndRewardsTx(db, row.challenger_id, recap.winnerSide === "A", profB.rating, false, now);
     const resB = applyEloAndRewardsTx(db, row.opponent_id, recap.winnerSide === "B", profA.rating, false, now);
 
-    db.prepare(`UPDATE duel_challenges SET status = 'completed' WHERE id = ?`).run(challengeId);
+    db.prepare(`UPDATE duel_challenges SET status = 'completed', opponent_card_code = ? WHERE id = ?`).run(
+      options.opponentCardCode ?? null,
+      challengeId
+    );
     const winnerId = recap.winnerSide === "A" ? row.challenger_id : row.opponent_id;
     const loserId = recap.winnerSide === "A" ? row.opponent_id : row.challenger_id;
     recordWeeklyDuelWin(db, winnerId, now);
@@ -1217,7 +1247,7 @@ export function runAiDuelTx(
   db: KageraDatabase,
   userId: string,
   format: DuelFormat = "3v3",
-  options: { now?: number; randomFn?: () => number } = {}
+  options: { now?: number; randomFn?: () => number; cardCode?: string | null } = {}
 ): DuelResolutionResult {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
@@ -1230,7 +1260,7 @@ export function runAiDuelTx(
       throw new EconomyError(400, `Duel cooldown active — ready again in **${waitSec}s**.`);
     }
 
-    const squadA = draftDuelSquad(db, userId, format, now);
+    const squadA = draftDuelSquad(db, userId, format, now, options.cardCode);
     const squadB = buildAiChampionSquad(squadA, format, Math.floor(now / 1000) ^ userId.length);
     const recap = simulateTacticalCardDuel(squadA, squadB, format, randomFn);
 

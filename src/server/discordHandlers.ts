@@ -217,9 +217,11 @@ import {
 } from "./discordLevelHandlers";
 import {
   DUEL_ACTION_BUTTON_PREFIX,
+  DUEL_CARD_SELECT_PREFIX,
   RAID_ACTION_BUTTON_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
   handleDuelActionButton,
+  handleDuelCardSelectMenu,
   handleDuelCommand,
   handleRaidActionButton,
   handleRaidCommand,
@@ -261,6 +263,7 @@ export {
   CLAN_ACTION_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
   DUEL_ACTION_BUTTON_PREFIX,
+  DUEL_CARD_SELECT_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   GIVE_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
@@ -291,6 +294,7 @@ export {
   handleTitleCommand,
   handleTitleSelectMenu,
   handleUseFrameSelectMenu,
+  handleDuelCardSelectMenu,
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
   handleTransferHistoryCommand,
@@ -1225,7 +1229,7 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("duel")
-    .setDescription("Challenge a collector or Archive Champion AI to a 3v3 / 5v5 tactical card duel")
+    .setDescription("Challenge a collector or AI to a 1v1, 3v3, or 5v5 card duel (optional specific card & wager)")
     .addUserOption((opt) =>
       opt
         .setName("opponent")
@@ -1234,10 +1238,18 @@ export const SLASH_COMMANDS = [
     )
     .addStringOption((opt) =>
       opt
+        .setName("card")
+        .setDescription("Specific card code to fight with (auto-selects 1v1 unless format is set)")
+        .setRequired(false)
+        .setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt
         .setName("format")
         .setDescription("Battle format or leaderboard")
         .setRequired(false)
         .addChoices(
+          { name: "1v1 Single-Card Duel", value: "1v1" },
           { name: "3v3 Tactical Duel", value: "3v3" },
           { name: "5v5 Full Squad Duel", value: "5v5" },
           { name: "Seasonal Duel Rankings", value: "top" }

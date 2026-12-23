@@ -334,7 +334,11 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       challenger_id TEXT NOT NULL,
       opponent_id TEXT NOT NULL,
       channel_id TEXT,
-      format TEXT NOT NULL CHECK (format IN ('3v3', '5v5')),
+      format TEXT NOT NULL CHECK (format IN ('1v1', '3v3', '5v5')),
+      wager_currency TEXT,
+      wager_amount INTEGER NOT NULL DEFAULT 0,
+      challenger_card_code TEXT,
+      opponent_card_code TEXT,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'declined', 'expired')),
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
@@ -615,6 +619,50 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     db.exec(`ALTER TABLE guild_settings ADD COLUMN backup_channel_id TEXT`);
   }
 
+  const duelChallengeTableSql =
+    (
+      db
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'duel_challenges'`)
+        .get() as { sql?: string } | undefined
+    )?.sql ?? "";
+  if (duelChallengeTableSql && !duelChallengeTableSql.includes("'1v1'")) {
+    const existingCols = new Set(
+      (db.prepare(`PRAGMA table_info(duel_challenges)`).all() as { name: string }[]).map(
+        (c) => c.name
+      )
+    );
+    const hasWagerCols = existingCols.has("wager_currency") && existingCols.has("wager_amount");
+    const migrateDuelTable = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE duel_challenges_v2 (
+          id TEXT PRIMARY KEY,
+          challenger_id TEXT NOT NULL,
+          opponent_id TEXT NOT NULL,
+          channel_id TEXT,
+          format TEXT NOT NULL CHECK (format IN ('1v1', '3v3', '5v5')),
+          wager_currency TEXT,
+          wager_amount INTEGER NOT NULL DEFAULT 0,
+          challenger_card_code TEXT,
+          opponent_card_code TEXT,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'declined', 'expired')),
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
+        INSERT INTO duel_challenges_v2
+          (id, challenger_id, opponent_id, channel_id, format, wager_currency, wager_amount, status, created_at, expires_at)
+        SELECT
+          id, challenger_id, opponent_id, channel_id, format,
+          ${hasWagerCols ? "wager_currency" : "NULL"},
+          ${hasWagerCols ? "wager_amount" : "0"},
+          status, created_at, expires_at
+        FROM duel_challenges;
+        DROP TABLE duel_challenges;
+        ALTER TABLE duel_challenges_v2 RENAME TO duel_challenges;
+      `);
+    });
+    migrateDuelTable();
+  }
+
   const duelChallengeCols = new Set(
     (db.prepare(`PRAGMA table_info(duel_challenges)`).all() as { name: string }[]).map(
       (c) => c.name
@@ -625,6 +673,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!duelChallengeCols.has("wager_amount")) {
     db.exec(`ALTER TABLE duel_challenges ADD COLUMN wager_amount INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!duelChallengeCols.has("challenger_card_code")) {
+    db.exec(`ALTER TABLE duel_challenges ADD COLUMN challenger_card_code TEXT`);
+  }
+  if (!duelChallengeCols.has("opponent_card_code")) {
+    db.exec(`ALTER TABLE duel_challenges ADD COLUMN opponent_card_code TEXT`);
   }
 
   db.exec(`

@@ -1,10 +1,12 @@
 import { EmbedBuilder } from "discord.js";
 import { getCharacterById } from "../web/data/characters";
+import { computeCardStats } from "../web/engine/cardStats";
 import type { KageraDatabase } from "./db";
 import type {
   DiscordButtonSpec,
   DiscordCommandReply,
   DiscordInteractiveButtonResult,
+  DiscordSelectMenuSpec,
 } from "./discordHandlers";
 import {
   DEFAULT_PLAYER_ID,
@@ -44,6 +46,7 @@ import type { ArtCropConfig } from "../web/engine/cardLayout";
 
 export const VISIT_SCENE_BUTTON_PREFIX = "kgr_visit";
 export const DUEL_ACTION_BUTTON_PREFIX = "kgr_duel";
+export const DUEL_CARD_SELECT_PREFIX = "kgr_duel_card";
 export const RAID_ACTION_BUTTON_PREFIX = "kgr_raid";
 
 const COLOR_GOLD = 0xe6c267;
@@ -427,17 +430,27 @@ export async function handleDuelCommand(
     return { embed };
   }
 
-  // Detect format (3v3 default, or 5v5), optional opponent mention, and optional escrow wager (e.g. 2000g / 5t)
-  let format: DuelFormat = "3v3";
+  // Detect format (1v1/3v3/5v5), optional opponent mention, optional wager (2000g/5t), and optional specific card code!
+  let explicitFormat: DuelFormat | null = null;
   let targetOpponentId: string | null = null;
   let wager: { currency: DuelWagerCurrency; amount: number } | null = null;
+  let cardCode: string | null = null;
+
   for (const tok of parts) {
     const low = tok.toLowerCase().replace(/,/g, "");
-    if (low === "5v5" || low === "5") {
-      format = "5v5";
+    if (low === "1v1" || low === "1") {
+      explicitFormat = "1v1";
       continue;
     }
-    if (low === "3v3" || low === "3" || low === "ai" || low === "solo") {
+    if (low === "5v5" || low === "5") {
+      explicitFormat = "5v5";
+      continue;
+    }
+    if (low === "3v3" || low === "3") {
+      explicitFormat = "3v3";
+      continue;
+    }
+    if (low === "ai" || low === "solo") {
       continue;
     }
     const parsedId = parseUserMentionOrId(tok);
@@ -459,11 +472,33 @@ export async function handleDuelCommand(
     }
     if (/^\d+$/.test(low) && targetOpponentId) {
       const val = Number.parseInt(low, 10);
-      if (val >= 100) wager = { currency: "gold", amount: val };
+      if (val >= 100) {
+        wager = { currency: "gold", amount: val };
+        continue;
+      }
+    }
+    // Check if token is a card code (alphanumeric 2–12 chars)
+    if (!cardCode && /^[a-z0-9-]{2,12}$/i.test(tok)) {
+      const lookup = getCardByCode(db, tok);
+      if (lookup) {
+        if (lookup.ownerId !== userId) {
+          return errReply("Not Your Card", `You do not own card \`[${lookup.card.code}]\`.`);
+        }
+        cardCode = lookup.card.code;
+        continue;
+      }
+      // If user explicitly typed a non-existent code (and not a known keyword), inform cleanly!
+      return errReply(
+        "Card Not Found",
+        `No card with code \`[${tok}]\` was found in your vault.\nUse \`kduel <code>\` (1v1), \`kduel @player <code> [wager]\`, or \`kduel [1v1|3v3|5v5]\`.`
+      );
     }
   }
 
-  // PvP Challenge Flow (`kduel @user [3v3|5v5] [2000g|5t]`)
+  // Passing a specific card code defaults to 1v1 single-card duel unless 3v3/5v5 was explicitly requested!
+  const format: DuelFormat = explicitFormat ?? (cardCode ? "1v1" : "3v3");
+
+  // PvP Challenge Flow (`kduel @user [code] [1v1|3v3|5v5] [2000g|5t]`)
   if (targetOpponentId) {
     try {
       const challenge = createDuelChallengeTx(
@@ -473,7 +508,8 @@ export async function handleDuelCommand(
         format,
         options.channelId ?? null,
         now,
-        wager
+        wager,
+        cardCode
       );
       const wagerLabel =
         challenge.wagerCurrency && challenge.wagerAmount > 0
@@ -488,8 +524,18 @@ export async function handleDuelCommand(
             : `${challenge.wagerAmount * 2} Tickets`
           : null;
 
+      let fighterLine: string | null = null;
+      if (challenge.challengerCardCode) {
+        const picked = getCardByCode(db, challenge.challengerCardCode);
+        if (picked) {
+          const ch = getCharacterById(picked.card.characterId);
+          fighterLine = `**Challenger's Fighter:** **${ch.name}** \`[${picked.card.code}]\` (#${picked.card.printNumber} · ${picked.card.stars}★)`;
+        }
+      }
+
       const descLines = [
         `${formatMention(userId)} challenged ${formatMention(targetOpponentId)} to a **${format.toUpperCase()} Arena Duel**!`,
+        fighterLine,
         wagerLabel ? `**Escrow Wager:** **${wagerLabel}** each (Winner takes **${potLabel}**)` : null,
       ].filter((l): l is string => l !== null);
 
@@ -501,11 +547,41 @@ export async function handleDuelCommand(
             : `Duel Challenge · ${format.toUpperCase()}`
         )
         .setDescription(descLines.join("\n"))
-        .setFooter({ text: "Expires in 3m · Escrowed wager auto-refunds if declined or expired." });
+        .setFooter({
+          text:
+            format === "1v1"
+              ? "Click Accept (uses your top card) or pick a specific counter-card below · Expires in 3m"
+              : "Expires in 3m · Escrowed wager auto-refunds if declined or expired.",
+        });
+
+      // For 1v1 PvP challenges, offer a 1-click dropdown of the opponent's top 15 cards so they can pick ANY fighter!
+      let selectMenu: DiscordSelectMenuSpec | undefined;
+      if (format === "1v1") {
+        const oppCards = getFullState(db, targetOpponentId, now)
+          .cards.slice()
+          .sort((a, b) => computeCardStats(b).effort - computeCardStats(a).effort || a.printNumber - b.printNumber)
+          .slice(0, 15);
+        if (oppCards.length >= 2) {
+          selectMenu = {
+            customId: `${DUEL_CARD_SELECT_PREFIX}:${challenge.id}`,
+            placeholder: "Or pick a specific card to accept this 1v1 duel...",
+            options: oppCards.map((c) => {
+              const ch = getCharacterById(c.characterId);
+              const eff = computeCardStats(c).effort;
+              return {
+                label: `${ch.name} [${c.code}]`.slice(0, 100),
+                value: c.code,
+                description: `#${c.printNumber} · ${c.stars}★ · ${eff} Effort`,
+              };
+            }),
+          };
+        }
+      }
 
       return {
         content: formatMention(targetOpponentId),
         embed,
+        selectMenu,
         buttons: [
           {
             customId: `${DUEL_ACTION_BUTTON_PREFIX}:${challenge.id}:accept`,
@@ -527,9 +603,13 @@ export async function handleDuelCommand(
     }
   }
 
-  // Solo Archive Champion AI Duel (`kduel [3v3|5v5]`)
+  // Solo Archive Champion AI Duel (`kduel [code] [1v1|3v3|5v5]`)
   try {
-    const res = runAiDuelTx(db, userId, format, { now, randomFn: options.randomFn });
+    const res = runAiDuelTx(db, userId, format, {
+      now,
+      randomFn: options.randomFn,
+      cardCode,
+    });
     return renderDuelResolutionReply(
       db,
       res,
@@ -591,6 +671,40 @@ export async function handleDuelActionButton(
     }
 
     return { ok: false, ephemeralMessage: "Unknown duel action." };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+export async function handleDuelCardSelectMenu(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  selectedCardCode: string,
+  options: DuelCommandOptions = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 2 || parts[0] !== DUEL_CARD_SELECT_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Duel card selector." };
+  }
+  const challengeId = parts[1];
+  try {
+    const res = acceptDuelChallengeTx(db, challengeId, clickingUserId, {
+      now: options.now,
+      randomFn: options.randomFn,
+      opponentCardCode: selectedCardCode,
+    });
+    const reply = await renderDuelResolutionReply(
+      db,
+      res,
+      options.challengerName?.trim() || `Collector ${res.challengerId.slice(-4)}`,
+      options.opponentName?.trim() || `Collector ${res.opponentId.slice(-4)}`,
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+    return { ok: true, reply };
   } catch (err) {
     if (err instanceof EconomyError) {
       return { ok: false, ephemeralMessage: err.message };
