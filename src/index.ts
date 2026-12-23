@@ -95,6 +95,7 @@ import {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
   AUCTION_ACTION_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
+  BOUNTY_CLAIM_BUTTON_PREFIX,
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
@@ -152,6 +153,11 @@ import {
   handleAuraCommand,
   handleBidCommand,
   handleBioCommand,
+  handleBountyActionButton,
+  handleBountyCommand,
+  handleLegacyCommand,
+  handleSignCommand,
+  handleWantedCommand,
   handleBlackMarketButton,
   handleBlackMarketCommand,
   handleBurnButton,
@@ -1195,6 +1201,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         embeds: [result.reply.embed],
         files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
         components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${BOUNTY_CLAIM_BUTTON_PREFIX}:`)) {
+      const result = handleBountyActionButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Could not claim bounty.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: [],
       });
       return;
     }
@@ -2529,7 +2551,11 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "duel") {
     const opp = interaction.options.getUser("opponent");
     const fmt = interaction.options.getString("format") ?? "3v3";
-    const args = fmt === "top" ? "top" : opp ? `${opp.id} ${fmt}` : fmt;
+    const wagerArg = interaction.options.getString("wager") ?? "";
+    const args =
+      fmt === "top"
+        ? "top"
+        : [opp ? opp.id : "", fmt, wagerArg].filter(Boolean).join(" ");
     await interaction.deferReply();
     const challengerMember = interaction.guild?.members.cache.get(userId);
     const oppMember = opp ? interaction.guild?.members.cache.get(opp.id) : undefined;
@@ -2623,6 +2649,65 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "bounty") {
+    const rawArgs = interaction.options.getString("args") ?? "";
+    const reply = handleBountyCommand(db, userId, rawArgs);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "legacy") {
+    const code = interaction.options.getString("code") ?? "";
+    await interaction.deferReply();
+    const resolveDisplayName = (uid: string) =>
+      interaction.guild?.members.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.username ??
+      `Collector #${uid.slice(-4)}`;
+    const reply = await handleLegacyCommand(db, userId, code, { resolveDisplayName });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
+
+  if (cmd === "sign") {
+    const code = interaction.options.getString("code", true);
+    const msg = interaction.options.getString("message", true);
+    await interaction.deferReply();
+    const resolveDisplayName = (uid: string) =>
+      interaction.guild?.members.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.username ??
+      `Collector #${uid.slice(-4)}`;
+    const reply = await handleSignCommand(db, userId, `${code} ${msg}`, { resolveDisplayName });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+    });
+    return;
+  }
+
+  if (cmd === "wanted") {
+    await interaction.deferReply();
+    const resolveDisplayName = (uid: string) =>
+      interaction.guild?.members.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.displayName ??
+      interaction.client.users.cache.get(uid)?.username ??
+      `Collector #${uid.slice(-4)}`;
+    const reply = await handleWantedCommand(db, userId, { resolveDisplayName });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
     });
     return;
   }
@@ -3104,7 +3189,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
       parsed.command === "shop" ||
       parsed.command === "rank" ||
       parsed.command === "levels" ||
-      parsed.command === "duel") &&
+      parsed.command === "duel" ||
+      parsed.command === "legacy" ||
+      parsed.command === "sign" ||
+      parsed.command === "wanted") &&
     "sendTyping" in message.channel &&
     typeof message.channel.sendTyping === "function"
   ) {
@@ -3153,6 +3241,12 @@ async function handleMessageCreate(message: Message): Promise<void> {
       ? await fetchLiveInviteTotalsByUser(message.guild)
       : null;
 
+  const resolveDisplayName = (uid: string) =>
+    message.guild?.members.cache.get(uid)?.displayName ??
+    message.client.users.cache.get(uid)?.displayName ??
+    message.client.users.cache.get(uid)?.username ??
+    `Collector #${uid.slice(-4)}`;
+
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
     guildId: message.guildId ?? "global",
@@ -3163,6 +3257,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     isAdmin,
     isServerBooster,
     liveInviteTotals,
+    resolveDisplayName,
   });
   if (!reply) return;
 

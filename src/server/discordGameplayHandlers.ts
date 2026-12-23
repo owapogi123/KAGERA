@@ -22,6 +22,7 @@ import {
 import {
   type DuelFormat,
   type DuelResolutionResult,
+  type DuelWagerCurrency,
   VISIT_SCENES,
   type VisitSceneId,
   acceptDuelChallengeTx,
@@ -340,6 +341,21 @@ async function renderDuelResolutionReply(
     );
   }
 
+  if (res.wagerCurrency && res.wagerPot && res.wagerPot > 0) {
+    const unit = res.wagerCurrency === "gold" ? "Gold" : res.wagerPot === 1 ? "Ticket" : "Tickets";
+    lines.push(`**Wager Pot:** ${winnerLabel} claimed **+${res.wagerPot.toLocaleString()} ${unit}**!`);
+  }
+  if (res.dethronedUserId && res.claimedWantedGold && res.claimedWantedGold > 0) {
+    lines.push(
+      `**DETHRONED!** ${winnerLabel} ended ${formatMention(res.dethronedUserId)}'s **${res.dethronedStreak}-win streak** and claimed the **+${res.claimedWantedGold.toLocaleString()}g WANTED Bounty**!`
+    );
+  }
+  if (res.winnerWantedIssued) {
+    lines.push(
+      `**WANTED:** ${winnerLabel} is on a **${res.winnerWantedIssued.streakCount}-win streak** (**${res.winnerWantedIssued.bountyGold.toLocaleString()}g** bounty — \`kwanted\`)!`
+    );
+  }
+
   // 1) Initial live battle embed (NO SPOILER while the play-once duel GIF plays!)
   const liveEmbed = new EmbedBuilder()
     .setColor(0x3b4252)
@@ -411,11 +427,12 @@ export async function handleDuelCommand(
     return { embed };
   }
 
-  // Detect format (3v3 default, or 5v5) and optional opponent mention
+  // Detect format (3v3 default, or 5v5), optional opponent mention, and optional escrow wager (e.g. 2000g / 5t)
   let format: DuelFormat = "3v3";
   let targetOpponentId: string | null = null;
+  let wager: { currency: DuelWagerCurrency; amount: number } | null = null;
   for (const tok of parts) {
-    const low = tok.toLowerCase();
+    const low = tok.toLowerCase().replace(/,/g, "");
     if (low === "5v5" || low === "5") {
       format = "5v5";
       continue;
@@ -424,10 +441,29 @@ export async function handleDuelCommand(
       continue;
     }
     const parsedId = parseUserMentionOrId(tok);
-    if (parsedId) targetOpponentId = parsedId;
+    if (parsedId) {
+      targetOpponentId = parsedId;
+      continue;
+    }
+    const gMatch = low.match(/^(\d+(?:\.\d+)?)(k)?(?:g|gold)$/);
+    if (gMatch) {
+      const val = Math.round(Number.parseFloat(gMatch[1]) * (gMatch[2] === "k" ? 1000 : 1));
+      if (val > 0) wager = { currency: "gold", amount: val };
+      continue;
+    }
+    const tMatch = low.match(/^(\d+)(?:t|ticket|tickets)$/);
+    if (tMatch) {
+      const val = Number.parseInt(tMatch[1], 10);
+      if (val > 0) wager = { currency: "tickets", amount: val };
+      continue;
+    }
+    if (/^\d+$/.test(low) && targetOpponentId) {
+      const val = Number.parseInt(low, 10);
+      if (val >= 100) wager = { currency: "gold", amount: val };
+    }
   }
 
-  // PvP Challenge Flow (`kduel @user [3v3|5v5]`)
+  // PvP Challenge Flow (`kduel @user [3v3|5v5] [2000g|5t]`)
   if (targetOpponentId) {
     try {
       const challenge = createDuelChallengeTx(
@@ -436,21 +472,36 @@ export async function handleDuelCommand(
         targetOpponentId,
         format,
         options.channelId ?? null,
-        now
+        now,
+        wager
       );
+      const wagerLabel =
+        challenge.wagerCurrency && challenge.wagerAmount > 0
+          ? challenge.wagerCurrency === "gold"
+            ? `${challenge.wagerAmount.toLocaleString()}g`
+            : `${challenge.wagerAmount}t`
+          : null;
+      const potLabel =
+        challenge.wagerCurrency && challenge.wagerAmount > 0
+          ? challenge.wagerCurrency === "gold"
+            ? `${(challenge.wagerAmount * 2).toLocaleString()} Gold`
+            : `${challenge.wagerAmount * 2} Tickets`
+          : null;
+
+      const descLines = [
+        `${formatMention(userId)} challenged ${formatMention(targetOpponentId)} to a **${format.toUpperCase()} Arena Duel**!`,
+        wagerLabel ? `**Escrow Wager:** **${wagerLabel}** each (Winner takes **${potLabel}**)` : null,
+      ].filter((l): l is string => l !== null);
+
       const embed = new EmbedBuilder()
-        .setColor(COLOR_CRIMSON)
-        .setTitle(`Duel Challenge · ${format.toUpperCase()}`)
-        .setDescription(
-          [
-            `${formatMention(userId)} has challenged ${formatMention(targetOpponentId)} to a **${format.toUpperCase()} Tactical Card Duel**!`,
-            "",
-            "• Both fighters deploy their **Job Board + Highest-Effort** cards.",
-            "• Real **Toughness, Quickness, Style, Effort & Bond Bonus** determine every clash.",
-            "• Winner earns **ELO Rating + 120 Gold + 4 Ink Essence**!",
-          ].join("\n")
+        .setColor(wagerLabel ? COLOR_GOLD : COLOR_CRIMSON)
+        .setTitle(
+          wagerLabel
+            ? `Wager Duel Challenge · ${format.toUpperCase()} (${wagerLabel})`
+            : `Duel Challenge · ${format.toUpperCase()}`
         )
-        .setFooter({ text: "Challenge expires in 3 minutes." });
+        .setDescription(descLines.join("\n"))
+        .setFooter({ text: "Expires in 3m · Escrowed wager auto-refunds if declined or expired." });
 
       return {
         content: formatMention(targetOpponentId),
@@ -458,7 +509,7 @@ export async function handleDuelCommand(
         buttons: [
           {
             customId: `${DUEL_ACTION_BUTTON_PREFIX}:${challenge.id}:accept`,
-            label: `Accept ${format.toUpperCase()} Duel`,
+            label: wagerLabel ? `Accept (${wagerLabel} Wager)` : `Accept ${format.toUpperCase()} Duel`,
             disabled: false,
             style: "success",
           },
@@ -507,6 +558,10 @@ export async function handleDuelActionButton(
   try {
     if (action === "decline") {
       const info = declineDuelChallengeTx(db, challengeId, clickingUserId);
+      const refundNote =
+        info.refundedWagerCurrency && info.refundedWagerAmount > 0
+          ? ` (Refunded **${info.refundedWagerAmount.toLocaleString()} ${info.refundedWagerCurrency === "gold" ? "Gold" : "Tickets"}** to ${formatMention(info.challengerId)}.)`
+          : "";
       return {
         ok: true,
         reply: {
@@ -514,7 +569,7 @@ export async function handleDuelActionButton(
             .setColor(0x52525b)
             .setTitle("Duel Declined")
             .setDescription(
-              `${formatMention(clickingUserId)} closed the duel challenge between ${formatMention(info.challengerId)} and ${formatMention(info.opponentId)}.`
+              `${formatMention(clickingUserId)} closed the duel challenge between ${formatMention(info.challengerId)} and ${formatMention(info.opponentId)}.${refundNote}`
             ),
         },
       };

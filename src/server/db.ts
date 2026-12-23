@@ -615,7 +615,80 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     db.exec(`ALTER TABLE guild_settings ADD COLUMN backup_channel_id TEXT`);
   }
 
+  const duelChallengeCols = new Set(
+    (db.prepare(`PRAGMA table_info(duel_challenges)`).all() as { name: string }[]).map(
+      (c) => c.name
+    )
+  );
+  if (!duelChallengeCols.has("wager_currency")) {
+    db.exec(`ALTER TABLE duel_challenges ADD COLUMN wager_currency TEXT`);
+  }
+  if (!duelChallengeCols.has("wager_amount")) {
+    db.exec(`ALTER TABLE duel_challenges ADD COLUMN wager_amount INTEGER NOT NULL DEFAULT 0`);
+  }
+
   db.exec(`
+    CREATE TABLE IF NOT EXISTS card_bounties (
+      id TEXT PRIMARY KEY,
+      poster_id TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      reward_gold INTEGER NOT NULL CHECK (reward_gold >= 100),
+      max_print INTEGER,
+      min_stars INTEGER NOT NULL DEFAULT 1 CHECK (min_stars >= 1 AND min_stars <= 5),
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'fulfilled', 'cancelled', 'expired')),
+      fulfilled_by TEXT,
+      fulfilled_card_code TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      FOREIGN KEY (poster_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_card_bounties_open_char
+      ON card_bounties (status, character_id, reward_gold DESC);
+
+    CREATE TABLE IF NOT EXISTS card_legacy (
+      card_code TEXT PRIMARY KEY,
+      duel_wins INTEGER NOT NULL DEFAULT 0 CHECK (duel_wins >= 0),
+      duel_losses INTEGER NOT NULL DEFAULT 0 CHECK (duel_losses >= 0),
+      duel_kos INTEGER NOT NULL DEFAULT 0 CHECK (duel_kos >= 0),
+      duel_damage INTEGER NOT NULL DEFAULT 0 CHECK (duel_damage >= 0),
+      raid_finishing_blows INTEGER NOT NULL DEFAULT 0 CHECK (raid_finishing_blows >= 0),
+      steals_survived INTEGER NOT NULL DEFAULT 0 CHECK (steals_survived >= 0),
+      was_stolen INTEGER NOT NULL DEFAULT 0 CHECK (was_stolen IN (0, 1)),
+      trade_count INTEGER NOT NULL DEFAULT 0 CHECK (trade_count >= 0),
+      highest_sale_gold INTEGER NOT NULL DEFAULT 0 CHECK (highest_sale_gold >= 0),
+      autograph_text TEXT,
+      autograph_by TEXT,
+      autograph_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS card_provenance_events (
+      id TEXT PRIMARY KEY,
+      card_code TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      actor_id TEXT,
+      target_id TEXT,
+      gold_amount INTEGER,
+      note TEXT,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_card_provenance_code
+      ON card_provenance_events (card_code, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS duel_wanted_bounties (
+      user_id TEXT PRIMARY KEY,
+      streak_count INTEGER NOT NULL DEFAULT 0 CHECK (streak_count >= 0),
+      bounty_gold INTEGER NOT NULL DEFAULT 0 CHECK (bounty_gold >= 0),
+      issued_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS morph_sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,

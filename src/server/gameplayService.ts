@@ -5,7 +5,18 @@ import { computeCardStats } from "../web/engine/cardStats";
 import type { ItemSlug } from "../web/engine/economy";
 import type { OwnedCard } from "../web/engine/gacha";
 import type { KageraDatabase } from "./db";
-import { EconomyError, ensureUserExists, getCardByCode, getFullState } from "./economyService";
+import {
+  EconomyError,
+  consumeItemQty,
+  ensureUserExists,
+  getCardByCode,
+  getFullState,
+} from "./economyService";
+import {
+  type DuelWantedRecord,
+  processDuelWantedUpdateTx,
+  recordCardDuelLegacy,
+} from "./bountyLegacyService";
 import { recordWeeklyDuelWin } from "./weeklyEventService";
 
 // ===========================================================================
@@ -788,15 +799,53 @@ export function simulateTacticalCardDuel(
   };
 }
 
+export type DuelWagerCurrency = "gold" | "tickets";
+export const DUEL_MIN_GOLD_WAGER = 100;
+export const DUEL_MAX_GOLD_WAGER = 250_000;
+export const DUEL_MIN_TICKET_WAGER = 1;
+export const DUEL_MAX_TICKET_WAGER = 250;
+
 export interface DuelChallengeRecord {
   id: string;
   challengerId: string;
   opponentId: string;
   channelId: string | null;
   format: DuelFormat;
+  wagerCurrency: DuelWagerCurrency | null;
+  wagerAmount: number;
   status: "pending" | "completed" | "declined" | "expired";
   createdAt: number;
   expiresAt: number;
+}
+
+export function refundExpiredDuelWagersTx(
+  db: KageraDatabase,
+  now: number = Date.now()
+): number {
+  const tx = db.transaction(() => {
+    const expired = db
+      .prepare(
+        `SELECT id, challenger_id, wager_currency, wager_amount
+         FROM duel_challenges
+         WHERE status = 'pending' AND expires_at <= ?`
+      )
+      .all(now) as Array<{
+      id: string;
+      challenger_id: string;
+      wager_currency: DuelWagerCurrency | null;
+      wager_amount: number;
+    }>;
+
+    for (const row of expired) {
+      db.prepare(`UPDATE duel_challenges SET status = 'expired' WHERE id = ?`).run(row.id);
+      if (row.wager_amount > 0 && (row.wager_currency === "gold" || row.wager_currency === "tickets")) {
+        ensureUserExists(db, row.challenger_id, now);
+        addItemQty(db, row.challenger_id, row.wager_currency, row.wager_amount);
+      }
+    }
+    return expired.length;
+  });
+  return tx();
 }
 
 export function createDuelChallengeTx(
@@ -805,13 +854,37 @@ export function createDuelChallengeTx(
   opponentId: string,
   format: DuelFormat,
   channelId: string | null = null,
-  now: number = Date.now()
+  now: number = Date.now(),
+  wager?: { currency: DuelWagerCurrency; amount: number } | null
 ): DuelChallengeRecord {
   if (challengerId === opponentId) {
     throw new EconomyError(400, "You cannot challenge yourself. Run `kduel` with no mention to battle the Archive Champion AI!");
   }
 
+  let wagerCurrency: DuelWagerCurrency | null = null;
+  let wagerAmount = 0;
+  if (wager && wager.amount > 0) {
+    wagerCurrency = wager.currency;
+    wagerAmount = Math.floor(wager.amount);
+    if (wagerCurrency === "gold") {
+      if (wagerAmount < DUEL_MIN_GOLD_WAGER || wagerAmount > DUEL_MAX_GOLD_WAGER) {
+        throw new EconomyError(
+          400,
+          `Gold wager must be between **${DUEL_MIN_GOLD_WAGER.toLocaleString()}g** and **${DUEL_MAX_GOLD_WAGER.toLocaleString()}g**.`
+        );
+      }
+    } else if (wagerCurrency === "tickets") {
+      if (wagerAmount < DUEL_MIN_TICKET_WAGER || wagerAmount > DUEL_MAX_TICKET_WAGER) {
+        throw new EconomyError(
+          400,
+          `Ticket wager must be between **${DUEL_MIN_TICKET_WAGER}** and **${DUEL_MAX_TICKET_WAGER}** tickets.`
+        );
+      }
+    }
+  }
+
   const tx = db.transaction(() => {
+    refundExpiredDuelWagersTx(db, now);
     ensureUserExists(db, challengerId, now);
     ensureUserExists(db, opponentId, now);
 
@@ -834,12 +907,24 @@ export function createDuelChallengeTx(
       );
     }
 
+    // Lock challenger's wager in escrow immediately (refunded if declined or expired!)
+    if (wagerCurrency && wagerAmount > 0) {
+      consumeItemQty(
+        db,
+        challengerId,
+        wagerCurrency,
+        wagerAmount,
+        wagerCurrency === "gold" ? "Gold" : "Drop Tickets"
+      );
+    }
+
     const id = `duel_${crypto.randomBytes(6).toString("hex")}`;
     const expiresAt = now + DUEL_CHALLENGE_TTL_MS;
     db.prepare(
-      `INSERT INTO duel_challenges (id, challenger_id, opponent_id, channel_id, format, status, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
-    ).run(id, challengerId, opponentId, channelId, format, now, expiresAt);
+      `INSERT INTO duel_challenges
+        (id, challenger_id, opponent_id, channel_id, format, wager_currency, wager_amount, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    ).run(id, challengerId, opponentId, channelId, format, wagerCurrency, wagerAmount, now, expiresAt);
 
     return {
       id,
@@ -847,6 +932,8 @@ export function createDuelChallengeTx(
       opponentId,
       channelId,
       format,
+      wagerCurrency,
+      wagerAmount,
       status: "pending" as const,
       createdAt: now,
       expiresAt,
@@ -872,6 +959,14 @@ export interface DuelResolutionResult {
   opponentGold: number;
   opponentInk: number;
   challengerProfile: DuelProfileRow;
+  wagerCurrency?: DuelWagerCurrency | null;
+  wagerAmount?: number;
+  wagerPot?: number;
+  dethronedUserId?: string | null;
+  dethronedStreak?: number;
+  claimedWantedGold?: number;
+  winnerWantedIssued?: DuelWantedRecord | null;
+  winnerNewlyWanted?: boolean;
 }
 
 function applyEloAndRewardsTx(
@@ -951,6 +1046,8 @@ export function acceptDuelChallengeTx(
           challenger_id: string;
           opponent_id: string;
           format: DuelFormat;
+          wager_currency: DuelWagerCurrency | null;
+          wager_amount: number;
           status: string;
           expires_at: number;
         }
@@ -967,7 +1064,28 @@ export function acceptDuelChallengeTx(
     }
     if (now > row.expires_at) {
       db.prepare(`UPDATE duel_challenges SET status = 'expired' WHERE id = ?`).run(challengeId);
-      throw new EconomyError(400, "This duel challenge expired.");
+      if (row.wager_amount > 0 && (row.wager_currency === "gold" || row.wager_currency === "tickets")) {
+        ensureUserExists(db, row.challenger_id, now);
+        addItemQty(db, row.challenger_id, row.wager_currency, row.wager_amount);
+      }
+      throw new EconomyError(400, "This duel challenge expired (any escrowed wager was refunded).");
+    }
+
+    const wagerCurrency =
+      row.wager_amount > 0 && (row.wager_currency === "gold" || row.wager_currency === "tickets")
+        ? row.wager_currency
+        : null;
+    const wagerAmount = wagerCurrency ? row.wager_amount : 0;
+
+    // Opponent matches the escrowed wager atomically before battle starts
+    if (wagerCurrency && wagerAmount > 0) {
+      consumeItemQty(
+        db,
+        row.opponent_id,
+        wagerCurrency,
+        wagerAmount,
+        wagerCurrency === "gold" ? "Gold" : "Drop Tickets"
+      );
     }
 
     const squadA = draftDuelSquad(db, row.challenger_id, row.format, now);
@@ -981,7 +1099,45 @@ export function acceptDuelChallengeTx(
 
     db.prepare(`UPDATE duel_challenges SET status = 'completed' WHERE id = ?`).run(challengeId);
     const winnerId = recap.winnerSide === "A" ? row.challenger_id : row.opponent_id;
+    const loserId = recap.winnerSide === "A" ? row.opponent_id : row.challenger_id;
     recordWeeklyDuelWin(db, winnerId, now);
+
+    // Pay full 2x wager pot to the winner!
+    const wagerPot = wagerCurrency && wagerAmount > 0 ? wagerAmount * 2 : 0;
+    if (wagerCurrency && wagerPot > 0) {
+      addItemQty(db, winnerId, wagerCurrency, wagerPot);
+    }
+
+    // Record Living Card Legacy battle stats onto every fighter card
+    for (const f of recap.teamA) {
+      recordCardDuelLegacy(db, f.code, {
+        won: recap.winnerSide === "A",
+        kos: f.kos,
+        damageDealt: f.damageDealt,
+        isMvp: recap.mvpSide === "A" && f.name === recap.mvpName && f.damageDealt === recap.mvpDamage,
+        ownerId: row.challenger_id,
+        now,
+      });
+    }
+    for (const f of recap.teamB) {
+      recordCardDuelLegacy(db, f.code, {
+        won: recap.winnerSide === "B",
+        kos: f.kos,
+        damageDealt: f.damageDealt,
+        isMvp: recap.mvpSide === "B" && f.name === recap.mvpName && f.damageDealt === recap.mvpDamage,
+        ownerId: row.opponent_id,
+        now,
+      });
+    }
+
+    // Update WANTED 5+ Win Streak Bounties & check if a WANTED champion was DETHRONED!
+    const winnerProfAfter = getDuelProfile(db, winnerId, now);
+    const wantedRes = processDuelWantedUpdateTx(db, {
+      winnerId,
+      winnerNewStreak: winnerProfAfter.winStreak,
+      loserId,
+      now,
+    });
 
     return {
       recap,
@@ -999,6 +1155,14 @@ export function acceptDuelChallengeTx(
       opponentGold: resB.gold,
       opponentInk: resB.ink,
       challengerProfile: getDuelProfile(db, row.challenger_id, now),
+      wagerCurrency,
+      wagerAmount,
+      wagerPot,
+      dethronedUserId: wantedRes.dethronedUserId,
+      dethronedStreak: wantedRes.dethronedStreak,
+      claimedWantedGold: wantedRes.claimedWantedGold,
+      winnerWantedIssued: wantedRes.winnerWantedIssued,
+      winnerNewlyWanted: wantedRes.winnerNewlyWanted,
     };
   });
 
@@ -1009,19 +1173,43 @@ export function declineDuelChallengeTx(
   db: KageraDatabase,
   challengeId: string,
   actorUserId: string
-): { challengerId: string; opponentId: string } {
-  const row = db
-    .prepare(`SELECT challenger_id, opponent_id, status FROM duel_challenges WHERE id = ?`)
-    .get(challengeId) as { challenger_id: string; opponent_id: string; status: string } | undefined;
-  if (!row) throw new EconomyError(404, "Duel challenge not found.");
-  if (actorUserId !== row.opponent_id && actorUserId !== row.challenger_id) {
-    throw new EconomyError(403, "Only participants can decline or cancel this duel.");
-  }
-  if (row.status !== "pending") {
-    throw new EconomyError(400, "This duel challenge is already closed.");
-  }
-  db.prepare(`UPDATE duel_challenges SET status = 'declined' WHERE id = ?`).run(challengeId);
-  return { challengerId: row.challenger_id, opponentId: row.opponent_id };
+): { challengerId: string; opponentId: string; refundedWagerCurrency: DuelWagerCurrency | null; refundedWagerAmount: number } {
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(`SELECT challenger_id, opponent_id, wager_currency, wager_amount, status FROM duel_challenges WHERE id = ?`)
+      .get(challengeId) as
+      | {
+          challenger_id: string;
+          opponent_id: string;
+          wager_currency: DuelWagerCurrency | null;
+          wager_amount: number;
+          status: string;
+        }
+      | undefined;
+    if (!row) throw new EconomyError(404, "Duel challenge not found.");
+    if (actorUserId !== row.opponent_id && actorUserId !== row.challenger_id) {
+      throw new EconomyError(403, "Only participants can decline or cancel this duel.");
+    }
+    if (row.status !== "pending") {
+      throw new EconomyError(400, "This duel challenge is already closed.");
+    }
+    db.prepare(`UPDATE duel_challenges SET status = 'declined' WHERE id = ?`).run(challengeId);
+    let refundedWagerCurrency: DuelWagerCurrency | null = null;
+    let refundedWagerAmount = 0;
+    if (row.wager_amount > 0 && (row.wager_currency === "gold" || row.wager_currency === "tickets")) {
+      refundedWagerCurrency = row.wager_currency;
+      refundedWagerAmount = row.wager_amount;
+      ensureUserExists(db, row.challenger_id, Date.now());
+      addItemQty(db, row.challenger_id, refundedWagerCurrency, refundedWagerAmount);
+    }
+    return {
+      challengerId: row.challenger_id,
+      opponentId: row.opponent_id,
+      refundedWagerCurrency,
+      refundedWagerAmount,
+    };
+  });
+  return tx();
 }
 
 export function runAiDuelTx(
@@ -1051,6 +1239,26 @@ export function runAiDuelTx(
       recordWeeklyDuelWin(db, userId, now);
     }
 
+    // Record Living Card Legacy battle stats onto every player card that fought
+    for (const f of recap.teamA) {
+      recordCardDuelLegacy(db, f.code, {
+        won: recap.winnerSide === "A",
+        kos: f.kos,
+        damageDealt: f.damageDealt,
+        isMvp: recap.mvpSide === "A" && f.name === recap.mvpName && f.damageDealt === recap.mvpDamage,
+        ownerId: userId,
+        now,
+      });
+    }
+
+    const profAfter = getDuelProfile(db, userId, now);
+    const wantedRes = processDuelWantedUpdateTx(db, {
+      winnerId: recap.winnerSide === "A" ? userId : null,
+      winnerNewStreak: profAfter.winStreak,
+      loserId: recap.winnerSide === "B" ? userId : null,
+      now,
+    });
+
     return {
       recap,
       challengerId: userId,
@@ -1066,7 +1274,12 @@ export function runAiDuelTx(
       challengerInk: resA.ink,
       opponentGold: 0,
       opponentInk: 0,
-      challengerProfile: getDuelProfile(db, userId, now),
+      challengerProfile: profAfter,
+      dethronedUserId: wantedRes.dethronedUserId,
+      dethronedStreak: wantedRes.dethronedStreak,
+      claimedWantedGold: wantedRes.claimedWantedGold,
+      winnerWantedIssued: wantedRes.winnerWantedIssued,
+      winnerNewlyWanted: wantedRes.winnerNewlyWanted,
     };
   });
 

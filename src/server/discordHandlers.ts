@@ -227,6 +227,19 @@ import {
   handleVisitSceneButton,
 } from "./discordGameplayHandlers";
 import {
+  BOUNTY_CLAIM_BUTTON_PREFIX,
+  buildBountyMatchAlertLine,
+  handleBountyActionButton,
+  handleBountyCommand,
+  handleLegacyCommand,
+  handleSignCommand,
+  handleWantedCommand,
+} from "./discordBountyLegacyHandlers";
+import {
+  findMatchingOpenBountiesForCard,
+  recordCardDropContestLegacy,
+} from "./bountyLegacyService";
+import {
   AUCTION_ACTION_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
@@ -244,6 +257,7 @@ export {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
   AUCTION_ACTION_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
+  BOUNTY_CLAIM_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
   DUEL_ACTION_BUTTON_PREFIX,
@@ -258,6 +272,11 @@ export {
   buildGiveawayReply,
   buildSettledGiveawayEmbed,
   handleBioCommand,
+  handleBountyActionButton,
+  handleBountyCommand,
+  handleLegacyCommand,
+  handleSignCommand,
+  handleWantedCommand,
   handleCodexClaimButton,
   handleCodexCommand,
   handleGiveawayButton,
@@ -1223,6 +1242,13 @@ export const SLASH_COMMANDS = [
           { name: "5v5 Full Squad Duel", value: "5v5" },
           { name: "Seasonal Duel Rankings", value: "top" }
         )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("wager")
+        .setDescription("Optional escrow wager for PvP (e.g. 2000g or 5t)")
+        .setRequired(false)
+        .setMaxLength(16)
     ),
   new SlashCommandBuilder()
     .setName("raid")
@@ -1377,6 +1403,38 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("mostwished")
     .setDescription("View the Top 15 Most-Wishlisted characters in the server with estimated Gold values"),
+  new SlashCommandBuilder()
+    .setName("bounty")
+    .setDescription("Escrow Bounty Board: post Gold bounties for target cards or turn in matching drops")
+    .addStringOption((opt) =>
+      opt
+        .setName("args")
+        .setDescription("Leave blank to view, or `<character> <gold> [#maxprint] [5*]` / `claim <id> <code>` / `cancel <id>`")
+        .setRequired(false)
+        .setMaxLength(96)
+    ),
+  new SlashCommandBuilder()
+    .setName("legacy")
+    .setDescription("Inspect a card's Living Legacy certificate: battle KOs, steal history, peak sale & autograph")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code (defaults to your latest card)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("sign")
+    .setDescription("Permanently autograph a card you originally dropped (etched forever on its Legacy slab)")
+    .addStringOption((opt) =>
+      opt.setName("code").setDescription("Card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt.setName("message").setDescription("Short autograph message (2–48 chars)").setRequired(true).setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("wanted")
+    .setDescription("View the Neo-Pop WANTED poster & Gold bounties on undefeated 5+ win-streak Duel champions"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1737,9 +1795,27 @@ export async function handleDropCommand(
   const wishlistAlertContent =
     alertSegments.length > 0 ? `Wishlist Alert: ${alertSegments.join(" · ")}` : undefined;
 
+  const bountyDropTags: string[] = [];
+  for (const slot of slots) {
+    const matches = findMatchingOpenBountiesForCard(
+      db,
+      {
+        characterId: slot.card.characterId,
+        printNumber: slot.card.printNumber,
+        stars: slot.card.stars,
+      },
+      now
+    );
+    if (matches.length > 0) {
+      const ch = getCharacterById(slot.card.characterId);
+      bountyDropTags.push(`**${ch.name}** — **${matches[0].rewardGold.toLocaleString()}g**`);
+    }
+  }
+
   const bonusLines = [
     bonusGlassStarAwarded ? "✦ **Weekend Bonus:** +1 Glass Star Entity!" : null,
     dropPartyGoldBonus > 0 ? `✦ **Drop Party Bonus:** +${dropPartyGoldBonus} Gold!` : null,
+    bountyDropTags.length > 0 ? `🎯 **BOUNTY ON BOARD:** ${bountyDropTags.join(" · ")}` : null,
   ].filter((l): l is string => l !== null);
   const weekendBonusLine = bonusLines.length > 0 ? `\n${bonusLines.join(" · ")}` : "";
 
@@ -1882,8 +1958,17 @@ export function handleClaimButton(
     }
 
     recordQuestEventTx(db, claimerUserId, "claim", 1, now);
+    if (result.wasStolen || result.rivalCount > 0) {
+      recordCardDropContestLegacy(db, result.claimedCard.code, {
+        wasStolen: Boolean(result.wasStolen),
+        rivalCount: result.rivalCount,
+        winnerId: claimerUserId,
+        dropperId: parsed.dropOwnerId,
+        now,
+      });
+    }
 
-    const { announcement, embed } = buildClaimOutcomeEmbed({
+    const { announcement: baseAnnouncement, embed } = buildClaimOutcomeEmbed({
       claimedCard: result.claimedCard,
       dropOwnerId: parsed.dropOwnerId,
       winnerUserId: claimerUserId,
@@ -1892,6 +1977,12 @@ export function handleClaimButton(
       wasStolen: Boolean(result.wasStolen),
       wonByDropperPriority: Boolean(result.wonByDropperPriority),
     });
+    const bountyAlert = buildBountyMatchAlertLine(
+      db,
+      { ...result.claimedCard, ownerId: claimerUserId },
+      now
+    );
+    const announcement = bountyAlert ? `${baseAnnouncement}\n${bountyAlert}` : baseAnnouncement;
 
     return {
       ok: true,
@@ -1958,8 +2049,17 @@ export function handleResolveDropContest(
   }
 
   recordQuestEventTx(db, res.winnerUserId, "claim", 1, now);
+  if (res.wasStolen || res.rivalCount > 0) {
+    recordCardDropContestLegacy(db, res.claimedCard.code, {
+      wasStolen: Boolean(res.wasStolen),
+      rivalCount: res.rivalCount,
+      winnerId: res.winnerUserId,
+      dropperId: dropOwnerId,
+      now,
+    });
+  }
 
-  const { announcement, embed } = buildClaimOutcomeEmbed({
+  const { announcement: baseAnnouncement, embed } = buildClaimOutcomeEmbed({
     claimedCard: res.claimedCard,
     dropOwnerId,
     winnerUserId: res.winnerUserId,
@@ -1968,6 +2068,12 @@ export function handleResolveDropContest(
     wasStolen: res.wasStolen,
     wonByDropperPriority: res.wonByDropperPriority,
   });
+  const bountyAlert = buildBountyMatchAlertLine(
+    db,
+    { ...res.claimedCard, ownerId: res.winnerUserId },
+    now
+  );
+  const announcement = bountyAlert ? `${baseAnnouncement}\n${bountyAlert}` : baseAnnouncement;
 
   return {
     resolved: true,
@@ -4406,6 +4512,10 @@ export type ParsedPrefixCommand =
   | { command: "auction"; args: string }
   | { command: "bid"; args: string }
   | { command: "blackmarket" }
+  | { command: "bounty"; args: string }
+  | { command: "legacy"; args: string }
+  | { command: "sign"; args: string }
+  | { command: "wanted" }
   | { command: "start" }
   | { command: "help"; query: string };
 
@@ -4932,6 +5042,21 @@ export function parsePrefixCommand(
     case "bm":
     case "blackmarket":
       return { command: "blackmarket" };
+    case "bounty":
+    case "bounties":
+    case "bty":
+      return { command: "bounty", args: rest.slice(0, 96) };
+    case "legacy":
+    case "leg":
+    case "provenance":
+    case "cert":
+      return { command: "legacy", args: rest.slice(0, 32) };
+    case "sign":
+    case "autograph":
+      return { command: "sign", args: rest.slice(0, 80) };
+    case "wanted":
+    case "wtd":
+      return { command: "wanted" };
     case "h":
     case "help":
     case "commands":
@@ -4990,6 +5115,7 @@ export async function handlePrefixMessage(
     isAdmin?: boolean;
     isServerBooster?: boolean;
     liveInviteTotals?: ReadonlyMap<string, number> | null;
+    resolveDisplayName?: (uid: string) => string;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommandForUser(db, userId, rawContent);
@@ -5352,6 +5478,26 @@ export async function handlePrefixMessage(
         now: options.now,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
         randomFn: options.randomFn,
+      });
+    case "bounty":
+      return handleBountyCommand(db, userId, parsed.args, { now: options.now });
+    case "legacy":
+      return handleLegacyCommand(db, userId, parsed.args, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        resolveDisplayName: options.resolveDisplayName,
+      });
+    case "sign":
+      return handleSignCommand(db, userId, parsed.args, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        resolveDisplayName: options.resolveDisplayName,
+      });
+    case "wanted":
+      return handleWantedCommand(db, userId, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        resolveDisplayName: options.resolveDisplayName,
       });
     case "help":
       return handleHelpCommand(db, userId, parsed.query);
