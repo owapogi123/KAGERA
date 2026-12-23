@@ -186,7 +186,8 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
 
   const overview = adminGetTelemetryOverview(db, now);
   assert.equal(overview.economy.totalMembersTracked, 2);
-  assert.equal(overview.dailySeries.length, 7);
+  assert.equal(overview.dailySeries.length, 10);
+  assert.equal(overview.regionBreakdown.length, 2);
   assert.equal(overview.host.online, true);
   assert.equal(overview.host.memLimitMb, 512);
   assert.equal(overview.host.pingMs, 42);

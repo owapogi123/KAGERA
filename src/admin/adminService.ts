@@ -913,12 +913,20 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
 
   const totalUsers = countRow(`SELECT COUNT(*) AS c FROM users`);
   const totalMembersTracked = countRow(`SELECT COUNT(*) AS c FROM member_telemetry`);
+  const activeCollectors = countRow(`SELECT COUNT(DISTINCT owner_id) AS c FROM cards`);
   const totalCards = countRow(`SELECT COUNT(*) AS c FROM cards`);
+  const totalCosmetics = countRow(`SELECT COUNT(*) AS c FROM cosmetic_instances`);
   const totalGold = countRow(
     `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gold'`
   );
   const totalTickets = countRow(
     `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'tickets'`
+  );
+  const totalGems = countRow(
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gems'`
+  );
+  const totalGlassStars = countRow(
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'glass_star_entity'`
   );
   const activeAuctions = countRow(`SELECT COUNT(*) AS c FROM card_auctions WHERE status = 'active'`);
   const activeBounties = countRow(`SELECT COUNT(*) AS c FROM card_bounties WHERE status = 'open'`);
@@ -926,7 +934,28 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
   const activeMarket = countRow(`SELECT COUNT(*) AS c FROM market_listings WHERE status = 'active'`);
   const totalAudits = countRow(`SELECT COUNT(*) AS c FROM admin_audit_log`);
 
-  // Real 7-day daily drops & member joins series from SQLite
+  // Real star-tier distribution from SQLite
+  const starRows = db
+    .prepare(`SELECT stars, COUNT(*) AS c FROM cards GROUP BY stars`)
+    .all() as Array<{ stars: number; c: number }>;
+  const starDistribution: Record<string, number> = { "5": 0, "4": 0, "3": 0, "2": 0, "1": 0 };
+  for (const r of starRows) {
+    const key = String(r.stars);
+    if (key in starDistribution) starDistribution[key] = r.c;
+  }
+
+  // Real member region/locale distribution from SQLite
+  const regionBreakdown = db
+    .prepare(
+      `SELECT COALESCE(region_label, 'Discord Privacy (Locale Pending)') AS region, COUNT(*) AS count
+       FROM member_telemetry
+       GROUP BY COALESCE(region_label, 'Discord Privacy (Locale Pending)')
+       ORDER BY count DESC
+       LIMIT 6`
+    )
+    .all() as Array<{ region: string; count: number }>;
+
+  // Real 10-day daily drops & member joins series from SQLite
   const dayMs = 86_400_000;
   const startOfTodayUtc = Date.UTC(
     new Date(now).getUTCFullYear(),
@@ -934,10 +963,10 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
     new Date(now).getUTCDate()
   );
   const dailySeries: Array<{ day: string; drops: number; joins: number }> = [];
-  for (let i = 6; i >= 0; i--) {
+  for (let i = 9; i >= 0; i--) {
     const from = startOfTodayUtc - i * dayMs;
     const to = from + dayMs;
-    const label = new Date(from).toISOString().slice(5, 10);
+    const label = new Date(from).toISOString().slice(8, 10);
     const drops =
       (
         db
@@ -1006,9 +1035,13 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
     economy: {
       totalUsers,
       totalMembersTracked,
+      activeCollectors,
       totalCards,
+      totalCosmetics,
       totalGold,
       totalTickets,
+      totalGems,
+      totalGlassStars,
       activeAuctions,
       activeBounties,
       activeGiveaways,
@@ -1016,6 +1049,8 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
       totalAudits,
       rosterSize: CHARACTERS.length,
     },
+    starDistribution,
+    regionBreakdown,
     dailySeries,
     host,
   };
