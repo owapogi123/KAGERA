@@ -15,6 +15,8 @@ export const ALLOWED_IMAGE_BASE_DOMAINS = [
   "weserv.nl",
   "wsrv.nl",
   "cdn.jsdelivr.net",
+  "cdn.discordapp.com",
+  "media.discordapp.net",
 ] as const;
 
 const IPV4_PATTERN = /^\d{1,3}(?:\.\d{1,3}){3}$/;

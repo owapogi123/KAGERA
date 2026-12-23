@@ -1,9 +1,6 @@
 import { type Image, type SKRSContext2D, createCanvas, loadImage } from "@napi-rs/canvas";
 import fs from "node:fs";
 import path from "node:path";
-import { ensureSignatureFrameLoaded, renderCardToCanvas } from "../render";
-import type { ArtCropConfig } from "../web/engine/cardLayout";
-import type { OwnedCard } from "../web/engine/gacha";
 import type { LoadedNodeArtwork } from "./serverArtResolver";
 
 export const PROFILE_CARD_W = 750;
@@ -31,24 +28,6 @@ async function getProfileBackdrop(): Promise<Image | null> {
   }
 }
 
-function drawRoundedRect(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 function drawCircularAvatar(
   ctx: SKRSContext2D,
   avatar: LoadedNodeArtwork | null,
@@ -58,9 +37,9 @@ function drawCircularAvatar(
   radius: number
 ): void {
   ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-  ctx.shadowBlur = 10;
-  ctx.shadowOffsetY = 2;
+  ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 6;
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fillStyle = "#121318";
@@ -78,26 +57,45 @@ function drawCircularAvatar(
     const dh = avatar.height * scale;
     ctx.drawImage(avatar.image, cx - dw / 2, cy - dh / 2, dw, dh);
   } else {
-    const grad = ctx.createRadialGradient(cx, cy - radius * 0.3, 4, cx, cy, radius);
-    grad.addColorStop(0, "#381820");
+    const grad = ctx.createRadialGradient(cx, cy - radius * 0.3, 6, cx, cy, radius);
+    grad.addColorStop(0, "#421A24");
     grad.addColorStop(1, "#120B0E");
     ctx.fillStyle = grad;
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
-    ctx.fillStyle = "#E8D5B5";
-    ctx.font = `700 ${Math.round(radius * 0.92)}px ${FONT_DISPLAY}`;
+    ctx.fillStyle = "#EFE2CC";
+    ctx.font = `700 ${Math.round(radius * 0.86)}px ${FONT_DISPLAY}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(fallbackLetter.toUpperCase(), cx, cy + 1);
+    ctx.fillText(fallbackLetter.toUpperCase(), cx, cy + 2);
   }
   ctx.restore();
 
-  // Thin antique champagne-gold bezel ring
+  // Double antique champagne-gold portrait bezel
   ctx.save();
   ctx.beginPath();
-  ctx.arc(cx, cy, radius + 1, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(218, 192, 146, 0.78)";
-  ctx.lineWidth = 1.6;
+  ctx.arc(cx, cy, radius + 1.5, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(222, 196, 152, 0.85)";
+  ctx.lineWidth = 2;
   ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 8, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(222, 196, 152, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDiamond(ctx: SKRSContext2D, cx: number, cy: number, r: number, color: string): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r * 0.8, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r * 0.8, cy);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
@@ -110,26 +108,21 @@ function formatCompactNum(n: number): string {
 export interface RenderProfileCardOptions {
   displayName: string;
   clanTag?: string | null;
+  clanName?: string | null;
   level?: number | null;
   joinedAt: number;
   totalCards: number;
   lowPrintCount: number;
+  dropsCount: number;
+  grabsCount: number;
   gold: number;
   avatar: LoadedNodeArtwork | null;
-  topCard?: {
-    card: OwnedCard;
-    wishlistCount: number;
-    isWishlisted: boolean;
-    artwork: LoadedNodeArtwork | null;
-    crop: ArtCropConfig;
-  } | null;
 }
 
 /**
- * Renders the vertical 750×1000 KAGERA Heirloom Collector Profile PNG:
- * handmade oxblood mulberry paper + dried botanicals + black silk bow + crimson wax seal,
- * composited with the player's avatar, letterpress nameplate, live Top Card (with real Frame,
- * Glow & Color Hunt Morph), and minimal gallery colophon stats.
+ * Renders the vertical 750×1000 KAGERA Heirloom Collector Profile PNG (for `kprofile`):
+ * handmade oxblood mulberry paper + dried rosebuds + black silk bow + crimson wax seal,
+ * showcasing the collector's framed avatar, identity, and minimal stats inside the recessed obsidian mount.
  */
 export async function renderProfileCardPng(options: RenderProfileCardOptions): Promise<Buffer> {
   const canvas = createCanvas(PROFILE_CARD_W, PROFILE_CARD_H);
@@ -137,7 +130,6 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  // 1. Bespoke heirloom physical backdrop (fallback dark crimson paper if missing in test env)
   const backdrop = await getProfileBackdrop();
   if (backdrop) {
     ctx.drawImage(backdrop, 0, 0, PROFILE_CARD_W, PROFILE_CARD_H);
@@ -153,163 +145,116 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
     ctx.fillRect(198, 258, 355, 505);
   }
 
-  // Exact recessed inner well coordinates measured on 750×1000 backdrop
   const WELL_X = 198;
   const WELL_Y = 258;
   const WELL_W = 355;
   const WELL_H = 505;
   const CENTER_X = 375;
 
-  // 2. Top Mat Band (y: 184..250): Embossed Museum Collector Nameplate (Avatar + Name + Clan/Level)
-  const cleanName = (options.displayName.trim() || "Collector").slice(0, 20);
+  const cleanName = (options.displayName.trim() || "Collector").slice(0, 18);
   const nameUpper = cleanName.toUpperCase();
-  const subBits: string[] = [];
-  if (options.clanTag) subBits.push(`[${options.clanTag.toUpperCase()}]`);
-  if (typeof options.level === "number" && options.level > 0) subBits.push(`LV.${options.level}`);
-  const joinedDate = new Date(options.joinedAt);
-  const joinedLabel = joinedDate.toLocaleDateString("en-US", {
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  }).toUpperCase();
-  subBits.push(`EST. ${joinedLabel}`);
-  const subtitle = subBits.join("  ·  ");
+  const joinedLabel = new Date(options.joinedAt)
+    .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })
+    .toUpperCase();
 
+  // 1. Quiet archival colophon stamped in the top charcoal mat band
   ctx.save();
-  ctx.font = `700 ${nameUpper.length > 14 ? 22 : 26}px ${FONT_DISPLAY}`;
-  const nameW = Math.min(285, ctx.measureText(nameUpper).width);
-  ctx.font = `600 13px ${FONT_MONO}`;
-  const subW = Math.min(305, ctx.measureText(subtitle).width);
-  const textBlockW = Math.max(nameW, subW);
-  const avRadius = 22;
-  const avGap = 14;
-  const headerTotalW = avRadius * 2 + avGap + textBlockW;
-  const headerStartX = Math.round(CENTER_X - headerTotalW / 2);
-  const headerCenterY = 217;
-
-  drawCircularAvatar(
-    ctx,
-    options.avatar,
-    cleanName[0] ?? "K",
-    headerStartX + avRadius,
-    headerCenterY,
-    avRadius
-  );
-
-  const textX = headerStartX + avRadius * 2 + avGap;
-  ctx.textAlign = "left";
+  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 1;
-
-  ctx.font = `700 ${nameUpper.length > 14 ? 22 : 26}px ${FONT_DISPLAY}`;
-  ctx.fillStyle = "#F3E7D3";
-  ctx.fillText(nameUpper, textX, headerCenterY - 8, 290);
-
-  ctx.font = `600 13px ${FONT_MONO}`;
-  ctx.fillStyle = "rgba(222, 196, 152, 0.88)";
-  ctx.fillText(subtitle, textX, headerCenterY + 13, 305);
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.fillStyle = "rgba(222, 196, 152, 0.68)";
+  ctx.fillText("KAGERA  ·  COLLECTOR PROFILE", CENTER_X, 218);
   ctx.restore();
 
-  // 3. Recessed Center Obsidian Window (x: 198..553, y: 258..763): Live Showcase Top Card!
-  if (options.topCard) {
-    await ensureSignatureFrameLoaded(options.topCard.card.cosmetics.frame);
-    const cardCanvas = renderCardToCanvas({
-      card: options.topCard.card,
-      wishlistCount: options.topCard.wishlistCount,
-      isWishlisted: options.topCard.isWishlisted,
-      artwork: options.topCard.artwork,
-      crop: options.topCard.crop,
-      timeSec: 1.2,
-    });
-
-    // Subtle matte gallery recess depth behind the mounted card
-    const padX = 16;
-    const maxW = WELL_W - padX * 2; // 323px
-    const maxH = WELL_H - 32; // 473px
-    const cardAspect = 600 / 840;
-    let drawW = maxW;
-    let drawH = Math.round(drawW / cardAspect);
-    if (drawH > maxH) {
-      drawH = maxH;
-      drawW = Math.round(drawH * cardAspect);
-    }
-    const drawX = Math.round(WELL_X + (WELL_W - drawW) / 2);
-    const drawY = Math.round(WELL_Y + (WELL_H - drawH) / 2);
-
-    ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
-    ctx.shadowBlur = 22;
-    ctx.shadowOffsetY = 10;
-    drawRoundedRect(ctx, drawX, drawY, drawW, drawH, 12);
-    ctx.fillStyle = "#08090C";
-    ctx.fill();
-    ctx.restore();
-
-    ctx.drawImage(cardCanvas, drawX, drawY, drawW, drawH);
-  } else {
-    // Clean heirloom emblem state for brand-new collectors with 0 cards
-    ctx.save();
-    const emptyCy = WELL_Y + WELL_H / 2 - 18;
-    drawCircularAvatar(ctx, options.avatar, cleanName[0] ?? "K", CENTER_X, emptyCy, 56);
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = `700 18px ${FONT_DISPLAY}`;
-    ctx.fillStyle = "#EFE3CE";
-    ctx.fillText(nameUpper, CENTER_X, emptyCy + 84, WELL_W - 44);
-
-    ctx.font = `600 11.5px ${FONT_MONO}`;
-    ctx.fillStyle = "rgba(216, 189, 143, 0.65)";
-    ctx.fillText("NO SHOWCASE CARD YET", CENTER_X, emptyCy + 110);
-    ctx.restore();
-  }
-
-  // 4. Bottom Mat Band (y: 774..834, strictly x: 142..468 so it stays well clear of the crimson wax seal!)
-  const statLeft = 142;
-  const statRight = 468;
-  const statSpan = statRight - statLeft;
-  const cols = [
-    { label: "CARDS", value: formatCompactNum(options.totalCards) },
-    { label: "LOW PRINTS", value: formatCompactNum(options.lowPrintCount) },
-    { label: "GOLD", value: formatCompactNum(options.gold) },
-  ];
-
+  // 2. Subtle inner hairline border inside the recessed matte obsidian well
   ctx.save();
-  // Subtle antique gold horizontal hairline above stats
-  const ruleGrad = ctx.createLinearGradient(statLeft, 0, statRight, 0);
-  ruleGrad.addColorStop(0, "rgba(216, 189, 143, 0)");
-  ruleGrad.addColorStop(0.18, "rgba(216, 189, 143, 0.34)");
-  ruleGrad.addColorStop(0.82, "rgba(216, 189, 143, 0.34)");
-  ruleGrad.addColorStop(1, "rgba(216, 189, 143, 0)");
+  ctx.strokeStyle = "rgba(222, 196, 152, 0.16)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(WELL_X + 14, WELL_Y + 14, WELL_W - 28, WELL_H - 28);
+  ctx.restore();
+
+  // 3. Centerpiece Portrait Avatar (large, crisp, no random Top Card!)
+  const avCy = WELL_Y + 126;
+  drawCircularAvatar(ctx, options.avatar, cleanName[0] ?? "K", CENTER_X, avCy, 66);
+
+  // 4. Collector Name + Clan / Level Badge
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.78)";
+  ctx.shadowBlur = 6;
+  ctx.shadowOffsetY = 2;
+
+  ctx.font = `700 ${nameUpper.length > 13 ? 25 : 30}px ${FONT_DISPLAY}`;
+  ctx.fillStyle = "#F5EAD6";
+  ctx.fillText(nameUpper, CENTER_X, WELL_Y + 234, WELL_W - 44);
+
+  const subParts: string[] = [];
+  if (options.clanTag) subParts.push(`[${options.clanTag.toUpperCase()}]`);
+  if (typeof options.level === "number" && options.level > 0) subParts.push(`LEVEL ${options.level}`);
+  if (subParts.length === 0) subParts.push("COLLECTOR");
+
+  ctx.font = `600 13px ${FONT_MONO}`;
+  ctx.fillStyle = "rgba(222, 196, 152, 0.86)";
+  ctx.fillText(subParts.join("  ·  "), CENTER_X, WELL_Y + 266, WELL_W - 44);
+
+  // Antique gold ornamental rule with center diamond
+  ctx.shadowBlur = 0;
+  const ruleHalf = 104;
+  const ruleY = WELL_Y + 298;
+  const ruleGrad = ctx.createLinearGradient(CENTER_X - ruleHalf, 0, CENTER_X + ruleHalf, 0);
+  ruleGrad.addColorStop(0, "rgba(222, 196, 152, 0)");
+  ruleGrad.addColorStop(0.3, "rgba(222, 196, 152, 0.45)");
+  ruleGrad.addColorStop(0.5, "rgba(245, 224, 184, 0.85)");
+  ruleGrad.addColorStop(0.7, "rgba(222, 196, 152, 0.45)");
+  ruleGrad.addColorStop(1, "rgba(222, 196, 152, 0)");
   ctx.fillStyle = ruleGrad;
-  ctx.fillRect(statLeft, 774, statSpan, 1);
+  ctx.fillRect(CENTER_X - ruleHalf, ruleY, ruleHalf * 2, 1.2);
+  drawDiamond(ctx, CENTER_X, ruleY + 0.6, 4.2, "#DFC28D");
 
-  const colW = statSpan / cols.length;
-  for (let i = 0; i < cols.length; i++) {
-    const cx = Math.round(statLeft + colW * i + colW / 2);
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-    ctx.shadowBlur = 3;
-    ctx.shadowOffsetY = 1;
+  // 5. Clean 2×2 Stat Pillars inside the lower half of the recessed obsidian window
+  const gridCells = [
+    { label: "CARDS", value: formatCompactNum(options.totalCards), col: 0, row: 0 },
+    { label: "LOW PRINTS", value: formatCompactNum(options.lowPrintCount), col: 1, row: 0 },
+    { label: "DROPS", value: formatCompactNum(options.dropsCount), col: 0, row: 1 },
+    { label: "GRABS", value: formatCompactNum(options.grabsCount), col: 1, row: 1 },
+  ];
+  const colCenters = [WELL_X + WELL_W * 0.28, WELL_X + WELL_W * 0.72];
+  const rowYs = [WELL_Y + 354, WELL_Y + 432];
 
-    ctx.font = `700 20px ${FONT_MONO}`;
-    ctx.fillStyle = "#F5E9D4";
-    ctx.fillText(cols[i].value, cx, 796, colW - 10);
+  // Subtle crosshair hairlines dividing the 2×2 grid
+  ctx.fillStyle = "rgba(222, 196, 152, 0.16)";
+  ctx.fillRect(CENTER_X, WELL_Y + 324, 1, 134);
+  ctx.fillRect(WELL_X + 44, WELL_Y + 391, WELL_W - 88, 1);
+
+  for (const cell of gridCells) {
+    const cx = Math.round(colCenters[cell.col]);
+    const cy = rowYs[cell.row];
+    ctx.font = `700 24px ${FONT_MONO}`;
+    ctx.fillStyle = "#F5EAD6";
+    ctx.fillText(cell.value, cx, cy - 8);
 
     ctx.font = `600 10.5px ${FONT_SANS}`;
-    ctx.fillStyle = "rgba(222, 196, 152, 0.78)";
-    ctx.fillText(cols[i].label, cx, 818, colW - 10);
-
-    // Subtle vertical divider dot between columns
-    if (i < cols.length - 1) {
-      const divX = Math.round(statLeft + colW * (i + 1));
-      ctx.fillStyle = "rgba(216, 189, 143, 0.25)";
-      ctx.fillRect(divX, 788, 1, 32);
-    }
+    ctx.fillStyle = "rgba(222, 196, 152, 0.72)";
+    ctx.fillText(cell.label, cx, cy + 16);
   }
+  ctx.restore();
+
+  // 6. Bottom Mat Band (left of the crimson wax seal): Gold & Joined Date colophon
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+
+  ctx.font = `700 14px ${FONT_MONO}`;
+  ctx.fillStyle = "#F2E4CC";
+  ctx.fillText(`GOLD  ${formatCompactNum(options.gold)}`, 154, 796);
+
+  ctx.font = `600 11px ${FONT_MONO}`;
+  ctx.fillStyle = "rgba(222, 196, 152, 0.74)";
+  ctx.fillText(`JOINED ${joinedLabel}`, 154, 818);
   ctx.restore();
 
   return await canvas.encode("png");

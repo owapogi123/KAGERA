@@ -1242,17 +1242,15 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "userinfo") {
     const targetUser = interaction.options.getUser("user") ?? interaction.user;
-    await interaction.deferReply();
-    const reply = await handleUserInfoCommand(db, targetUser.id, {
+    const reply = handleUserInfoCommand(db, targetUser.id, {
       displayName: targetUser.displayName ?? targetUser.username,
       avatarUrl: targetUser.displayAvatarURL({ extension: "png", size: 256 }),
       guildId: interaction.guildId,
       isSelf: targetUser.id === interaction.user.id,
-      allowRemoteAutoFetch: true,
     });
-    await interaction.editReply({
+    await interaction.reply({
       embeds: [reply.embed],
-      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
@@ -2551,6 +2549,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     (parsed.command === "drop" ||
       parsed.command === "view" ||
       parsed.command === "album" ||
+      parsed.command === "profile" ||
       parsed.command === "shop" ||
       parsed.command === "rank" ||
       parsed.command === "levels") &&
@@ -2565,7 +2564,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
   let targetDisplayName: string | undefined;
   let targetUsername: string | undefined;
   let targetAvatarUrl: string | null | undefined;
-  if (parsed.command === "userinfo" || parsed.command === "rank") {
+  if (parsed.command === "userinfo" || parsed.command === "profile" || parsed.command === "rank") {
     const targetId = parsed.targetUserId ?? message.author.id;
     let resolvedUser =
       targetId === message.author.id

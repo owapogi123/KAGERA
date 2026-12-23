@@ -118,13 +118,11 @@ test("Collector Clans: founding sink, weekly drop pooling, work Gold/Ink perks, 
   assert.equal(workRes.clanBonus!.bonusInk, 1);
   assert.ok(workRes.payout.inkEssence >= 1);
 
-  // Profile crest appears in kui + vertical 750x1000 profile PNG
-  const uiReply = await handleUserInfoCommand(db, "member2", {
-    now: now + 6000,
-    allowRemoteAutoFetch: false,
-  });
+  // Profile crest appears in kui (clean text-only)
+  const uiReply = handleUserInfoCommand(db, "member2", { now: now + 6000 });
   assert.ok((uiReply.embed.data.title ?? "").includes("[KGR]"));
-  assert.ok(uiReply.attachment?.buffer && readPngDimensions(uiReply.attachment.buffer).height === 1000);
+  assert.ok((uiReply.embed.data.description ?? "").includes("Crimson Pine"));
+  assert.equal(uiReply.attachment, undefined);
 
   // After 8 days without upkeep payment, perks go dormant
   const expiredTime = now + CLAN_UPKEEP_PERIOD_MS + 86_400_000;

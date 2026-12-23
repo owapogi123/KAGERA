@@ -1032,7 +1032,7 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
 
   assert.deepEqual(parsePrefixCommand("k!ui"), { command: "userinfo", targetUserId: null });
   assert.deepEqual(parsePrefixCommand("K!USERINFO"), { command: "userinfo", targetUserId: null });
-  assert.deepEqual(parsePrefixCommand("k!profile"), { command: "userinfo", targetUserId: null });
+  assert.deepEqual(parsePrefixCommand("k!profile"), { command: "profile", targetUserId: null });
   assert.deepEqual(parsePrefixCommand(`k!ui <@${otherId}>`), {
     command: "userinfo",
     targetUserId: otherId,
@@ -1042,19 +1042,28 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
     targetUserId: otherId,
   });
 
-  // Fresh self profile starts cleanly with concise text-only embed + vertical 750x1000 heirloom PNG
+  // Fresh self kui is clean Karuta/Sofi-style text-only User Info (no image attachment, no Top Card)
   const freshUi = await handlePrefixMessage(db, userId, "k!ui", {
+    now: t0,
+    targetDisplayName: "owa",
+  });
+  assert.ok(freshUi);
+  const freshJson = freshUi.embed.toJSON();
+  assert.equal(freshJson.title, "User Info — owa");
+  assert.equal(freshUi.attachment, undefined);
+  assert.match(freshJson.description ?? "", /Cards: \*\*0\*\*/);
+  assert.match(freshJson.description ?? "", /Drops: \*\*0\*\*/);
+  assert.doesNotMatch(freshJson.description ?? "", /Top Card/);
+
+  // k!profile renders the vertical 750x1000 heirloom PNG without a Top Card
+  const freshProfile = await handlePrefixMessage(db, userId, "k!profile", {
     now: t0,
     targetDisplayName: "owa",
     allowRemoteAutoFetch: false,
   });
-  assert.ok(freshUi);
-  const freshJson = freshUi.embed.toJSON();
-  assert.equal(freshJson.title, "owa");
-  assert.equal(freshJson.fields ?? undefined, undefined);
-  assert.match(freshJson.description ?? "", /Cards \*\*0\*\*/);
-  assert.match(freshJson.description ?? "", /Gold \*\*0\*\*/);
-  assert.ok(freshUi.attachment?.buffer && freshUi.attachment.buffer.length > 1000);
+  assert.ok(freshProfile);
+  assert.equal(freshProfile.embed.toJSON().title, "owa");
+  assert.ok(freshProfile.attachment?.buffer && freshProfile.attachment.buffer.length > 1000);
 
   // Inspecting an unknown user reports cleanly without creating a phantom DB row
   const unknownUi = await handlePrefixMessage(db, userId, `k!ui <@${otherId}>`, { now: t0 + 100 });
@@ -1105,19 +1114,23 @@ test("k!ui / k!userinfo displays real SQLite profile stats, top card, and target
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 4_000,
   });
 
-  // Another user inspecting userId sees concise real SQLite stats + Top Card + vertical 750x1000 PNG
+  // Another user inspecting userId sees clean Karuta/Sofi-style text-only stats (no Top Card, no PNG)
   const updatedUi = await handlePrefixMessage(db, otherId, `k!ui <@${userId}>`, {
     now: t0 + 2_000 + GRAB_COOLDOWN_MS + 5_000,
     targetDisplayName: "owa",
-    allowRemoteAutoFetch: false,
   });
   assert.ok(updatedUi);
   const json = updatedUi.embed.toJSON();
-  assert.equal(json.title, "owa");
-  assert.equal(json.fields ?? undefined, undefined);
-  assert.match(json.description ?? "", /Cards \*\*1\*\*/);
-  assert.match(json.description ?? "", new RegExp(`\\[${claim1.claimedCard!.code}\\]`));
-  assert.ok(updatedUi.attachment?.buffer && updatedUi.attachment.buffer.length > 1000);
+  assert.equal(json.title, "User Info — owa");
+  assert.equal(updatedUi.attachment, undefined);
+  assert.match(json.description ?? "", /Cards: \*\*1\*\*/);
+  assert.match(json.description ?? "", /Wishlist: \*\*1\*\*/);
+  assert.match(json.description ?? "", /Drops: \*\*1\*\*/);
+  assert.match(json.description ?? "", /Grabs: \*\*2\*\*/);
+  assert.match(json.description ?? "", /Burns: \*\*1\*\*/);
+  assert.match(json.description ?? "", /Work: \*\*1\*\*/);
+  assert.doesNotMatch(json.description ?? "", /Top Card/);
+  assert.match(json.footer?.text ?? "", /Grab: 2m 56s/);
 
   db.close();
 });
