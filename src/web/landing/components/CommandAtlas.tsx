@@ -18,11 +18,11 @@ import {
 import { KageraButton } from "./KageraButton";
 import { dispatchSakugaStrike } from "./SakugaVfxOverlay";
 
-const PREFIX_OPTIONS = ["k!", "k", "!", "."];
+const PREFIX_OPTIONS = ["k", "k!", "!", "."];
 const INITIAL_VISIBLE = 8;
 
 export function CommandAtlas() {
-  const [prefix, setPrefix] = useState("k!");
+  const [prefix, setPrefix] = useState("k");
   const [category, setCategory] = useState<BotCommandCategoryId | "all">("all");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -98,7 +98,7 @@ export function CommandAtlas() {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={`Filter (${prefix}d, ${prefix}trade, ${prefix}lu)...`}
+                placeholder={`Filter (${prefix}d, ${prefix}value, ${prefix}event, ${prefix}codex)...`}
                 aria-label="Search KAGERA commands"
                 className="w-full bg-transparent py-1 pr-7 pl-7 font-mono text-sm font-semibold text-[#0B0B0D] placeholder:text-[#78746A] focus:outline-none"
               />

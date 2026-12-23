@@ -9,7 +9,7 @@ import {
 } from "../motion/variants";
 import { dispatchSakugaStrike } from "./SakugaVfxOverlay";
 
-type ChapterId = "contests" | "forge" | "trades" | "ranks";
+type ChapterId = "contests" | "forge" | "trades" | "ranks" | "events";
 
 interface ChapterDef {
   id: ChapterId;
@@ -25,37 +25,46 @@ const CHAPTERS: ChapterDef[] = [
     id: "contests",
     num: "01",
     eyebrow: "DROP SHOWDOWNS",
-    title: "2.5s Priority & Millisecond Grabs",
+    title: "2.5s Priority & Weekend 2× Boosts",
     summary:
-      "Trigger a 3-card spread in any Discord channel. Claim buttons track exact grab speed, protect the dropper for 2.5 seconds, and count every rival challenger.",
-    command: "/drop · k!d",
+      "Trigger a 3-card spread in any Discord channel. Claim buttons protect the dropper for 2.5s, expire in 60s, and automatically grant 2× Wishlist Luck + Bonus Glass Star Entities every weekend.",
+    command: "/drop · kd",
   },
   {
     id: "forge",
     num: "02",
     eyebrow: "COSMETIC FORGE",
-    title: "Signature Frames & Animated GIF Auras",
+    title: "Mythic Frames, 10-Roll Morphs & Swap",
     summary:
-      "Dress your favorite prints in Thin Gold Foil, Collector Slabs, metallic ink morphs, and animated GIF auras rendered directly into Discord.",
-    command: "/frame · /morph · /aura",
+      "Preview & equip Mythic Frames with a 1-click picker, roll 110+ Color Hunt palettes (with 0.1% Super Rare Pure Black/White), and transfer cosmetics cleanly between prints with kswap.",
+    command: "/useframe · /morph · /swap",
   },
   {
     id: "trades",
     num: "03",
     eyebrow: "PLAYER ECONOMY",
-    title: "Live Multi-Item Trades & Marketplace",
+    title: "Live Trades, Auctions & Price Tracker",
     summary:
-      "Swap cards, Gold, and Drop Tickets with live two-sided confirmation, list low-print grails on the server Marketplace, and lock prized pulls.",
-    command: "/trade · /market · /sell",
+      "Negotiate trades right in chat with live visual boards, run timed Card Auctions, check real server sale prices with kvalue, and browse the Top 15 Most-Wishlisted grails.",
+    command: "/trade · /value · /auction",
   },
   {
     id: "ranks",
     num: "04",
-    eyebrow: "PROGRESSION",
-    title: "Job Board Shifts & Global Rankings",
+    eyebrow: "PROGRESSION & CODEX",
+    title: "Series Codex, Duels & Heirloom Profiles",
     summary:
-      "Assign your highest-effort cards to work shifts for daily payouts, build unbroken daily streaks, and climb server Collector & Wealth leaderboards.",
-    command: "/work · /jobboard · /leaderboard",
+      "Complete anime sets in the Series Codex for Gold, Tickets & Series Master titles, battle in 3v3/5v5 Duels & World Raids, and customize your vertical kprofile with 4 heirloom paper themes.",
+    command: "/codex · /theme · /duel",
+  },
+  {
+    id: "events",
+    num: "05",
+    eyebrow: "COMMUNITY & EVENTS",
+    title: "Weekly Races, Giveaways & Drop Parties",
+    summary:
+      "Compete in automatic Weekly Drop & Duel Races for Gold, Tickets & exclusive titles, host escrowed card/Gold giveaways, rain Gold on active chatters, and track server invite contests.",
+    command: "/event · /giveaway · /rain",
   },
 ];
 
@@ -614,6 +623,99 @@ export function ArsenalChapters() {
                         </div>
                       </div>
                     ))}
+                  </motion.div>
+                )}
+
+                {/* STAGE 05: COMMUNITY EVENTS & HEIRLOOM PROFILES */}
+                {activeId === "events" && (
+                  <motion.div
+                    key="stage-events"
+                    initial={{ opacity: 0, x: 14 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -12 }}
+                    transition={{ duration: 0.18, ease: SLASH_EASE }}
+                    className="relative z-10 w-full max-w-xl space-y-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4]/15 pb-4">
+                      <div className="flex items-center gap-2">
+                        <Flame className="h-4 w-4 text-[#D91B24]" aria-hidden="true" />
+                        <span className="font-display text-xs font-extrabold tracking-[0.18em] text-[#EFECE4] uppercase">
+                          LIVE SERVER EVENTS &amp; HEIRLOOM THEMES
+                        </span>
+                      </div>
+                      <span className="font-mono text-[10px] font-bold text-[#18D688]">
+                        SAT–SUN 2× ACTIVE
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {[
+                        {
+                          tag: "KEVENT",
+                          title: "Weekly Drop & Duel Races",
+                          detail: "Auto Monday payouts · 1,500g + 3 Tickets + Drop Sovereign title",
+                        },
+                        {
+                          tag: "KGIVEAWAY",
+                          title: "Escrowed Giveaways",
+                          detail: "1-click Join button for cards, Gold & Tickets with auto winner draw",
+                        },
+                        {
+                          tag: "KCODEX",
+                          title: "Series Completion Codex",
+                          detail: "Track every anime set & unlock exclusive Series Master titles",
+                        },
+                        {
+                          tag: "KRAIN",
+                          title: "Server Rain & Drop Party",
+                          detail: "Rain Gold on chatters or launch a 30m +100% Wishlist Drop Party",
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.tag}
+                          className="border border-[#EFECE4]/18 bg-[#0B0B0D] p-3.5"
+                        >
+                          <div className="font-mono text-[10px] font-bold tracking-[0.2em] text-[#D91B24]">
+                            {item.tag}
+                          </div>
+                          <div className="mt-1 font-display text-xs font-extrabold text-[#EFECE4] uppercase">
+                            {item.title}
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-[#A8A49A]">
+                            {item.detail}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div>
+                      <div className="mb-2.5 flex items-center justify-between font-mono text-[10px] font-bold tracking-[0.2em] text-[#B8B4A9] uppercase">
+                        <span>4 HEIRLOOM KPROFILE BACKDROPS</span>
+                        <span className="text-[#FFD028]">KTHEME</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-2.5">
+                        {[
+                          { label: "Crimson", src: "/assets/kprofile-backdrop.png" },
+                          { label: "Obsidian", src: "/assets/kprofile-obsidian.jpg" },
+                          { label: "Ivory", src: "/assets/kprofile-ivory.jpg" },
+                          { label: "Midnight", src: "/assets/kprofile-midnight.jpg" },
+                        ].map((theme) => (
+                          <div
+                            key={theme.label}
+                            className="overflow-hidden border border-[#EFECE4]/25 bg-[#0B0B0D]"
+                          >
+                            <img
+                              src={theme.src}
+                              alt={`${theme.label} Heirloom Profile Theme`}
+                              className="aspect-[3/4] w-full object-cover"
+                            />
+                            <div className="px-1.5 py-1 text-center font-mono text-[9px] font-bold tracking-[0.14em] text-[#EFECE4] uppercase">
+                              {theme.label}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>

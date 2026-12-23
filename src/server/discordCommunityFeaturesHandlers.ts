@@ -1,4 +1,7 @@
 import { EmbedBuilder } from "discord.js";
+import { renderSingleCardPng } from "../render";
+import { getCharacterById } from "../web/data/characters";
+import { AURAS, FRAMES, getMorphById } from "../web/data/cosmetics";
 import type { KageraDatabase } from "./db";
 import type {
   DiscordButtonSpec,
@@ -7,7 +10,15 @@ import type {
   DiscordSelectMenuResult,
   DiscordSelectMenuSpec,
 } from "./discordHandlers";
-import { DEFAULT_PLAYER_ID, EconomyError } from "./economyService";
+import {
+  DEFAULT_PLAYER_ID,
+  EconomyError,
+  getCardByCode,
+  getEffectiveRosterConfig,
+  getItemQty,
+} from "./economyService";
+import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import { assertCardTransferable, swapCardCosmeticsTx } from "./socialService";
 import {
   DROP_PARTY_COST_GOLD,
   DROP_PARTY_GOLD_BONUS,
@@ -38,6 +49,7 @@ import {
 
 export const GIVEAWAY_BUTTON_PREFIX = "kgr_gw";
 export const CODEX_CLAIM_BUTTON_PREFIX = "kgr_cdx";
+export const SWAP_BUTTON_PREFIX = "kgr_swap";
 export const TITLE_SELECT_PREFIX = "kagera_title_select";
 export const THEME_SELECT_PREFIX = "kagera_theme_select";
 
@@ -732,6 +744,227 @@ export function handleRainCommand(
     };
   } catch (err) {
     if (err instanceof EconomyError) return errReply("Rain Unavailable", err.message);
+    throw err;
+  }
+}
+
+// ===========================================================================
+// 5. CARD COSMETIC TRANSFER / SWAP (`kswap <fromCode> <toCode>` / `/swap`)
+// ===========================================================================
+
+function describeCardCosmetics(card: {
+  cosmetics: { frame: string; morph: string; aura: string };
+}): string {
+  const parts: string[] = [];
+  if (card.cosmetics.frame !== "common_silver") {
+    const f = FRAMES.find((x) => x.id === card.cosmetics.frame);
+    parts.push(`Frame: **${f?.name ?? card.cosmetics.frame}**`);
+  }
+  if (card.cosmetics.morph !== "default_silver") {
+    const m = getMorphById(card.cosmetics.morph);
+    parts.push(`Morph: **${m?.name ?? card.cosmetics.morph}**`);
+  }
+  if (card.cosmetics.aura !== "none") {
+    const a = AURAS.find((x) => x.id === card.cosmetics.aura);
+    parts.push(`Glow: **${a?.name ?? card.cosmetics.aura}**`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Base (No cosmetics)";
+}
+
+export async function handleSwapCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawFromCode: string,
+  rawToCode: string,
+  options: { allowRemoteAutoFetch?: boolean; prefix?: string } = {}
+): Promise<DiscordCommandReply> {
+  const fromClean = rawFromCode.trim();
+  const toClean = rawToCode.trim();
+  const prefix = options.prefix ?? "k";
+
+  if (!fromClean || !toClean) {
+    return errReply(
+      "Card Cosmetic Swap",
+      `Usage: \`${prefix}swap <fromCode> <toCode>\`\nTransfers/swaps Frame, Morph, and Glow between two of your cards (**1× Swap Orb**).`
+    );
+  }
+  if (fromClean.toLowerCase() === toClean.toLowerCase()) {
+    return errReply("Invalid Swap", "Pick two different card codes.");
+  }
+
+  try {
+    assertCardTransferable(db, fromClean, userId);
+    assertCardTransferable(db, toClean, userId);
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Swap Blocked", err.message);
+    throw err;
+  }
+
+  const fromLookup = getCardByCode(db, fromClean)!;
+  const toLookup = getCardByCode(db, toClean)!;
+
+  const hasAny =
+    fromLookup.card.frameInstanceId !== null ||
+    toLookup.card.frameInstanceId !== null ||
+    fromLookup.card.auraInstanceId !== null ||
+    toLookup.card.auraInstanceId !== null ||
+    fromLookup.card.cosmetics.morph !== "default_silver" ||
+    toLookup.card.cosmetics.morph !== "default_silver";
+
+  if (!hasAny) {
+    return errReply(
+      "Nothing to Swap",
+      `Neither \`[${fromLookup.card.code}]\` nor \`[${toLookup.card.code}]\` has a custom Frame, Morph, or Glow.`
+    );
+  }
+
+  const orbs = getItemQty(db, userId, "swap_orb");
+  if (orbs < 1) {
+    return errReply(
+      "Swap Orb Required",
+      `Swapping card cosmetics costs **1× Swap Orb** (you own **0**). Craft one in \`${prefix}shop consumables\`.`
+    );
+  }
+
+  // Render live preview of destination card wearing the incoming cosmetics!
+  const previewCard = {
+    ...toLookup.card,
+    cosmetics: {
+      ...toLookup.card.cosmetics,
+      frame: fromLookup.card.cosmetics.frame,
+      morph: fromLookup.card.cosmetics.morph,
+      aura: fromLookup.card.cosmetics.aura,
+    },
+  };
+  const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, userId);
+  const resolved = await resolveAndLoadServerCardArtwork(
+    db,
+    previewCard.characterId,
+    rosterArtUrls,
+    rosterArtCrops,
+    previewCard.customPortraitUrl,
+    { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+  );
+  const pngBuffer = await renderSingleCardPng({
+    card: previewCard,
+    wishlistCount: toLookup.wishlistCount,
+    isWishlisted: toLookup.isOwnerWishlisted,
+    artwork: resolved.artwork,
+    crop: resolved.crop,
+    timeSec: 0.9,
+  });
+  const filename = `kagera-swap-${fromLookup.card.code}-${toLookup.card.code}.png`;
+
+  const fromCh = getCharacterById(fromLookup.card.characterId);
+  const toCh = getCharacterById(toLookup.card.characterId);
+
+  const embed = new EmbedBuilder()
+    .setColor(COLOR_GOLD)
+    .setTitle("Confirm Cosmetic Swap")
+    .setDescription(
+      [
+        `**${fromCh.name}** \`[${fromLookup.card.code}]\` (#${fromLookup.card.printNumber}) ⇄ **${toCh.name}** \`[${toLookup.card.code}]\` (#${toLookup.card.printNumber})`,
+        `Incoming on \`[${toLookup.card.code}]\`: ${describeCardCosmetics(fromLookup.card)}`,
+        `Cost: **1× Swap Orb** (you own **${orbs}**)`,
+      ].join("\n")
+    )
+    .setImage(`attachment://${filename}`);
+
+  const buttons: DiscordButtonSpec[] = [
+    {
+      customId: `${SWAP_BUTTON_PREFIX}:confirm:${userId}:${fromLookup.card.code}:${toLookup.card.code}`,
+      label: "Confirm Swap (1 Orb)",
+      disabled: false,
+      style: "success",
+    },
+    {
+      customId: `${SWAP_BUTTON_PREFIX}:cancel:${userId}:${fromLookup.card.code}:${toLookup.card.code}`,
+      label: "Cancel",
+      disabled: false,
+      style: "secondary",
+    },
+  ];
+
+  return {
+    embed,
+    attachment: { buffer: pngBuffer, filename },
+    buttons,
+  };
+}
+
+export async function handleSwapButton(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  options: { allowRemoteAutoFetch?: boolean; now?: number } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 5 || parts[0] !== SWAP_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid swap confirmation button." };
+  }
+  const [, action, ownerId, fromCode, toCode] = parts;
+  if (actorUserId !== ownerId) {
+    return { ok: false, ephemeralMessage: "Only the card owner can confirm this swap." };
+  }
+  if (action === "cancel") {
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(COLOR_PRIMARY)
+          .setTitle("Cosmetic Swap Cancelled")
+          .setDescription("No cosmetics or Swap Orbs were changed."),
+      },
+    };
+  }
+  if (action !== "confirm") {
+    return { ok: false, ephemeralMessage: "Unknown swap action." };
+  }
+
+  try {
+    const res = swapCardCosmeticsTx(db, actorUserId, fromCode, toCode, options.now ?? Date.now());
+    const toLookup = getCardByCode(db, res.toCard.code)!;
+    const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, actorUserId);
+    const resolved = await resolveAndLoadServerCardArtwork(
+      db,
+      res.toCard.characterId,
+      rosterArtUrls,
+      rosterArtCrops,
+      res.toCard.customPortraitUrl,
+      { allowRemoteAutoFetch: options.allowRemoteAutoFetch }
+    );
+    const pngBuffer = await renderSingleCardPng({
+      card: res.toCard,
+      wishlistCount: toLookup.wishlistCount,
+      isWishlisted: toLookup.isOwnerWishlisted,
+      artwork: resolved.artwork,
+      crop: resolved.crop,
+      timeSec: 0.9,
+    });
+    const filename = `kagera-swapped-${res.toCard.code}.png`;
+    const fromCh = getCharacterById(res.fromCard.characterId);
+    const toCh = getCharacterById(res.toCard.characterId);
+
+    return {
+      ok: true,
+      reply: {
+        embed: new EmbedBuilder()
+          .setColor(COLOR_MINT)
+          .setTitle("Cosmetic Swap Complete")
+          .setDescription(
+            [
+              `Swapped cosmetics between **${fromCh.name}** \`[${res.fromCard.code}]\` and **${toCh.name}** \`[${res.toCard.code}]\`.`,
+              `Now on \`[${res.toCard.code}]\`: ${describeCardCosmetics(res.toCard)}`,
+            ].join("\n")
+          )
+          .setImage(`attachment://${filename}`),
+        attachment: { buffer: pngBuffer, filename },
+      },
+    };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return { ok: false, ephemeralMessage: err.message };
+    }
     throw err;
   }
 }

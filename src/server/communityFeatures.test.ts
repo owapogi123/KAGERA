@@ -11,12 +11,17 @@ import {
 } from "./economyService";
 import {
   GIVEAWAY_BUTTON_PREFIX,
+  SWAP_BUTTON_PREFIX,
+  USEFRAME_SELECT_PREFIX,
   handleGiveawayButton,
   handlePrefixMessage,
   handleProfileThemeSelectMenu,
+  handleSwapButton,
   handleTitleSelectMenu,
+  handleUseFrameSelectMenu,
   parsePrefixCommand,
 } from "./discordHandlers";
+import { addWishlistTx } from "./economyService";
 import {
   DROP_PARTY_COST_GOLD,
   DROP_PARTY_GOLD_BONUS,
@@ -360,6 +365,95 @@ test("Invite Tracker: diffs invite snapshots, deduplicates rejoins, flags <7d ac
   const lbReply = await handlePrefixMessage(db, inviter, "kinvites", { guildId, now });
   assert.ok(lbReply);
   assert.match(lbReply.embed.toJSON().description ?? "", new RegExp(inviter));
+
+  db.close();
+});
+
+test("Smart frame order (kframe/kuseframe), 1-click frame picker dropdown, kswap cosmetic transfer & kmostwished", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const user = "950000000000000001";
+  const user2 = "950000000000000002";
+
+  seedCard(db, user, "zx2qh", "gojo", 45, 4, now);
+  seedCard(db, user, "low2", "gojo", 2, 5, now + 1000);
+  addItemQty(db, user, "swap_orb", 2);
+
+  // Give user 2 distinct unequipped frames
+  db.prepare(
+    `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at) VALUES (?, ?, 'frame', ?, ?)`
+  ).run("frm_t1", user, "myth_qilin_azure_spirit", now);
+  db.prepare(
+    `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at) VALUES (?, ?, 'frame', ?, ?)`
+  ).run("frm_t2", user, "myth_bloodmoon_wisteria", now);
+
+  // 1. Reversed order `kframe Abyssal Azure Spirit zx2qh` works seamlessly!
+  const reversedPreview = await handlePrefixMessage(db, user, "kframe Abyssal Azure Spirit zx2qh", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(reversedPreview);
+  assert.notEqual(reversedPreview.ephemeral, true);
+  assert.match(reversedPreview.embed.toJSON().title ?? "", /Abyssal Azure Spirit/i);
+
+  // 2. Reversed order `kuseframe Abyssal Azure Spirit zx2qh` works seamlessly!
+  const reversedUse = await handlePrefixMessage(db, user, "kuseframe Abyssal Azure Spirit zx2qh", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(reversedUse);
+  assert.notEqual(reversedUse.ephemeral, true);
+  assert.match(reversedUse.embed.toJSON().title ?? "", /Confirm Apply Frame/i);
+
+  // 3. Running `kuseframe zx2qh` with 2+ unequipped frames opens 1-click dropdown picker!
+  const pickerReply = await handlePrefixMessage(db, user, "kuseframe zx2qh", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(pickerReply?.selectMenu);
+  assert.ok(pickerReply.selectMenu.customId.startsWith(`${USEFRAME_SELECT_PREFIX}:`));
+  const picked = await handleUseFrameSelectMenu(
+    db,
+    user,
+    pickerReply.selectMenu.customId,
+    "frm_t1",
+    { now, allowRemoteAutoFetch: false }
+  );
+  assert.equal(picked.ok, true);
+  assert.match(picked.reply?.embed.toJSON().title ?? "", /Confirm Apply Frame/i);
+
+  // 4. Equip frame + morph on zx2qh, then transfer cleanly to low2 via `kswap zx2qh low2`!
+  db.prepare(`UPDATE cards SET frame_instance_id = 'frm_t1', morph_preset_id = 'pure_black' WHERE code = 'zx2qh'`).run();
+  const swapPreview = await handlePrefixMessage(db, user, "kswap zx2qh low2", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(swapPreview?.buttons && swapPreview.buttons.length === 2);
+  assert.ok(swapPreview.buttons[0].customId.startsWith(`${SWAP_BUTTON_PREFIX}:confirm:`));
+
+  const swapped = await handleSwapButton(db, user, swapPreview.buttons[0].customId, {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(swapped.ok, true);
+  assert.equal(getItemQty(db, user, "swap_orb"), 1);
+  assert.equal(getCardByCode(db, "low2")?.card.frameInstanceId, "frm_t1");
+  assert.equal(getCardByCode(db, "low2")?.card.cosmetics.morph, "pure_black");
+  assert.equal(getCardByCode(db, "zx2qh")?.card.frameInstanceId, null);
+
+  // 5. Most-Wishlisted rankings (`kmostwished` / `kmw` / `kwl top`)
+  addWishlistTx(db, user, "gojo", now);
+  addWishlistTx(db, user2, "gojo", now);
+  addWishlistTx(db, user, "sukuna", now);
+
+  assert.deepEqual(parsePrefixCommand("kmw", "k"), { command: "mostwished" });
+  assert.deepEqual(parsePrefixCommand("kwl top", "k"), { command: "mostwished" });
+
+  const mwReply = await handlePrefixMessage(db, user, "kmostwished", { now });
+  assert.ok(mwReply);
+  const mwDesc = mwReply.embed.toJSON().description ?? "";
+  assert.match(mwDesc, /Satoru Gojo/);
+  assert.match(mwDesc, /♥ \*\*2\*\*/);
 
   db.close();
 });

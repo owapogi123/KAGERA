@@ -17,6 +17,7 @@ import { DEFAULT_PLAYER_ID } from "./economyService";
 import {
   type CharacterMarketValueReport,
   getCharacterMarketValue,
+  getMostWishlistedCharacters,
   getUserTransferHistory,
 } from "./marketValueService";
 import {
@@ -234,6 +235,35 @@ export function handleValueSelectMenu(
   return {
     ok: true,
     embed: buildMarketValueEmbed(report),
+  };
+}
+
+export function handleMostWishlistedCommand(
+  db: KageraDatabase,
+  limit = 15
+): DiscordCommandReply {
+  const rows = getMostWishlistedCharacters(db, limit);
+  if (rows.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(COLOR_PRIMARY)
+        .setTitle("Most-Wishlisted Characters")
+        .setDescription("No characters have been wishlisted yet. Run `kwa <character>` to start!"),
+    };
+  }
+
+  const lines = rows.map((r) => {
+    const medal =
+      r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : r.rank === 3 ? "🥉" : `\`${String(r.rank).padStart(2, " ")}.\``;
+    return `${medal} **${r.character.name}** (*${r.character.series}*) — ♥ **${r.wishlistCount}** · ~**${r.estimatedLowPrintGold.toLocaleString()}g** (#1–#9)`;
+  });
+
+  return {
+    embed: new EmbedBuilder()
+      .setColor(COLOR_GOLD)
+      .setTitle(`Most-Wishlisted Characters (Top ${rows.length})`)
+      .setDescription(lines.join("\n"))
+      .setFooter({ text: "Run kvalue <character> for full price breakdown" }),
   };
 }
 

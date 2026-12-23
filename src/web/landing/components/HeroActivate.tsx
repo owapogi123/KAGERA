@@ -20,9 +20,9 @@ interface HeroActivateProps {
 }
 
 const TELEMETRY_SPECS = [
-  { value: "2.5s", label: "DROPPER PRIORITY", tag: "CONTEST" },
+  { value: "2,175+", label: "COLLECTIBLE CARDS", tag: "ROSTER" },
   { value: "600×840", label: "FULL-ART CANVAS", tag: "PRINT" },
-  { value: "FREE", label: "ZERO PAYWALL", tag: "DISCORD" },
+  { value: "63", label: "LIVE COMMANDS", tag: "DISCORD" },
 ];
 
 export function HeroActivate({
@@ -184,9 +184,11 @@ export function HeroActivate({
             className="mt-6 max-w-xl text-base leading-relaxed font-medium text-[#2A2926] sm:text-lg"
           >
             Turn any Discord server into a razor-fast anime card colosseum. Summon
-            three full-art portraits at once, fight over Natural{" "}
-            <strong className="font-bold text-[#0B0B0D]">5★ Mints</strong> down to the
-            millisecond, and forge custom collector frames &amp; live player trades.
+            three full-art portraits at once, hunt Natural{" "}
+            <strong className="font-bold text-[#0B0B0D]">5★ Mints</strong> &amp;{" "}
+            <strong className="font-bold text-[#0B0B0D]">Color Hunt Morphs</strong>,
+            track real market values, complete Series Codex sets, and compete in
+            Weekend 2× Races &amp; live Card Auctions.
           </motion.p>
 
           {/* Architectural Verb Strip */}

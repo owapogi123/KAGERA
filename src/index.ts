@@ -123,12 +123,14 @@ import {
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
   STARTER_CLAIM_BUTTON_PREFIX,
+  SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   MORPH_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  USEFRAME_SELECT_PREFIX,
   VALUE_SELECT_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
   VOTE_BUTTON_PREFIX,
@@ -197,6 +199,7 @@ import {
   handleMinigameCommand,
   handleMorphButton,
   handleMorphCommand,
+  handleMostWishlistedCommand,
   handleMultiBurnButton,
   handleMultiBurnCommand,
   handlePrefixCommand,
@@ -215,6 +218,8 @@ import {
   handleShopTabButton,
   handleStartCommand,
   handleStarterClaimButton,
+  handleSwapButton,
+  handleSwapCommand,
   handleTagCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
@@ -224,6 +229,7 @@ import {
   handleUpgradeCommand,
   handleUseFrameButton,
   handleUseFrameCommand,
+  handleUseFrameSelectMenu,
   handleUserInfoCommand,
   handleValueCommand,
   handleValueSelectMenu,
@@ -506,6 +512,31 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId.startsWith(`${USEFRAME_SELECT_PREFIX}:`)) {
+      const selectedInstanceId = interaction.values[0] ?? "";
+      await interaction.deferUpdate();
+      const result = await handleUseFrameSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedInstanceId,
+        { prefix: getEffectiveUserPrefix(db, interaction.user.id) }
+      );
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to preview selected frame.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${TITLE_SELECT_PREFIX}:`)) {
       const selectedVal = interaction.values[0] ?? "";
       const isBooster = Boolean(
@@ -635,6 +666,24 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       await interaction.reply({
         content: "You're clicking too fast. Wait a few seconds and try again.",
         flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${SWAP_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleSwapButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to complete cosmetic swap.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
       });
       return;
     }
@@ -1609,6 +1658,30 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handleInvitesCommand(db, interaction.guildId ?? "global", userId, {
       liveTotalsByUserId: liveTotals,
     });
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "swap") {
+    const fromCode = interaction.options.getString("from") ?? "";
+    const toCode = interaction.options.getString("to") ?? "";
+    await interaction.deferReply();
+    const reply = await handleSwapCommand(db, userId, fromCode, toCode, {
+      prefix: getEffectiveUserPrefix(db, userId),
+    });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "mostwished") {
+    const reply = handleMostWishlistedCommand(db, 15);
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,

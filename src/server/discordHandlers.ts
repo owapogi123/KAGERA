@@ -116,6 +116,7 @@ import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
+  SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
   buildGiveawayReply,
@@ -128,6 +129,8 @@ import {
   handleProfileThemeCommand,
   handleProfileThemeSelectMenu,
   handleRainCommand,
+  handleSwapButton,
+  handleSwapCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
 } from "./discordCommunityFeaturesHandlers";
@@ -136,6 +139,7 @@ import { handleInvitesCommand } from "./inviteTrackerService";
 import {
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
+  handleMostWishlistedCommand,
   handleTransferHistoryCommand,
   handleValueCommand,
   handleValueSelectMenu,
@@ -156,6 +160,7 @@ import {
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  USEFRAME_SELECT_PREFIX,
   attachShopRelicsShowcaseGif,
   attachTradeSessionImage,
   handleAuraCommand,
@@ -191,6 +196,7 @@ import {
   handleUpgradeCommand,
   handleUseFrameButton,
   handleUseFrameCommand,
+  handleUseFrameSelectMenu,
   matchFrameOption,
   parseBuyQueryWithQuantity,
 } from "./discordSocialHandlers";
@@ -245,8 +251,10 @@ export {
   GIVE_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
+  SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
+  USEFRAME_SELECT_PREFIX,
   buildGiveawayReply,
   buildSettledGiveawayEmbed,
   handleBioCommand,
@@ -255,11 +263,15 @@ export {
   handleGiveawayButton,
   handleGiveawayCommand,
   handleInvitesCommand,
+  handleMostWishlistedCommand,
   handleProfileThemeCommand,
   handleProfileThemeSelectMenu,
   handleRainCommand,
+  handleSwapButton,
+  handleSwapCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
+  handleUseFrameSelectMenu,
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
   handleTransferHistoryCommand,
@@ -1344,6 +1356,18 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("invites")
     .setDescription("View the live Server Invite Leaderboard and your tracked invite count"),
+  new SlashCommandBuilder()
+    .setName("swap")
+    .setDescription("Transfer or swap Frame, Morph, and Glow between two of your cards using 1× Swap Orb")
+    .addStringOption((opt) =>
+      opt.setName("from").setDescription("Source card code").setRequired(true).setMaxLength(16)
+    )
+    .addStringOption((opt) =>
+      opt.setName("to").setDescription("Destination card code").setRequired(true).setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("mostwished")
+    .setDescription("View the Top 15 Most-Wishlisted characters in the server with estimated Gold values"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -4380,6 +4404,8 @@ export type ParsedPrefixCommand =
   | { command: "theme"; arg: string }
   | { command: "rain"; arg: string }
   | { command: "invites" }
+  | { command: "swap"; fromCode: string; toCode: string }
+  | { command: "mostwished" }
   | { command: "charinfo"; code: string }
   | { command: "workerinfo"; code: string }
   | { command: "lookup"; query: string }
@@ -4699,8 +4725,27 @@ export function parsePrefixCommand(
     case "unwish":
       return { command: "wishlist_remove", query: rest.slice(0, 64) };
     case "wl":
-    case "wishlist":
+    case "wishlist": {
+      const subWl = firstArg.toLowerCase();
+      if (subWl === "top" || subWl === "lb" || subWl === "most" || subWl === "rank") {
+        return { command: "mostwished" };
+      }
       return { command: "wishlist_list" };
+    }
+    case "mostwished":
+    case "mw":
+    case "topwish":
+    case "wltop":
+      return { command: "mostwished" };
+    case "swap":
+    case "transfer": {
+      const toks = rest.split(/\s+/).filter(Boolean);
+      return {
+        command: "swap",
+        fromCode: (toks[0] ?? "").slice(0, 20),
+        toCode: (toks[1] ?? "").slice(0, 20),
+      };
+    }
     case "cd":
     case "cooldown":
     case "cooldowns":
@@ -5068,6 +5113,13 @@ export async function handlePrefixMessage(
       return handleInvitesCommand(db, options.guildId ?? "global", userId, {
         liveTotalsByUserId: options.liveInviteTotals ?? null,
       });
+    case "swap":
+      return handleSwapCommand(db, userId, parsed.fromCode, parsed.toCode, {
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
+    case "mostwished":
+      return handleMostWishlistedCommand(db, 15);
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":

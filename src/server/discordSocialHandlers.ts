@@ -52,6 +52,7 @@ import type {
   DiscordButtonSpec,
   DiscordCommandReply,
   DiscordInteractiveButtonResult,
+  DiscordSelectMenuSpec,
 } from "./discordHandlers";
 import {
   DEFAULT_PLAYER_ID,
@@ -124,6 +125,7 @@ import { parseTradeChatInput } from "./tradeChatParser";
 
 export const MULTIBURN_BUTTON_PREFIX = "kagera_mburn";
 export const USEFRAME_BUTTON_PREFIX = "kagera_uframe";
+export const USEFRAME_SELECT_PREFIX = "kagera_uf_select";
 export const MORPH_BUTTON_PREFIX = "kagera_morph";
 export const GIVE_BUTTON_PREFIX = "kagera_give";
 export const STARTER_CLAIM_BUTTON_PREFIX = "kagera_start";
@@ -2398,6 +2400,59 @@ export function parseUseFrameCustomId(customId: string): {
 }
 
 /**
+ * Smart order-agnostic parser for `kframe` / `kuseframe`:
+ * Accepts BOTH `<code> <frame name>` AND `<frame name> <code>` AND `<frame name>` (auto-targets newest card).
+ */
+function resolveSmartCardAndFrameQuery(
+  db: KageraDatabase,
+  userId: string,
+  rawCode: string,
+  rawFrameQuery: string,
+  requireOwner: boolean
+): { code: string; frameQuery: string } {
+  const first = rawCode.trim();
+  const rest = rawFrameQuery.trim();
+  if (!first) return { code: "", frameQuery: "" };
+
+  const isMatchingCard = (candidate: string): boolean => {
+    const found = getCardByCode(db, candidate);
+    if (!found) return false;
+    return requireOwner ? found.ownerId === userId : true;
+  };
+
+  if (isMatchingCard(first)) {
+    return { code: first, frameQuery: rest };
+  }
+
+  const full = rest ? `${first} ${rest}` : first;
+  const tokens = full.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    const lastToken = tokens[tokens.length - 1];
+    if (isMatchingCard(lastToken)) {
+      return {
+        code: lastToken,
+        frameQuery: tokens.slice(0, -1).join(" "),
+      };
+    }
+  }
+
+  const lowerFull = full.toLowerCase();
+  if (
+    lowerFull === "remove" ||
+    lowerFull === "unbind" ||
+    lowerFull === "clear" ||
+    matchFrameOption(full)
+  ) {
+    const latest = getLatestCardForUser(db, userId);
+    if (latest) {
+      return { code: latest.card.code, frameQuery: full };
+    }
+  }
+
+  return { code: first, frameQuery: rest };
+}
+
+/**
  * `k!frame <code> [frame name]` — Non-destructive 600×840 frame preview.
  * Lets players check how any frame fits a card before applying with `k!useframe` / `k!uf`.
  */
@@ -2410,28 +2465,20 @@ export async function handleFrameCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
-  let code = rawCode.trim();
-  let effectiveFrameQuery = rawFrameQuery.trim();
-  if (!code) {
+  if (!rawCode.trim()) {
     return {
       ephemeral: true,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("Frame Preview")
         .setDescription(
-          `\`${prefix}frame [code] <frame name>\` *(omit code to preview on your newest card!)*\n\n**Frames:**\n${formatFrameCatalogSummary()}`
+          `\`${prefix}frame [code] <frame name>\` *(works in either order, or omit code to preview on your newest card!)*\n\n**Frames:**\n${formatFrameCatalogSummary()}`
         ),
     };
   }
-  // Zero-code shorthand: `kframe toji` -> if `code` is NOT an owned card code and matches a frame, auto-target latest card!
-  if (!effectiveFrameQuery && !getCardByCode(db, code) && matchFrameOption(code)) {
-    const latest = getLatestCardForUser(db, userId);
-    if (latest) {
-      effectiveFrameQuery = code;
-      code = latest.card.code;
-    }
-  }
-  rawFrameQuery = effectiveFrameQuery;
+  const smart = resolveSmartCardAndFrameQuery(db, userId, rawCode, rawFrameQuery, false);
+  const code = smart.code;
+  rawFrameQuery = smart.frameQuery;
 
   const existing = getCardByCode(db, code);
   if (!existing) {
@@ -2543,7 +2590,6 @@ export async function handleUseFrameCommand(
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
   let code = rawCode.trim();
-  let effectiveQuery = rawFrameQuery.trim();
   if (!code) {
     const latest = getLatestCardForUser(db, userId);
     if (!latest) {
@@ -2553,21 +2599,12 @@ export async function handleUseFrameCommand(
       );
     }
     code = latest.card.code;
-  } else if (!effectiveQuery) {
-    // Zero-code shorthand: `kuf toji` or `kuf remove` -> auto-target newest card when token isn't an owned card code!
-    const directCard = getCardByCode(db, code);
-    if (!directCard || directCard.ownerId !== userId) {
-      const lower = code.toLowerCase();
-      if (lower === "remove" || lower === "unbind" || lower === "clear" || matchFrameOption(code)) {
-        const latest = getLatestCardForUser(db, userId);
-        if (latest) {
-          effectiveQuery = code;
-          code = latest.card.code;
-        }
-      }
-    }
+    rawFrameQuery = "";
+  } else {
+    const smart = resolveSmartCardAndFrameQuery(db, userId, code, rawFrameQuery, true);
+    code = smart.code;
+    rawFrameQuery = smart.frameQuery;
   }
-  rawFrameQuery = effectiveQuery;
 
   const existing = getCardByCode(db, code);
   if (!existing || existing.ownerId !== userId) {
@@ -2640,6 +2677,61 @@ export async function handleUseFrameCommand(
       "No Unequipped Frames",
       `You don't have any unequipped frames in your inventory. Buy one with Gems in \`${prefix}shop frames\` — or preview how frames look first with \`${prefix}frame ${existing.card.code} <name>\`!`
     );
+  }
+
+  // 1-Click Dropdown Picker when user owns 2+ distinct unequipped frames and didn't specify a name (or typed `pick`/`list`)
+  const distinctByPreset = new Map<
+    string,
+    { instanceId: string; presetId: string; name: string; count: number }
+  >();
+  for (const inst of unequippedFrames) {
+    const existingGroup = distinctByPreset.get(inst.presetId);
+    if (existingGroup) {
+      existingGroup.count += 1;
+    } else {
+      const def = FRAMES.find((f) => f.id === inst.presetId);
+      distinctByPreset.set(inst.presetId, {
+        instanceId: inst.id,
+        presetId: inst.presetId,
+        name: def?.name ?? inst.presetId,
+        count: 1,
+      });
+    }
+  }
+
+  const wantsPicker =
+    query === "pick" ||
+    query === "list" ||
+    (!query && distinctByPreset.size >= 2);
+  if (wantsPicker) {
+    const groups = Array.from(distinctByPreset.values()).slice(0, 25);
+    const lines = groups
+      .slice(0, 12)
+      .map(
+        (g, idx) =>
+          `\`${idx + 1}.\` **${g.name}**${g.count > 1 ? ` (×${g.count})` : ""}`
+      );
+    const selectMenu: DiscordSelectMenuSpec = {
+      customId: `${USEFRAME_SELECT_PREFIX}:${userId}:${existing.card.code}`,
+      placeholder: "Pick a frame from your inventory to apply...",
+      options: groups.map((g) => ({
+        label: g.name.slice(0, 100),
+        value: g.instanceId,
+        description:
+          g.count > 1
+            ? `Owned ×${g.count} — preview & apply to [${existing.card.code}]`
+            : `Preview & apply to [${existing.card.code}]`,
+      })),
+    };
+    return {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_GOLD)
+        .setTitle(`Pick a Frame · ${ch.name} [${existing.card.code}]`)
+        .setDescription(
+          `Choose an unequipped frame from your inventory below:\n\n${lines.join("\n")}`
+        ),
+      selectMenu,
+    };
   }
 
   let chosen = unequippedFrames[0];
@@ -2726,6 +2818,25 @@ export async function handleUseFrameCommand(
   ];
 
   return { embed, attachment, buttons };
+}
+
+export async function handleUseFrameSelectMenu(
+  db: KageraDatabase,
+  actorUserId: string,
+  customId: string,
+  selectedInstanceId: string,
+  options: { now?: number; allowRemoteAutoFetch?: boolean; prefix?: string } = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== USEFRAME_SELECT_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid frame picker." };
+  }
+  const [, ownerId, cardCode] = parts;
+  if (actorUserId !== ownerId) {
+    return { ok: false, ephemeralMessage: "Only the card owner can pick a frame here." };
+  }
+  const reply = await handleUseFrameCommand(db, actorUserId, cardCode, selectedInstanceId, options);
+  return { ok: true, reply };
 }
 
 export async function handleUseFrameButton(

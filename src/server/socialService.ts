@@ -1509,3 +1509,93 @@ export function getPendingBurn(db: KageraDatabase, burnId: string): PendingBurnR
 export function deletePendingBurn(db: KageraDatabase, burnId: string): void {
   db.prepare(`DELETE FROM pending_burns WHERE id = ?`).run(burnId.trim());
 }
+
+// ---------------------------------------------------------------------------
+// 6. Card Cosmetic Swap / Transfer (`kswap <fromCode> <toCode>`)
+// ---------------------------------------------------------------------------
+
+export interface CardCosmeticSwapResult {
+  fromCard: OwnedCard;
+  toCard: OwnedCard;
+  swappedFrame: boolean;
+  swappedMorph: boolean;
+  swappedAura: boolean;
+}
+
+/**
+ * Atomically transfers/swaps Frame, Morph, and Glow/Aura between two owned, unlocked,
+ * un-escrowed cards for 1× Swap Orb. Zero cosmetics are ever lost or overwritten.
+ */
+export function swapCardCosmeticsTx(
+  db: KageraDatabase,
+  userId: string,
+  rawFromCode: string,
+  rawToCode: string,
+  now: number = Date.now()
+): CardCosmeticSwapResult {
+  const fromClean = rawFromCode.trim();
+  const toClean = rawToCode.trim();
+  if (!fromClean || !toClean) {
+    throw new EconomyError(400, "Specify both card codes: `kswap <fromCode> <toCode>`.");
+  }
+  if (fromClean.toLowerCase() === toClean.toLowerCase()) {
+    throw new EconomyError(400, "Choose two different cards to swap cosmetics between.");
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const fromRow = assertCardTransferable(db, fromClean, userId);
+    const toRow = assertCardTransferable(db, toClean, userId);
+
+    const fromMeta = db
+      .prepare(`SELECT morph_preset_id FROM cards WHERE code = ?`)
+      .get(fromRow.code) as { morph_preset_id: string };
+    const toMeta = db
+      .prepare(`SELECT morph_preset_id FROM cards WHERE code = ?`)
+      .get(toRow.code) as { morph_preset_id: string };
+
+    const swappedFrame = Boolean(fromRow.frame_instance_id || toRow.frame_instance_id);
+    const swappedMorph =
+      fromMeta.morph_preset_id !== toMeta.morph_preset_id &&
+      (fromMeta.morph_preset_id !== "default_silver" || toMeta.morph_preset_id !== "default_silver");
+    const swappedAura = Boolean(fromRow.aura_instance_id || toRow.aura_instance_id);
+
+    if (!swappedFrame && !swappedMorph && !swappedAura) {
+      throw new EconomyError(
+        400,
+        `Neither \`[${fromRow.code}]\` nor \`[${toRow.code}]\` has a custom Frame, Morph, or Glow to swap.`
+      );
+    }
+
+    consumeItemQty(db, userId, "swap_orb", 1, "Swap Orb");
+
+    // Clear UNIQUE cosmetic FK columns on both rows first so 2-way swap never violates UNIQUE constraint
+    db.prepare(
+      `UPDATE cards SET frame_instance_id = NULL, aura_instance_id = NULL WHERE code IN (?, ?)`
+    ).run(fromRow.code, toRow.code);
+
+    db.prepare(
+      `UPDATE cards
+       SET frame_instance_id = ?, morph_preset_id = ?, aura_instance_id = ?
+       WHERE code = ?`
+    ).run(toRow.frame_instance_id, toMeta.morph_preset_id, toRow.aura_instance_id, fromRow.code);
+
+    db.prepare(
+      `UPDATE cards
+       SET frame_instance_id = ?, morph_preset_id = ?, aura_instance_id = ?
+       WHERE code = ?`
+    ).run(fromRow.frame_instance_id, fromMeta.morph_preset_id, fromRow.aura_instance_id, toRow.code);
+
+    const nextFrom = getCardByCode(db, fromRow.code)!.card;
+    const nextTo = getCardByCode(db, toRow.code)!.card;
+    return {
+      fromCard: nextFrom,
+      toCard: nextTo,
+      swappedFrame,
+      swappedMorph,
+      swappedAura,
+    };
+  });
+
+  return tx();
+}

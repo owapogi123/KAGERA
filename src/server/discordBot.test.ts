@@ -77,7 +77,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 61 required KAGERA slash commands", () => {
+test("registers all 63 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "album",
@@ -115,6 +115,7 @@ test("registers all 61 required KAGERA slash commands", () => {
     "market",
     "minigame",
     "morph",
+    "mostwished",
     "multiburn",
     "prefix",
     "quests",
@@ -126,6 +127,7 @@ test("registers all 61 required KAGERA slash commands", () => {
     "setup-server",
     "shop",
     "start",
+    "swap",
     "tag",
     "theme",
     "title",

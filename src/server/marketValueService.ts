@@ -305,6 +305,43 @@ export function getCharacterMarketValue(
   };
 }
 
+export interface MostWishlistedEntry {
+  rank: number;
+  character: CharacterDef;
+  wishlistCount: number;
+  totalClaimed: number;
+  estimatedLowPrintGold: number;
+  estimatedHighPrintGold: number;
+}
+
+export function getMostWishlistedCharacters(
+  db: KageraDatabase,
+  limit = 15
+): MostWishlistedEntry[] {
+  const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+  const rows = db
+    .prepare(
+      `SELECT character_id, COUNT(*) AS wl_count
+       FROM user_wishlists
+       GROUP BY character_id
+       ORDER BY wl_count DESC, character_id ASC
+       LIMIT ?`
+    )
+    .all(safeLimit) as { character_id: string; wl_count: number }[];
+
+  return rows.map((row, idx) => {
+    const val = getCharacterMarketValue(db, row.character_id);
+    return {
+      rank: idx + 1,
+      character: val.character,
+      wishlistCount: row.wl_count,
+      totalClaimed: val.totalClaimed,
+      estimatedLowPrintGold: val.estimatedLowPrintGold,
+      estimatedHighPrintGold: val.estimatedHighPrintGold,
+    };
+  });
+}
+
 export function getUserTransferHistory(
   db: KageraDatabase,
   userId: string,
