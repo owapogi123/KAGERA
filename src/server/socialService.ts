@@ -37,6 +37,13 @@ function isCardListedOnMarket(db: KageraDatabase, cardCode: string): boolean {
   return Boolean(row);
 }
 
+export function isCardInActiveGiveaway(db: KageraDatabase, cardCode: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 FROM giveaways WHERE LOWER(card_code) = LOWER(?) AND status = 'active'`)
+    .get(cardCode);
+  return Boolean(row);
+}
+
 export function assertCardTransferable(
   db: KageraDatabase,
   cardCode: string,
@@ -86,6 +93,12 @@ export function assertCardTransferable(
     throw new EconomyError(
       400,
       `Card [${row.code}] is currently escrowed in an active Card Auction and cannot be transferred.`
+    );
+  }
+  if (isCardInActiveGiveaway(db, row.code)) {
+    throw new EconomyError(
+      400,
+      `Card [${row.code}] is currently escrowed in an active Giveaway and cannot be transferred.`
     );
   }
   return row;
@@ -184,6 +197,12 @@ export function setCardLockTx(
       throw new EconomyError(
         400,
         `Card [${row.code}] is currently in an active Card Auction and cannot be locked.`
+      );
+    }
+    if (locked && isCardInActiveGiveaway(db, row.code)) {
+      throw new EconomyError(
+        400,
+        `Card [${row.code}] is currently in an active Giveaway and cannot be locked.`
       );
     }
 
@@ -1154,6 +1173,12 @@ export function listCardOnMarketTx(
       throw new EconomyError(
         409,
         `Card [${lookup.card.code}] is currently in an active Card Auction. Wait for it to end or cancel it first.`
+      );
+    }
+    if (isCardInActiveGiveaway(db, lookup.card.code)) {
+      throw new EconomyError(
+        409,
+        `Card [${lookup.card.code}] is currently in an active Giveaway. Cancel or wait for the giveaway to end first.`
       );
     }
 

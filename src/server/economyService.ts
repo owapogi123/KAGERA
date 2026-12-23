@@ -926,13 +926,15 @@ export function claimVoteRewardTx(
 export function performThreeCardDropTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
-  options: { useDropPass?: boolean; randomFn?: () => number; now?: number } = {}
+  options: { useDropPass?: boolean; guildId?: string | null; randomFn?: () => number; now?: number } = {}
 ): {
   state: GachaState;
   drop: ActiveDropSlot[];
   usedDropPass: boolean;
   weekendBoostActive: boolean;
   bonusGlassStarAwarded: boolean;
+  dropPartyActive: boolean;
+  dropPartyGoldBonus: number;
 } {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
@@ -958,8 +960,18 @@ export function performThreeCardDropTx(
 
     const charmActive =
       user.wishlist_charm_until !== null && user.wishlist_charm_until > now;
-    const { multiplier: wishlistMultiplier, weekendActive } =
+    const { multiplier: baseWishlistMultiplier, weekendActive } =
       computeEffectiveWishlistMultiplier(charmActive, now);
+
+    const dropPartyRow = options.guildId
+      ? db
+          .prepare(`SELECT 1 FROM drop_parties WHERE guild_id = ? AND ends_at > ? LIMIT 1`)
+          .get(options.guildId, now)
+      : undefined;
+    const dropPartyActive = Boolean(dropPartyRow);
+    const wishlistMultiplier = dropPartyActive
+      ? Math.min(6.0, baseWishlistMultiplier + 1.0)
+      : baseWishlistMultiplier;
 
     const wishRows = db
       .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
@@ -1049,10 +1061,15 @@ export function performThreeCardDropTx(
       bonusGlassStarAwarded = true;
     }
 
-    return { consumedPass, weekendActive, bonusGlassStarAwarded };
+    const dropPartyGoldBonus = dropPartyActive ? 50 : 0;
+    if (dropPartyGoldBonus > 0) {
+      addItemQty(db, userId, "gold", dropPartyGoldBonus);
+    }
+
+    return { consumedPass, weekendActive, bonusGlassStarAwarded, dropPartyActive, dropPartyGoldBonus };
   });
 
-  const { consumedPass, weekendActive, bonusGlassStarAwarded } = tx();
+  const { consumedPass, weekendActive, bonusGlassStarAwarded, dropPartyActive, dropPartyGoldBonus } = tx();
   const state = getFullState(db, userId, now);
   return {
     state,
@@ -1060,6 +1077,8 @@ export function performThreeCardDropTx(
     usedDropPass: consumedPass,
     weekendBoostActive: weekendActive,
     bonusGlassStarAwarded,
+    dropPartyActive,
+    dropPartyGoldBonus,
   };
 }
 
@@ -1333,6 +1352,15 @@ export function burnCardsTx(
         throw new EconomyError(
           400,
           `Card [${row.code}] is currently in an active Card Auction and cannot be burned.`
+        );
+      }
+      const inGiveaway = db
+        .prepare(`SELECT 1 FROM giveaways WHERE LOWER(card_code) = LOWER(?) AND status = 'active'`)
+        .get(row.code);
+      if (inGiveaway) {
+        throw new EconomyError(
+          400,
+          `Card [${row.code}] is currently escrowed in an active Giveaway and cannot be burned.`
         );
       }
       if (row.frame_instance_id || row.aura_instance_id) {

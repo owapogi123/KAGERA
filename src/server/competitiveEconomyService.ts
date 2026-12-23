@@ -1276,6 +1276,12 @@ export function createCardAuctionTx(
     if (isCardInActiveAuction(db, lookup.card.code)) {
       throw new EconomyError(409, `Card [${lookup.card.code}] is already on the Auction House.`);
     }
+    const inGiveaway = db
+      .prepare(`SELECT 1 FROM giveaways WHERE LOWER(card_code) = LOWER(?) AND status = 'active'`)
+      .get(lookup.card.code);
+    if (inGiveaway) {
+      throw new EconomyError(409, `Card [${lookup.card.code}] is currently escrowed in an active Giveaway.`);
+    }
 
     // Apply Clan Lv.3-5 auction listing fee discount if upkeep is active
     const clanPerks = getClanActivePerksForUser(db, sellerId, now);

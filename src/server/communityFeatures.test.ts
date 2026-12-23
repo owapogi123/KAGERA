@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CHARACTERS } from "../web/data/characters";
+import { openKageraDatabase } from "./db";
+import {
+  addItemQty,
+  burnCardsTx,
+  ensureUserExists,
+  getCardByCode,
+  getItemQty,
+} from "./economyService";
+import {
+  GIVEAWAY_BUTTON_PREFIX,
+  handleGiveawayButton,
+  handlePrefixMessage,
+  handleProfileThemeSelectMenu,
+  handleTitleSelectMenu,
+  parsePrefixCommand,
+} from "./discordHandlers";
+import {
+  DROP_PARTY_COST_GOLD,
+  DROP_PARTY_GOLD_BONUS,
+  clearChannelChatActivityForTests,
+  recordChannelChatActivity,
+  settleExpiredGiveawaysTx,
+} from "./giveawayRainService";
+import {
+  getUserCodexOverview,
+  getUserProfileCustomization,
+} from "./codexProfileService";
+import { PROFILE_CARD_H, PROFILE_CARD_W } from "./profileCardRenderer";
+
+function seedCard(
+  db: ReturnType<typeof openKageraDatabase>,
+  ownerId: string,
+  code: string,
+  characterId: string,
+  printNumber: number,
+  stars: number,
+  now: number
+): void {
+  ensureUserExists(db, ownerId, now);
+  db.prepare(
+    `INSERT INTO cards (code, owner_id, character_id, print_number, stars, is_natural_mint, dropped_at, grabbed_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?)`
+  ).run(code, ownerId, characterId, printNumber, stars, now, now);
+}
+
+test("Interactive Giveaways (kgiveaway): card & Gold escrow, Join button, host block, cancel refund & auto winner settlement", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const host = "500000000000000001";
+  const entrant1 = "500000000000000002";
+  const entrant2 = "500000000000000003";
+
+  assert.deepEqual(parsePrefixCommand("kgw k7m 10m", "k"), {
+    command: "giveaway",
+    args: "k7m 10m",
+  });
+
+  seedCard(db, host, "gwc1", "gojo", 3, 5, now);
+  addItemQty(db, host, "gold", 3000);
+
+  // 1. Host creates a card giveaway -> escrowed against burning
+  const cardGw = await handlePrefixMessage(db, host, "kgiveaway gwc1 5m", {
+    guildId: "g1",
+    channelId: "ch1",
+    now,
+  });
+  assert.ok(cardGw?.giveawayId);
+  assert.throws(() => burnCardsTx(db, host, ["gwc1"], now), /Giveaway/i);
+
+  // Host cannot enter own giveaway
+  const hostJoin = handleGiveawayButton(
+    db,
+    host,
+    `${GIVEAWAY_BUTTON_PREFIX}:join:${cardGw.giveawayId}`,
+    now + 1000
+  );
+  assert.equal(hostJoin.ok, false);
+
+  // Entrants join
+  const j1 = handleGiveawayButton(
+    db,
+    entrant1,
+    `${GIVEAWAY_BUTTON_PREFIX}:join:${cardGw.giveawayId}`,
+    now + 2000
+  );
+  assert.equal(j1.ok, true);
+  const j2 = handleGiveawayButton(
+    db,
+    entrant2,
+    `${GIVEAWAY_BUTTON_PREFIX}:join:${cardGw.giveawayId}`,
+    now + 3000
+  );
+  assert.equal(j2.ok, true);
+
+  // Settle after 5m -> entrant2 wins when randomFn returns 0.75
+  const settled = settleExpiredGiveawaysTx(db, now + 6 * 60_000, () => 0.75);
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].status, "completed");
+  assert.equal(settled[0].winnerId, entrant2);
+  assert.equal(getCardByCode(db, "gwc1")?.ownerId, entrant2);
+
+  // 2. Gold giveaway cancelled by host refunds Gold atomically
+  const goldGw = await handlePrefixMessage(db, host, "kgw 1000g 10m", {
+    guildId: "g1",
+    channelId: "ch1",
+    now: now + 7 * 60_000,
+  });
+  assert.ok(goldGw?.giveawayId);
+  assert.equal(getItemQty(db, host, "gold"), 2000);
+
+  const cancelled = handleGiveawayButton(
+    db,
+    host,
+    `${GIVEAWAY_BUTTON_PREFIX}:cancel:${goldGw.giveawayId}`,
+    now + 7 * 60_000 + 500
+  );
+  assert.equal(cancelled.ok, true);
+  assert.equal(getItemQty(db, host, "gold"), 3000);
+
+  db.close();
+});
+
+test("Series Completion Codex (kcodex): tracks progress, completes series, awards Gold/Tickets & Series Master title", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const user = "600000000000000001";
+
+  // Pick a compact non-limited series from CHARACTERS (2-4 characters) to complete deterministically
+  const bySeries = new Map<string, string[]>();
+  for (const ch of CHARACTERS) {
+    if (ch.limitedEdition) continue;
+    const list = bySeries.get(ch.series) ?? [];
+    list.push(ch.id);
+    bySeries.set(ch.series, list);
+  }
+  const targetEntry = Array.from(bySeries.entries()).find(([, ids]) => ids.length >= 2 && ids.length <= 4);
+  assert.ok(targetEntry, "Expected a 2-4 character series in roster");
+  const [seriesName, charIds] = targetEntry;
+
+  // Own all but 1 -> shows in progress
+  for (let i = 0; i < charIds.length - 1; i++) {
+    seedCard(db, user, `cdx${i}`, charIds[i], i + 1, 4, now);
+  }
+  const midOverview = getUserCodexOverview(db, user);
+  assert.equal(midOverview.completedSeries, 0);
+  assert.ok(midOverview.inProgress.some((s) => s.series === seriesName));
+
+  // Own the final character -> completed & ready to claim
+  seedCard(db, user, `cdxlast`, charIds[charIds.length - 1], 9, 5, now);
+  const doneOverview = getUserCodexOverview(db, user);
+  assert.equal(doneOverview.completedSeries, 1);
+  assert.equal(doneOverview.unclaimedCompleted.length, 1);
+
+  const claimReply = await handlePrefixMessage(db, user, "kcodex claim", { now });
+  assert.ok(claimReply);
+  assert.match(claimReply.embed.toJSON().description ?? "", /Master/i);
+  assert.ok(getItemQty(db, user, "gold") >= 200);
+  assert.ok(getItemQty(db, user, "tickets") >= 1);
+
+  // Double-claim is rejected cleanly
+  const dupClaim = await handlePrefixMessage(db, user, "kcodex claim", { now: now + 1000 });
+  assert.equal(dupClaim?.ephemeral, true);
+
+  db.close();
+});
+
+test("Profile Customization (ktitle, kbio, ktheme / kprofile theme): unlocks, equips & renders all heirloom backdrops", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const user = "700000000000000001";
+  ensureUserExists(db, user, now);
+  addItemQty(db, user, "gold", 10000);
+
+  // Server Booster auto-unlocks Server Booster title on ktitle
+  const titleMenu = await handlePrefixMessage(db, user, "ktitle", {
+    isServerBooster: true,
+    now,
+  });
+  assert.ok(titleMenu?.selectMenu);
+  const equipped = handleTitleSelectMenu(
+    db,
+    user,
+    titleMenu.selectMenu.customId,
+    "Server Booster",
+    { isServerBooster: true, now }
+  );
+  assert.equal(equipped.ok, true);
+
+  // Set bio
+  const bioReply = await handlePrefixMessage(db, user, "kbio Chasing Gojo #1", { now });
+  assert.ok(bioReply);
+  assert.match(bioReply.embed.toJSON().description ?? "", /Chasing Gojo #1/);
+
+  // Buy & equip Obsidian Wax via kprofile theme menu
+  const themeMenu = await handlePrefixMessage(db, user, "kprofile theme", { now });
+  assert.ok(themeMenu?.selectMenu);
+  const bought = handleProfileThemeSelectMenu(
+    db,
+    user,
+    themeMenu.selectMenu.customId,
+    "obsidian_wax",
+    now
+  );
+  assert.equal(bought.ok, true);
+  assert.equal(getItemQty(db, user, "gold"), 8500);
+
+  const custom = getUserProfileCustomization(db, user);
+  assert.equal(custom.activeTitle, "Server Booster");
+  assert.equal(custom.bio, "Chasing Gojo #1");
+  assert.equal(custom.activeTheme.id, "obsidian_wax");
+
+  // Render kprofile PNG with new theme + title + bio
+  const profReply = await handlePrefixMessage(db, user, "kprofile", {
+    targetDisplayName: "owa",
+    allowRemoteAutoFetch: false,
+    now,
+  });
+  assert.ok(profReply?.attachment);
+  const buf = profReply.attachment.buffer;
+  assert.equal(buf.readUInt32BE(16), PROFILE_CARD_W);
+  assert.equal(buf.readUInt32BE(20), PROFILE_CARD_H);
+
+  db.close();
+});
+
+test("Server Rain (krain) & Drop Party (krain party): splits Gold across active chatters and boosts guild drops", async () => {
+  const db = openKageraDatabase(":memory:");
+  clearChannelChatActivityForTests();
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const host = "800000000000000001";
+  const chatterA = "800000000000000002";
+  const chatterB = "800000000000000003";
+  const channelId = "ch_rain_1";
+  const guildId = "guild_rain_1";
+
+  ensureUserExists(db, host, now);
+  addItemQty(db, host, "gold", 3000);
+
+  recordChannelChatActivity(channelId, chatterA, now - 60_000);
+  recordChannelChatActivity(channelId, chatterB, now - 30_000);
+
+  // Rain 500g across 2 active chatters -> 250g each
+  const rainReply = await handlePrefixMessage(db, host, "krain 500g", {
+    guildId,
+    channelId,
+    now,
+  });
+  assert.ok(rainReply);
+  assert.match(rainReply.embed.toJSON().description ?? "", /\+250 Gold/);
+  assert.equal(getItemQty(db, chatterA, "gold"), 250);
+  assert.equal(getItemQty(db, chatterB, "gold"), 250);
+  assert.equal(getItemQty(db, host, "gold"), 2500);
+
+  // Start a 30m Server Drop Party
+  const partyReply = await handlePrefixMessage(db, host, "krain party", {
+    guildId,
+    channelId,
+    now,
+  });
+  assert.ok(partyReply);
+  assert.match(partyReply.embed.toJSON().title ?? "", /Drop Party/i);
+  assert.equal(getItemQty(db, host, "gold"), 2500 - DROP_PARTY_COST_GOLD);
+
+  // Dropping during a Drop Party awards +50 Bonus Gold & shows Drop Party modifier
+  const dropReply = await handlePrefixMessage(db, chatterA, "kd", {
+    guildId,
+    channelId,
+    now: now + 5000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(dropReply);
+  const dropDesc = dropReply.embed.toJSON().description ?? "";
+  assert.match(dropDesc, /Drop Party/);
+  assert.equal(getItemQty(db, chatterA, "gold"), 250 + DROP_PARTY_GOLD_BONUS);
+
+  clearChannelChatActivityForTests();
+  db.close();
+});

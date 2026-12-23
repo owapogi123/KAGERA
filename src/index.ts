@@ -26,6 +26,11 @@ import {
 } from "./server/dbBackupService";
 import { settleCompletedWeeksTx } from "./server/weeklyEventService";
 import {
+  recordChannelChatActivity,
+  setGiveawayMessageRef,
+  settleExpiredGiveawaysTx,
+} from "./server/giveawayRainService";
+import {
   type AnnouncementPingMode,
   type AnnouncementStyle,
   buildJoinLogEmbed,
@@ -86,6 +91,7 @@ import {
   BURN_BUTTON_PREFIX,
   CLAIM_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
+  CODEX_CLAIM_BUTTON_PREFIX,
   COLLECTION_NAV_PREFIX,
   type CollectionSortMode,
   DAILY_HUB_BUTTON_PREFIX,
@@ -93,6 +99,7 @@ import {
   DROP_EXPIRATION_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
+  GIVEAWAY_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
   INVENTORY_TAB_PREFIX,
   type InventoryTab,
@@ -110,6 +117,8 @@ import {
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
   STARTER_CLAIM_BUTTON_PREFIX,
+  THEME_SELECT_PREFIX,
+  TITLE_SELECT_PREFIX,
   type ShopSectionTab,
   TRADE_BUTTON_PREFIX,
   MORPH_BUTTON_PREFIX,
@@ -123,13 +132,16 @@ import {
   attachTradeSessionImage,
   buildDiscordActionRow,
   buildDueReminderMessage,
+  buildGiveawayReply,
   buildReplyComponents,
+  buildSettledGiveawayEmbed,
   getEffectiveUserPrefix,
   handleAlbumAutoFillButton,
   handleAuctionActionButton,
   handleAuctionCommand,
   handleAuraCommand,
   handleBidCommand,
+  handleBioCommand,
   handleBlackMarketButton,
   handleBlackMarketCommand,
   handleBurnButton,
@@ -140,6 +152,8 @@ import {
   handleClaimButton,
   handleClanActionButton,
   handleClanCommand,
+  handleCodexClaimButton,
+  handleCodexCommand,
   handleCollectionCommand,
   handleCollectionNavButton,
   handleCooldownCommand,
@@ -153,6 +167,8 @@ import {
   handleFramesVaultCommand,
   handleGiveButton,
   handleGiveCommand,
+  handleGiveawayButton,
+  handleGiveawayCommand,
   handleHelpCommand,
   handleHelpTabButton,
   handleInventoryCommand,
@@ -178,8 +194,11 @@ import {
   handleMultiBurnCommand,
   handlePrefixCommand,
   handlePrefixMessage,
+  handleProfileThemeCommand,
+  handleProfileThemeSelectMenu,
   handleRaidActionButton,
   handleRaidCommand,
+  handleRainCommand,
   handleRelicInvokeButton,
   handleReminderButton,
   handleRemindersCommand,
@@ -190,6 +209,8 @@ import {
   handleStartCommand,
   handleStarterClaimButton,
   handleTagCommand,
+  handleTitleCommand,
+  handleTitleSelectMenu,
   handleTradeButton,
   handleTradeCommand,
   handleTransferHistoryCommand,
@@ -372,6 +393,57 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId.startsWith(`${TITLE_SELECT_PREFIX}:`)) {
+      const selectedVal = interaction.values[0] ?? "";
+      const isBooster = Boolean(
+        interaction.inGuild() &&
+          interaction.member &&
+          "premiumSince" in interaction.member &&
+          interaction.member.premiumSince
+      );
+      const result = handleTitleSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedVal,
+        { isServerBooster: isBooster }
+      );
+      if (!result.ok) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to equip title.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: result.embed ? [result.embed] : [],
+        components: [],
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${THEME_SELECT_PREFIX}:`)) {
+      const selectedTheme = interaction.values[0] ?? "";
+      const result = handleProfileThemeSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedTheme
+      );
+      if (!result.ok) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update profile theme.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: result.embed ? [result.embed] : [],
+        components: [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${VALUE_SELECT_PREFIX}:`)) {
       const selectedId = interaction.values[0] ?? "";
       const result = handleValueSelectMenu(
@@ -450,6 +522,46 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       await interaction.reply({
         content: "You're clicking too fast. Wait a few seconds and try again.",
         flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${GIVEAWAY_BUTTON_PREFIX}:`)) {
+      const result = handleGiveawayButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update giveaway.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      if (result.feedbackMessage) {
+        await interaction
+          .followUp({
+            content: result.feedbackMessage,
+            flags: MessageFlags.Ephemeral,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${CODEX_CLAIM_BUTTON_PREFIX}:`)) {
+      const result = handleCodexClaimButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to claim series codex rewards.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
       });
       return;
     }
@@ -1284,6 +1396,95 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "history") {
     const reply = handleTransferHistoryCommand(db, userId);
     await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "giveaway") {
+    const prize = interaction.options.getString("prize") ?? "";
+    const duration = interaction.options.getString("duration") ?? "";
+    const reply = handleGiveawayCommand(db, userId, `${prize} ${duration}`.trim(), {
+      guildId: interaction.guildId ?? null,
+      channelId: interaction.channelId,
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    if (reply.giveawayId && !reply.ephemeral) {
+      const sentMsg = await interaction.fetchReply().catch(() => null);
+      if (sentMsg) {
+        setGiveawayMessageRef(db, reply.giveawayId, sentMsg.channelId, sentMsg.id);
+      }
+    }
+    return;
+  }
+
+  if (cmd === "codex") {
+    const series = interaction.options.getString("series") ?? "";
+    const reply = handleCodexCommand(db, userId, series);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "title") {
+    const name = interaction.options.getString("name") ?? "";
+    const isBooster = Boolean(
+      interaction.inGuild() &&
+        interaction.member &&
+        "premiumSince" in interaction.member &&
+        interaction.member.premiumSince
+    );
+    const reply = handleTitleCommand(db, userId, name, { isServerBooster: isBooster });
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "bio") {
+    const text = interaction.options.getString("text") ?? "";
+    const reply = handleBioCommand(db, userId, text);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "theme") {
+    const name = interaction.options.getString("name") ?? "";
+    const reply = handleProfileThemeCommand(db, userId, name);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "rain") {
+    const amount = interaction.options.getString("amount") ?? "";
+    const isAdmin = Boolean(
+      interaction.inGuild() &&
+        interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
+    );
+    const reply = handleRainCommand(db, userId, amount, {
+      guildId: interaction.guildId ?? null,
+      channelId: interaction.channelId,
+      isAdmin,
+    });
+    await interaction.reply({
+      content: reply.content,
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
@@ -2511,6 +2712,11 @@ async function handleMessageCreate(message: Message): Promise<void> {
 
   const db = getSharedKageraDatabase();
 
+  // Track active human chatters per channel (last 15 min) for `krain`
+  if (message.inGuild()) {
+    recordChannelChatActivity(message.channelId, message.author.id);
+  }
+
   // Award Chat XP for active guild messages (60s anti-spam cooldown per member)
   if (message.inGuild()) {
     try {
@@ -2677,6 +2883,12 @@ async function handleMessageCreate(message: Message): Promise<void> {
     targetDisplayName = albumOwner.displayName ?? albumOwner.username;
   }
 
+  const isAdmin = Boolean(
+    message.inGuild() &&
+      message.member?.permissions.has(PermissionFlagsBits.ManageGuild)
+  );
+  const isServerBooster = Boolean(message.inGuild() && message.member?.premiumSince);
+
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
     guildId: message.guildId ?? "global",
@@ -2684,6 +2896,8 @@ async function handleMessageCreate(message: Message): Promise<void> {
     targetDisplayName,
     targetUsername,
     targetAvatarUrl,
+    isAdmin,
+    isServerBooster,
   });
   if (!reply) return;
 
@@ -2707,6 +2921,9 @@ async function handleMessageCreate(message: Message): Promise<void> {
   scheduleDropButtonExpiration(reply.buttons, (components) => sent.edit({ components }));
   if (reply.tradeId && !reply.ephemeral) {
     setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
+  }
+  if (reply.giveawayId && !reply.ephemeral) {
+    setGiveawayMessageRef(db, reply.giveawayId, sent.channelId, sent.id);
   }
 }
 
@@ -2768,9 +2985,38 @@ async function main(): Promise<void> {
       pollingReminders = true;
       try {
         const now = Date.now();
-        // Periodically settle ended Player Card Auctions & Black Market rotations
+        // Periodically settle ended Player Card Auctions, Black Market rotations & Giveaways
         settleExpiredAuctionsTx(db, now);
         settleExpiredBlackMarketTx(db, now);
+        const settledGiveaways = settleExpiredGiveawaysTx(db, now);
+        for (const report of settledGiveaways) {
+          const chId = report.giveaway.channelId;
+          if (!chId) continue;
+          try {
+            const channel = await nextClient.channels.fetch(chId);
+            if (channel && channel.isTextBased() && "send" in channel) {
+              if (report.giveaway.messageId && "messages" in channel) {
+                const origMsg = await channel.messages
+                  .fetch(report.giveaway.messageId)
+                  .catch(() => null);
+                if (origMsg) {
+                  const closedReply = buildGiveawayReply(report.giveaway);
+                  await origMsg
+                    .edit({ embeds: [closedReply.embed], components: [] })
+                    .catch(() => {});
+                }
+              }
+              await channel
+                .send({
+                  content: report.winnerId ? `<@${report.winnerId}>` : undefined,
+                  embeds: [buildSettledGiveawayEmbed(report)],
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // Channel inaccessible; prize transfer is already safely committed in SQLite
+          }
+        }
         const dueList = collectDueRemindersTx(db, now);
         for (const due of dueList) {
           const text = buildDueReminderMessage(due, getEffectiveUserPrefix(db, due.userId));

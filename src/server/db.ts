@@ -540,6 +540,12 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   if (!userCols.has("event_title")) {
     db.exec(`ALTER TABLE users ADD COLUMN event_title TEXT`);
   }
+  if (!userCols.has("profile_bio")) {
+    db.exec(`ALTER TABLE users ADD COLUMN profile_bio TEXT`);
+  }
+  if (!userCols.has("profile_theme")) {
+    db.exec(`ALTER TABLE users ADD COLUMN profile_theme TEXT NOT NULL DEFAULT 'crimson_mulberry'`);
+  }
 
   const cardCols = new Set(
     (db.prepare(`PRAGMA table_info(cards)`).all() as { name: string }[]).map((c) => c.name)
@@ -675,6 +681,74 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       PRIMARY KEY (week_key, category, rank)
     );
     CREATE INDEX IF NOT EXISTS idx_weekly_event_awards_user ON weekly_event_awards(user_id, awarded_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_titles (
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      source TEXT NOT NULL,
+      unlocked_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, title),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_titles_user ON user_titles(user_id, unlocked_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_profile_themes (
+      user_id TEXT NOT NULL,
+      theme_id TEXT NOT NULL,
+      unlocked_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, theme_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS series_codex_claims (
+      user_id TEXT NOT NULL,
+      series_name TEXT NOT NULL,
+      gold_awarded INTEGER NOT NULL DEFAULT 0,
+      tickets_awarded INTEGER NOT NULL DEFAULT 0,
+      glass_stars_awarded INTEGER NOT NULL DEFAULT 0,
+      title_awarded TEXT,
+      claimed_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, series_name),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS giveaways (
+      id TEXT PRIMARY KEY,
+      host_id TEXT NOT NULL,
+      guild_id TEXT,
+      channel_id TEXT,
+      message_id TEXT,
+      prize_kind TEXT NOT NULL CHECK (prize_kind IN ('card', 'gold', 'tickets')),
+      card_code TEXT,
+      amount INTEGER NOT NULL DEFAULT 0 CHECK (amount >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'cancelled', 'expired')),
+      winner_id TEXT,
+      created_at INTEGER NOT NULL,
+      ends_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      FOREIGN KEY (host_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_giveaways_status_ends ON giveaways(status, ends_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_giveaways_card ON giveaways(card_code, status);
+
+    CREATE TABLE IF NOT EXISTS giveaway_entries (
+      giveaway_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (giveaway_id, user_id),
+      FOREIGN KEY (giveaway_id) REFERENCES giveaways(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS drop_parties (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      host_id TEXT NOT NULL,
+      channel_id TEXT,
+      started_at INTEGER NOT NULL,
+      ends_at INTEGER NOT NULL,
+      FOREIGN KEY (host_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_drop_parties_guild_ends ON drop_parties(guild_id, ends_at DESC);
   `);
 
   // Backfill any historical completed Marketplace & Auction sales into card_sale_history (idempotent)

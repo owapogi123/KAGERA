@@ -1,0 +1,623 @@
+import { CHARACTERS, type CharacterDef } from "../web/data/characters";
+import type { KageraDatabase } from "./db";
+import {
+  EconomyError,
+  addItemQty,
+  consumeItemQty,
+  ensureUserExists,
+} from "./economyService";
+
+// ===========================================================================
+// 1. HEIRLOOM PROFILE THEMES (`kprofile theme` / `ktheme`)
+// ===========================================================================
+
+export type ProfileThemeId =
+  | "crimson_mulberry"
+  | "obsidian_wax"
+  | "ivory_parchment"
+  | "midnight_velvet";
+
+export interface ProfileThemeSpec {
+  id: ProfileThemeId;
+  name: string;
+  shortDesc: string;
+  assetFilename: string;
+  costGold: number;
+  costGems: number | null;
+  accentColorHex: string;
+  /** True for the 3 newer deckle-edge mat layouts where the silk bow sits slightly lower at top-center */
+  isBotanicalMatLayout: boolean;
+}
+
+export const PROFILE_THEMES: readonly ProfileThemeSpec[] = [
+  {
+    id: "crimson_mulberry",
+    name: "Crimson Mulberry",
+    shortDesc: "Oxblood handmade paper · dried rosebuds · crimson laurel seal",
+    assetFilename: "kprofile-backdrop.png",
+    costGold: 0,
+    costGems: null,
+    accentColorHex: "#DEC498",
+    isBotanicalMatLayout: false,
+  },
+  {
+    id: "obsidian_wax",
+    name: "Obsidian Wax",
+    shortDesc: "Charcoal-obsidian mulberry · smoked eucalyptus · brushed-gold wax seal",
+    assetFilename: "kprofile-obsidian.jpg",
+    costGold: 1500,
+    costGems: null,
+    accentColorHex: "#E3C88B",
+    isBotanicalMatLayout: true,
+  },
+  {
+    id: "ivory_parchment",
+    name: "Ivory Parchment",
+    shortDesc: "Antique cream cotton rag · pressed sage · oxblood wax seal",
+    assetFilename: "kprofile-ivory.jpg",
+    costGold: 2500,
+    costGems: null,
+    accentColorHex: "#E7D5B4",
+    isBotanicalMatLayout: true,
+  },
+  {
+    id: "midnight_velvet",
+    name: "Midnight Velvet",
+    shortDesc: "Deep indigo archival paper · silver-blue thistle · sapphire wax seal",
+    assetFilename: "kprofile-midnight.jpg",
+    costGold: 4000,
+    costGems: 50,
+    accentColorHex: "#CFE0F5",
+    isBotanicalMatLayout: true,
+  },
+] as const;
+
+export const PROFILE_THEME_MAP: Readonly<Record<ProfileThemeId, ProfileThemeSpec>> =
+  Object.fromEntries(PROFILE_THEMES.map((t) => [t.id, t])) as Record<
+    ProfileThemeId,
+    ProfileThemeSpec
+  >;
+
+export function getProfileThemeSpec(rawId: string | null | undefined): ProfileThemeSpec {
+  if (rawId && rawId in PROFILE_THEME_MAP) {
+    return PROFILE_THEME_MAP[rawId as ProfileThemeId];
+  }
+  return PROFILE_THEME_MAP.crimson_mulberry;
+}
+
+export function matchProfileThemeByQuery(rawQuery: string): ProfileThemeSpec | null {
+  const q = rawQuery.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!q) return null;
+  for (const theme of PROFILE_THEMES) {
+    if (
+      theme.id === q ||
+      theme.name.toLowerCase() === rawQuery.trim().toLowerCase() ||
+      theme.id.startsWith(q) ||
+      theme.name.toLowerCase().includes(rawQuery.trim().toLowerCase())
+    ) {
+      return theme;
+    }
+  }
+  return null;
+}
+
+export function getUserProfileCustomization(
+  db: KageraDatabase,
+  userId: string
+): {
+  activeTitle: string | null;
+  bio: string | null;
+  activeTheme: ProfileThemeSpec;
+  unlockedThemeIds: ProfileThemeId[];
+} {
+  const userRow = db
+    .prepare(`SELECT event_title, profile_bio, profile_theme FROM users WHERE user_id = ?`)
+    .get(userId) as
+    | { event_title: string | null; profile_bio: string | null; profile_theme: string | null }
+    | undefined;
+
+  const unlockedRows = db
+    .prepare(`SELECT theme_id FROM user_profile_themes WHERE user_id = ?`)
+    .all(userId) as { theme_id: string }[];
+
+  const unlockedSet = new Set<ProfileThemeId>(["crimson_mulberry"]);
+  for (const r of unlockedRows) {
+    if (r.theme_id in PROFILE_THEME_MAP) {
+      unlockedSet.add(r.theme_id as ProfileThemeId);
+    }
+  }
+
+  const activeTheme = getProfileThemeSpec(userRow?.profile_theme);
+  return {
+    activeTitle: userRow?.event_title ?? null,
+    bio: userRow?.profile_bio ?? null,
+    activeTheme,
+    unlockedThemeIds: Array.from(unlockedSet),
+  };
+}
+
+export function buyOrEquipProfileThemeTx(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string,
+  options: { payWithGems?: boolean; now?: number } = {}
+): { theme: ProfileThemeSpec; purchased: boolean; paidLabel: string | null } {
+  const now = options.now ?? Date.now();
+  const theme = matchProfileThemeByQuery(rawQuery);
+  if (!theme) {
+    throw new EconomyError(
+      404,
+      `Theme \`${rawQuery}\` not found. Available: ${PROFILE_THEMES.map((t) => `\`${t.name}\``).join(", ")}.`
+    );
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const alreadyUnlocked =
+      theme.id === "crimson_mulberry" ||
+      Boolean(
+        db
+          .prepare(`SELECT 1 FROM user_profile_themes WHERE user_id = ? AND theme_id = ?`)
+          .get(userId, theme.id)
+      );
+
+    let purchased = false;
+    let paidLabel: string | null = null;
+
+    if (!alreadyUnlocked) {
+      if (options.payWithGems && theme.costGems && theme.costGems > 0) {
+        consumeItemQty(db, userId, "gems", theme.costGems, "Gems");
+        paidLabel = `${theme.costGems} Gems`;
+      } else {
+        consumeItemQty(db, userId, "gold", theme.costGold, "Gold");
+        paidLabel = `${theme.costGold.toLocaleString()} Gold`;
+      }
+      db.prepare(
+        `INSERT OR IGNORE INTO user_profile_themes (user_id, theme_id, unlocked_at) VALUES (?, ?, ?)`
+      ).run(userId, theme.id, now);
+      purchased = true;
+    }
+
+    db.prepare(`UPDATE users SET profile_theme = ? WHERE user_id = ?`).run(theme.id, userId);
+    return { theme, purchased, paidLabel };
+  });
+
+  return tx();
+}
+
+// ===========================================================================
+// 2. COLLECTOR BIO & TITLE SWITCHER (`kbio` / `ktitle`)
+// ===========================================================================
+
+export const MAX_PROFILE_BIO_LENGTH = 48;
+
+export function setUserProfileBioTx(
+  db: KageraDatabase,
+  userId: string,
+  rawBio: string,
+  now: number = Date.now()
+): { bio: string | null } {
+  const cleaned = rawBio.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  const lower = cleaned.toLowerCase();
+  const nextBio =
+    !cleaned || lower === "clear" || lower === "none" || lower === "reset" ? null : cleaned;
+
+  if (nextBio && nextBio.length > MAX_PROFILE_BIO_LENGTH) {
+    throw new EconomyError(
+      400,
+      `Bio must be **${MAX_PROFILE_BIO_LENGTH} characters** or fewer (yours is ${nextBio.length}).`
+    );
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(`UPDATE users SET profile_bio = ? WHERE user_id = ?`).run(nextBio, userId);
+    return { bio: nextBio };
+  });
+
+  return tx();
+}
+
+export interface UnlockedTitleEntry {
+  title: string;
+  source: string;
+  unlockedAt: number;
+}
+
+export function grantUserTitleInternal(
+  db: KageraDatabase,
+  userId: string,
+  title: string,
+  source: string,
+  now: number
+): void {
+  const clean = title.trim().slice(0, 36);
+  if (!clean) return;
+  db.prepare(
+    `INSERT OR IGNORE INTO user_titles (user_id, title, source, unlocked_at)
+     VALUES (?, ?, ?, ?)`
+  ).run(userId, clean, source, now);
+}
+
+/**
+ * Syncs automatic milestone titles (Collector, Low-Print Hunter, Mint Sovereign,
+ * Server Booster, and any existing Weekly Event / Series Codex titles) into `user_titles`.
+ */
+export function syncAndListUserTitlesTx(
+  db: KageraDatabase,
+  userId: string,
+  options: { isServerBooster?: boolean; now?: number } = {}
+): { activeTitle: string | null; titles: UnlockedTitleEntry[] } {
+  const now = options.now ?? Date.now();
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+
+    // 1. Preserve any existing active event_title in user_titles
+    const userRow = db
+      .prepare(`SELECT event_title FROM users WHERE user_id = ?`)
+      .get(userId) as { event_title: string | null } | undefined;
+    if (userRow?.event_title) {
+      grantUserTitleInternal(db, userId, userRow.event_title, "weekly_event", now);
+    }
+
+    // 2. Sync any weekly_event_awards titles
+    const awardTitles = db
+      .prepare(
+        `SELECT title_awarded, awarded_at FROM weekly_event_awards
+         WHERE user_id = ? AND title_awarded IS NOT NULL`
+      )
+      .all(userId) as { title_awarded: string; awarded_at: number }[];
+    for (const a of awardTitles) {
+      grantUserTitleInternal(db, userId, a.title_awarded, "weekly_event", a.awarded_at);
+    }
+
+    // 3. Sync Series Codex claimed titles
+    const codexTitles = db
+      .prepare(
+        `SELECT title_awarded, claimed_at FROM series_codex_claims
+         WHERE user_id = ? AND title_awarded IS NOT NULL`
+      )
+      .all(userId) as { title_awarded: string; claimed_at: number }[];
+    for (const c of codexTitles) {
+      grantUserTitleInternal(db, userId, c.title_awarded, "codex", c.claimed_at);
+    }
+
+    // 4. Automatic collection milestones
+    const cardStats = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN print_number <= 9 THEN 1 ELSE 0 END), 0) AS low_prints,
+           COALESCE(SUM(CASE WHEN stars = 5 THEN 1 ELSE 0 END), 0) AS five_stars
+         FROM cards WHERE owner_id = ?`
+      )
+      .get(userId) as { total: number; low_prints: number; five_stars: number } | undefined;
+
+    if ((cardStats?.total ?? 0) >= 10) {
+      grantUserTitleInternal(db, userId, "Archivist", "milestone", now);
+    }
+    if ((cardStats?.low_prints ?? 0) >= 3) {
+      grantUserTitleInternal(db, userId, "Low-Print Hunter", "milestone", now);
+    }
+    if ((cardStats?.five_stars ?? 0) >= 3) {
+      grantUserTitleInternal(db, userId, "Mint Sovereign", "milestone", now);
+    }
+    if (options.isServerBooster) {
+      grantUserTitleInternal(db, userId, "Server Booster", "booster", now);
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT title, source, unlocked_at FROM user_titles
+         WHERE user_id = ?
+         ORDER BY unlocked_at DESC, title ASC`
+      )
+      .all(userId) as { title: string; source: string; unlocked_at: number }[];
+
+    return {
+      activeTitle: userRow?.event_title ?? null,
+      titles: rows.map((r) => ({
+        title: r.title,
+        source: r.source,
+        unlockedAt: r.unlocked_at,
+      })),
+    };
+  });
+
+  return tx();
+}
+
+export function equipUserTitleTx(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string,
+  options: { isServerBooster?: boolean; now?: number } = {}
+): { activeTitle: string | null } {
+  const now = options.now ?? Date.now();
+  const synced = syncAndListUserTitlesTx(db, userId, options);
+  const trimmed = rawQuery.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (lower === "clear" || lower === "none" || lower === "remove" || lower === "unequip") {
+    db.prepare(`UPDATE users SET event_title = NULL WHERE user_id = ?`).run(userId);
+    return { activeTitle: null };
+  }
+
+  // Allow picking by 1-based index OR name match
+  const idx = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) - 1 : -1;
+  const matched =
+    idx >= 0 && idx < synced.titles.length
+      ? synced.titles[idx]
+      : synced.titles.find((t) => t.title.toLowerCase() === lower) ??
+        synced.titles.find((t) => t.title.toLowerCase().includes(lower));
+
+  if (!matched) {
+    throw new EconomyError(
+      404,
+      `You haven't unlocked a title matching \`${trimmed}\`. Run \`ktitle\` to see your unlocked titles.`
+    );
+  }
+
+  db.prepare(`UPDATE users SET event_title = ? WHERE user_id = ?`).run(matched.title, userId);
+  return { activeTitle: matched.title };
+}
+
+// ===========================================================================
+// 3. SERIES COMPLETION CODEX (`kcodex` / `kseries` / `/codex`)
+// ===========================================================================
+
+export interface SeriesCodexReward {
+  gold: number;
+  tickets: number;
+  glassStars: number;
+  title: string;
+}
+
+export interface SeriesCodexProgress {
+  series: string;
+  totalCount: number;
+  ownedCount: number;
+  completed: boolean;
+  claimed: boolean;
+  reward: SeriesCodexReward;
+  characters: Array<{
+    id: string;
+    name: string;
+    owned: boolean;
+  }>;
+}
+
+export interface CodexOverview {
+  totalSeries: number;
+  completedSeries: number;
+  claimedSeries: number;
+  unclaimedCompleted: SeriesCodexProgress[];
+  inProgress: SeriesCodexProgress[];
+  completedList: SeriesCodexProgress[];
+}
+
+const SERIES_ALIASES: Readonly<Record<string, string>> = {
+  jjk: "jujutsu kaisen",
+  csm: "chainsaw man",
+  hxh: "hunter x hunter",
+  aot: "attack on titan",
+  snk: "attack on titan",
+  ds: "demon slayer",
+  kny: "demon slayer",
+  op: "one piece",
+  bc: "black clover",
+  sl: "solo leveling",
+  mha: "my hero academia",
+  bnha: "my hero academia",
+  dbz: "dragon ball",
+  fmab: "fullmetal alchemist",
+  sao: "sword art online",
+};
+
+let cachedSeriesGroups: Map<string, CharacterDef[]> | null = null;
+
+function getSeriesGroups(): Map<string, CharacterDef[]> {
+  if (cachedSeriesGroups) return cachedSeriesGroups;
+  const groups = new Map<string, CharacterDef[]>();
+  for (const ch of CHARACTERS) {
+    if (ch.limitedEdition) continue;
+    const key = ch.series.trim();
+    if (!key) continue;
+    const list = groups.get(key);
+    if (list) list.push(ch);
+    else groups.set(key, [ch]);
+  }
+  cachedSeriesGroups = groups;
+  return groups;
+}
+
+export function computeSeriesCodexReward(seriesName: string, totalCount: number): SeriesCodexReward {
+  const shortSeries = seriesName.length > 26 ? `${seriesName.slice(0, 25).trim()}…` : seriesName;
+  const title = `${shortSeries} Master`;
+  if (totalCount >= 10) {
+    return { gold: 1500, tickets: 3, glassStars: 2, title };
+  }
+  if (totalCount >= 6) {
+    return { gold: 900, tickets: 2, glassStars: 1, title };
+  }
+  if (totalCount >= 3) {
+    return { gold: 500, tickets: 2, glassStars: 0, title };
+  }
+  return { gold: 200, tickets: 1, glassStars: 0, title };
+}
+
+function getOwnedCharacterIdSet(db: KageraDatabase, userId: string): Set<string> {
+  const rows = db
+    .prepare(`SELECT DISTINCT character_id FROM cards WHERE owner_id = ?`)
+    .all(userId) as { character_id: string }[];
+  return new Set(rows.map((r) => r.character_id));
+}
+
+function getClaimedSeriesSet(db: KageraDatabase, userId: string): Set<string> {
+  const rows = db
+    .prepare(`SELECT series_name FROM series_codex_claims WHERE user_id = ?`)
+    .all(userId) as { series_name: string }[];
+  return new Set(rows.map((r) => r.series_name));
+}
+
+function buildSeriesProgress(
+  series: string,
+  chars: readonly CharacterDef[],
+  ownedIds: ReadonlySet<string>,
+  claimedSet: ReadonlySet<string>
+): SeriesCodexProgress {
+  let ownedCount = 0;
+  const characters = chars.map((ch) => {
+    const owned = ownedIds.has(ch.id);
+    if (owned) ownedCount += 1;
+    return { id: ch.id, name: ch.name, owned };
+  });
+  return {
+    series,
+    totalCount: chars.length,
+    ownedCount,
+    completed: ownedCount >= chars.length && chars.length > 0,
+    claimed: claimedSet.has(series),
+    reward: computeSeriesCodexReward(series, chars.length),
+    characters,
+  };
+}
+
+export function getUserCodexOverview(db: KageraDatabase, userId: string): CodexOverview {
+  const groups = getSeriesGroups();
+  const ownedIds = getOwnedCharacterIdSet(db, userId);
+  const claimedSet = getClaimedSeriesSet(db, userId);
+
+  const unclaimedCompleted: SeriesCodexProgress[] = [];
+  const inProgress: SeriesCodexProgress[] = [];
+  const completedList: SeriesCodexProgress[] = [];
+
+  for (const [series, chars] of groups.entries()) {
+    const prog = buildSeriesProgress(series, chars, ownedIds, claimedSet);
+    if (prog.completed) {
+      completedList.push(prog);
+      if (!prog.claimed) unclaimedCompleted.push(prog);
+    } else if (prog.ownedCount > 0) {
+      inProgress.push(prog);
+    }
+  }
+
+  inProgress.sort((a, b) => {
+    const pctDiff = b.ownedCount / b.totalCount - a.ownedCount / a.totalCount;
+    if (Math.abs(pctDiff) > 0.001) return pctDiff;
+    return b.ownedCount - a.ownedCount || a.series.localeCompare(b.series);
+  });
+
+  completedList.sort((a, b) => b.totalCount - a.totalCount || a.series.localeCompare(b.series));
+  unclaimedCompleted.sort((a, b) => b.totalCount - a.totalCount || a.series.localeCompare(b.series));
+
+  return {
+    totalSeries: groups.size,
+    completedSeries: completedList.length,
+    claimedSeries: claimedSet.size,
+    unclaimedCompleted,
+    inProgress,
+    completedList,
+  };
+}
+
+export function getUserCodexSeriesDetail(
+  db: KageraDatabase,
+  userId: string,
+  rawQuery: string
+): SeriesCodexProgress | null {
+  const raw = rawQuery.trim().toLowerCase();
+  if (!raw) return null;
+  const expanded = SERIES_ALIASES[raw] ?? raw;
+  const groups = getSeriesGroups();
+
+  let matchedSeries: string | null = null;
+  for (const series of groups.keys()) {
+    if (series.toLowerCase() === expanded) {
+      matchedSeries = series;
+      break;
+    }
+  }
+  if (!matchedSeries) {
+    for (const series of groups.keys()) {
+      if (series.toLowerCase().startsWith(expanded)) {
+        matchedSeries = series;
+        break;
+      }
+    }
+  }
+  if (!matchedSeries) {
+    for (const series of groups.keys()) {
+      if (series.toLowerCase().includes(expanded)) {
+        matchedSeries = series;
+        break;
+      }
+    }
+  }
+  if (!matchedSeries) return null;
+
+  const ownedIds = getOwnedCharacterIdSet(db, userId);
+  const claimedSet = getClaimedSeriesSet(db, userId);
+  return buildSeriesProgress(matchedSeries, groups.get(matchedSeries)!, ownedIds, claimedSet);
+}
+
+export interface CodexClaimResult {
+  claimedSeries: Array<{
+    series: string;
+    gold: number;
+    tickets: number;
+    glassStars: number;
+    title: string;
+  }>;
+  totalGold: number;
+  totalTickets: number;
+  totalGlassStars: number;
+}
+
+export function claimCompletedCodexSeriesTx(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): CodexClaimResult {
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const overview = getUserCodexOverview(db, userId);
+    const claimedSeries: CodexClaimResult["claimedSeries"] = [];
+    let totalGold = 0;
+    let totalTickets = 0;
+    let totalGlassStars = 0;
+
+    for (const entry of overview.unclaimedCompleted) {
+      const r = entry.reward;
+      const inserted = db
+        .prepare(
+          `INSERT OR IGNORE INTO series_codex_claims
+            (user_id, series_name, gold_awarded, tickets_awarded, glass_stars_awarded, title_awarded, claimed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(userId, entry.series, r.gold, r.tickets, r.glassStars, r.title, now);
+
+      if (inserted.changes > 0) {
+        if (r.gold > 0) addItemQty(db, userId, "gold", r.gold);
+        if (r.tickets > 0) addItemQty(db, userId, "tickets", r.tickets);
+        if (r.glassStars > 0) addItemQty(db, userId, "glass_star_entity", r.glassStars);
+        grantUserTitleInternal(db, userId, r.title, "codex", now);
+        totalGold += r.gold;
+        totalTickets += r.tickets;
+        totalGlassStars += r.glassStars;
+        claimedSeries.push({
+          series: entry.series,
+          gold: r.gold,
+          tickets: r.tickets,
+          glassStars: r.glassStars,
+          title: r.title,
+        });
+      }
+    }
+
+    return { claimedSeries, totalGold, totalTickets, totalGlassStars };
+  });
+
+  return tx();
+}

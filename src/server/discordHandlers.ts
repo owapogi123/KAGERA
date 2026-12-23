@@ -114,6 +114,25 @@ import {
 } from "./progressionService";
 import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
+  CODEX_CLAIM_BUTTON_PREFIX,
+  GIVEAWAY_BUTTON_PREFIX,
+  THEME_SELECT_PREFIX,
+  TITLE_SELECT_PREFIX,
+  buildGiveawayReply,
+  buildSettledGiveawayEmbed,
+  handleBioCommand,
+  handleCodexClaimButton,
+  handleCodexCommand,
+  handleGiveawayButton,
+  handleGiveawayCommand,
+  handleProfileThemeCommand,
+  handleProfileThemeSelectMenu,
+  handleRainCommand,
+  handleTitleCommand,
+  handleTitleSelectMenu,
+} from "./discordCommunityFeaturesHandlers";
+import { getUserProfileCustomization } from "./codexProfileService";
+import {
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
   handleTransferHistoryCommand,
@@ -223,6 +242,22 @@ export {
   DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   GIVE_BUTTON_PREFIX,
+  CODEX_CLAIM_BUTTON_PREFIX,
+  GIVEAWAY_BUTTON_PREFIX,
+  THEME_SELECT_PREFIX,
+  TITLE_SELECT_PREFIX,
+  buildGiveawayReply,
+  buildSettledGiveawayEmbed,
+  handleBioCommand,
+  handleCodexClaimButton,
+  handleCodexCommand,
+  handleGiveawayButton,
+  handleGiveawayCommand,
+  handleProfileThemeCommand,
+  handleProfileThemeSelectMenu,
+  handleRainCommand,
+  handleTitleCommand,
+  handleTitleSelectMenu,
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
   handleTransferHistoryCommand,
@@ -362,6 +397,8 @@ export interface DiscordCommandReply {
   ephemeral?: boolean;
   /** Set on trade window embeds so Discord can bind channelId + messageId for live in-place updates */
   tradeId?: string;
+  /** Set on giveaway embeds so Discord can bind channelId + messageId for automatic winner settlement */
+  giveawayId?: string;
 }
 
 export interface DiscordSelectMenuResult {
@@ -1235,6 +1272,73 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("history")
     .setDescription("View your recent completed Trades, Gifts, Marketplace & Auction transfers"),
+  new SlashCommandBuilder()
+    .setName("giveaway")
+    .setDescription("Host a timed Card, Gold, or Drop Ticket giveaway with a Join Giveaway button")
+    .addStringOption((opt) =>
+      opt
+        .setName("prize")
+        .setDescription("Card code (e.g. k7m), Gold (e.g. 5000g), or Tickets (e.g. 5t)")
+        .setRequired(true)
+        .setMaxLength(32)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("duration")
+        .setDescription("Duration (e.g. 5m, 30m, 2h, 1d — default 10m)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("codex")
+    .setDescription("View your Series Completion Codex progress or claim series completion rewards & titles")
+    .addStringOption((opt) =>
+      opt
+        .setName("series")
+        .setDescription("Series name (e.g. Jujutsu Kaisen, jjk) or 'claim' to claim completed rewards")
+        .setRequired(false)
+        .setMaxLength(64)
+    ),
+  new SlashCommandBuilder()
+    .setName("title")
+    .setDescription("View and equip unlocked collector titles on your kprofile & kui")
+    .addStringOption((opt) =>
+      opt
+        .setName("name")
+        .setDescription("Title name, number, or 'clear' (leave blank to pick from menu)")
+        .setRequired(false)
+        .setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("bio")
+    .setDescription("Set a short collector motto (up to 48 characters) displayed on your kprofile")
+    .addStringOption((opt) =>
+      opt
+        .setName("text")
+        .setDescription("Your collector motto, or 'clear' to remove it")
+        .setRequired(false)
+        .setMaxLength(64)
+    ),
+  new SlashCommandBuilder()
+    .setName("theme")
+    .setDescription("Unlock and equip heirloom kprofile backdrops (Obsidian Wax, Ivory Parchment, Midnight Velvet)")
+    .addStringOption((opt) =>
+      opt
+        .setName("name")
+        .setDescription("Theme name (leave blank to browse & pick from menu)")
+        .setRequired(false)
+        .setMaxLength(48)
+    ),
+  new SlashCommandBuilder()
+    .setName("rain")
+    .setDescription("Rain Gold or Drop Tickets on recent active chatters, or launch a 30m Server Drop Party")
+    .addStringOption((opt) =>
+      opt
+        .setName("amount")
+        .setDescription("e.g. '1000g', '5t', or 'party' to start a 30m Drop Party")
+        .setRequired(false)
+        .setMaxLength(24)
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1487,6 +1591,7 @@ export async function handleDropCommand(
   userId: string,
   options: {
     useDropPass?: boolean;
+    guildId?: string | null;
     now?: number;
     randomFn?: () => number;
     allowRemoteAutoFetch?: boolean;
@@ -1499,9 +1604,12 @@ export async function handleDropCommand(
   let dropState: ReturnType<typeof performThreeCardDropTx>["state"];
   let weekendBoostActive = false;
   let bonusGlassStarAwarded = false;
+  let dropPartyActive = false;
+  let dropPartyGoldBonus = 0;
   try {
     const result = performThreeCardDropTx(db, userId, {
       useDropPass,
+      guildId: options.guildId ?? null,
       now,
       randomFn: options.randomFn,
     });
@@ -1509,6 +1617,8 @@ export async function handleDropCommand(
     dropState = result.state;
     weekendBoostActive = result.weekendBoostActive;
     bonusGlassStarAwarded = result.bonusGlassStarAwarded;
+    dropPartyActive = result.dropPartyActive;
+    dropPartyGoldBonus = result.dropPartyGoldBonus;
   } catch (err) {
     if (err instanceof EconomyError) {
       const state = getFullState(db, userId, now);
@@ -1563,6 +1673,7 @@ export async function handleDropCommand(
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
     weekendBoostActive ? "Weekend 2×" : null,
+    dropPartyActive ? "Drop Party" : null,
     charmActive ? "Wishlist Charm" : null,
     bannerPity.banner.id !== "standard" ? bannerPity.banner.name : null,
   ].filter((m): m is string => m !== null);
@@ -1588,9 +1699,11 @@ export async function handleDropCommand(
   const wishlistAlertContent =
     alertSegments.length > 0 ? `Wishlist Alert: ${alertSegments.join(" · ")}` : undefined;
 
-  const weekendBonusLine = bonusGlassStarAwarded
-    ? "\n✦ **Weekend Bonus:** +1 Glass Star Entity!"
-    : "";
+  const bonusLines = [
+    bonusGlassStarAwarded ? "✦ **Weekend Bonus:** +1 Glass Star Entity!" : null,
+    dropPartyGoldBonus > 0 ? `✦ **Drop Party Bonus:** +${dropPartyGoldBonus} Gold!` : null,
+  ].filter((l): l is string => l !== null);
+  const weekendBonusLine = bonusLines.length > 0 ? `\n${bonusLines.join(" · ")}` : "";
 
   const embed = new EmbedBuilder()
     .setColor(hasLowPrintOrMint ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
@@ -3441,11 +3554,15 @@ export async function handleProfileCommand(
   const avatar =
     options.avatarUrl && allowRemote ? await loadSafeNodeImage(options.avatarUrl) : null;
 
+  const custom = getUserProfileCustomization(db, profile.userId);
   const pngBuffer = await renderProfileCardPng({
     displayName,
     clanTag: clanPerks?.clanTag ?? null,
     clanName: clanPerks?.clanName ?? null,
     level,
+    activeTitle: custom.activeTitle,
+    bio: custom.bio,
+    themeId: custom.activeTheme.id,
     joinedAt: profile.createdAt,
     totalCards: profile.collection.totalCards,
     lowPrintCount: profile.collection.lowPrintCount,
@@ -4250,7 +4367,13 @@ export type ParsedPrefixCommand =
   | { command: "wishlist_list" }
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
-  | { command: "profile"; targetUserId: string | null }
+  | { command: "profile"; targetUserId: string | null; sub?: string }
+  | { command: "giveaway"; args: string }
+  | { command: "codex"; query: string }
+  | { command: "title"; arg: string }
+  | { command: "bio"; text: string }
+  | { command: "theme"; arg: string }
+  | { command: "rain"; arg: string }
   | { command: "charinfo"; code: string }
   | { command: "workerinfo"; code: string }
   | { command: "lookup"; query: string }
@@ -4581,8 +4704,41 @@ export function parsePrefixCommand(
     case "userinfo":
       return { command: "userinfo", targetUserId: parseDiscordUserIdArg(firstArg) };
     case "profile":
-    case "prof":
+    case "prof": {
+      const lowerSub = firstArg.toLowerCase();
+      if (lowerSub === "theme" || lowerSub === "themes") {
+        return { command: "theme", arg: afterFirstArg.slice(0, 48) };
+      }
+      if (lowerSub === "bio" || lowerSub === "motto") {
+        return { command: "bio", text: afterFirstArg.slice(0, 64) };
+      }
+      if (lowerSub === "title" || lowerSub === "titles") {
+        return { command: "title", arg: afterFirstArg.slice(0, 48) };
+      }
       return { command: "profile", targetUserId: parseDiscordUserIdArg(firstArg) };
+    }
+    case "giveaway":
+    case "gw":
+    case "gaw":
+      return { command: "giveaway", args: rest.slice(0, 64) };
+    case "codex":
+    case "series":
+    case "cdx":
+      return { command: "codex", query: rest.slice(0, 64) };
+    case "title":
+    case "titles":
+      return { command: "title", arg: rest.slice(0, 48) };
+    case "bio":
+    case "motto":
+      return { command: "bio", text: rest.slice(0, 64) };
+    case "theme":
+    case "themes":
+      return { command: "theme", arg: rest.slice(0, 48) };
+    case "rain":
+      return { command: "rain", arg: rest.slice(0, 32) };
+    case "party":
+    case "dropparty":
+      return { command: "rain", arg: "party" };
     case "ci":
     case "charinfo":
     case "cardinfo":
@@ -4811,6 +4967,8 @@ export async function handlePrefixMessage(
     targetDisplayName?: string;
     targetUsername?: string;
     targetAvatarUrl?: string | null;
+    isAdmin?: boolean;
+    isServerBooster?: boolean;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommandForUser(db, userId, rawContent);
@@ -4820,6 +4978,7 @@ export async function handlePrefixMessage(
     case "drop":
       return handleDropCommand(db, userId, {
         useDropPass: parsed.useDropPass,
+        guildId: options.guildId ?? null,
         now: options.now,
         randomFn: options.randomFn,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
@@ -4869,6 +5028,30 @@ export async function handlePrefixMessage(
       });
     case "history":
       return handleTransferHistoryCommand(db, userId);
+    case "giveaway":
+      return handleGiveawayCommand(db, userId, parsed.args, {
+        guildId: options.guildId ?? null,
+        channelId: options.channelId ?? null,
+        now: options.now,
+      });
+    case "codex":
+      return handleCodexCommand(db, userId, parsed.query, { now: options.now });
+    case "title":
+      return handleTitleCommand(db, userId, parsed.arg, {
+        isServerBooster: options.isServerBooster,
+        now: options.now,
+      });
+    case "bio":
+      return handleBioCommand(db, userId, parsed.text, options.now);
+    case "theme":
+      return handleProfileThemeCommand(db, userId, parsed.arg, { now: options.now });
+    case "rain":
+      return handleRainCommand(db, userId, parsed.arg, {
+        guildId: options.guildId ?? null,
+        channelId: options.channelId ?? null,
+        isAdmin: options.isAdmin,
+        now: options.now,
+      });
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":
