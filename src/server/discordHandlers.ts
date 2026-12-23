@@ -413,6 +413,15 @@ export interface DiscordCommandReply {
   tradeId?: string;
   /** Set on giveaway embeds so Discord can bind channelId + messageId for automatic winner settlement */
   giveawayId?: string;
+  /** Optional delayed swap (e.g. play-once duel GIF -> static final VICTORY/DEFEATED PNG + result embed) */
+  delayedFinalReply?: {
+    delayMs: number;
+    embed: EmbedBuilder;
+    attachment?: {
+      buffer: Buffer;
+      filename: string;
+    };
+  };
 }
 
 export interface DiscordSelectMenuResult {

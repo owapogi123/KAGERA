@@ -199,7 +199,14 @@ export interface RenderDuelGifOptions {
   tierA: DuelRankTier;
   tierB: DuelRankTier;
   ratingDeltaA: number;
+  isAiOpponent?: boolean;
   artMap: ReadonlyMap<string, { artwork: LoadedNodeArtwork | null; crop?: ArtCropConfig }>;
+}
+
+export interface DuelRecapMediaResult {
+  gifBuffer: Buffer;
+  finalPngBuffer: Buffer;
+  totalDurationMs: number;
 }
 
 function drawArcadeArenaStage(
@@ -827,7 +834,9 @@ function selectHighlightEvents(events: readonly DuelRecap["events"][number][], m
     .map((idx) => events[idx]);
 }
 
-export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise<Buffer> {
+export async function renderDuelRecapMedia(
+  options: RenderDuelGifOptions
+): Promise<DuelRecapMediaResult> {
   const { recap } = options;
 
   await Promise.all([
@@ -866,12 +875,15 @@ export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise
 
   const highlights = selectHighlightEvents(recap.events, 6);
   const encoder = GIFEncoder();
+  let totalDurationMs = 0;
 
+  // repeat: -1 omits NETSCAPE2.0 extension so the GIF plays ONCE and freezes on the final frame
   const encodeCurrentFrame = (delayMs: number) => {
+    totalDurationMs += delayMs;
     const imgData = ctx.getImageData(0, 0, W, H);
     const palette = quantize(imgData.data, 128);
     const index = applyPalette(imgData.data, palette);
-    encoder.writeFrame(index, W, H, { palette, delay: delayMs, repeat: 0 });
+    encoder.writeFrame(index, W, H, { palette, delay: delayMs, repeat: -1 });
   };
 
   const cardW = 198;
@@ -1179,12 +1191,13 @@ export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise
     }
   }
 
-  // --- FINAL VICTORY / K.O. CLIMAX FRAME ---
+  // --- FINAL VICTORY / DEFEATED CLIMAX FRAME (also exported as crisp static PNG!) ---
   const finalHpA = recap.winnerSide === "A" ? Math.max(0.06, hpPctA) : 0;
   const finalHpB = recap.winnerSide === "B" ? Math.max(0.06, hpPctB) : 0;
   const finalAliveA = recap.winnerSide === "A" ? Math.max(1, aliveA) : 0;
   const finalAliveB = recap.winnerSide === "B" ? Math.max(1, aliveB) : 0;
   const winnerName = recap.winnerSide === "A" ? options.nameA : options.nameB;
+  const isPlayerDefeat = Boolean(options.isAiOpponent && recap.winnerSide === "B");
   const fAEnd = recap.teamA[activeIdxA] ?? recap.teamA[0];
   const fBEnd = recap.teamB[activeIdxB] ?? recap.teamB[0];
 
@@ -1211,34 +1224,34 @@ export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise
     });
   }
 
-  // Dramatic Victory Banner across center
+  // Dramatic Outcome Banner across center ("VICTORY!!" vs "DEFEATED")
   ctx.save();
-  ctx.fillStyle = "rgba(8, 10, 16, 0.78)";
-  ctx.fillRect(0, 224, W, 104);
-  ctx.fillStyle = "#D91B24";
-  ctx.fillRect(0, 224, W, 4);
-  ctx.fillStyle = "#FFE45E";
-  ctx.fillRect(0, 324, W, 4);
+  ctx.fillStyle = "rgba(8, 10, 16, 0.84)";
+  ctx.fillRect(0, 222, W, 110);
+  ctx.fillStyle = isPlayerDefeat ? "#FF2D43" : "#D91B24";
+  ctx.fillRect(0, 222, W, 4);
+  ctx.fillStyle = isPlayerDefeat ? "#991B1B" : "#FFE45E";
+  ctx.fillRect(0, 328, W, 4);
 
-  drawOutlinedArcadeText(ctx, "VICTORY!!", W / 2, 256, {
-    font: `900 40px ${EDITORIAL_FONTS.display}`,
-    fill: "#FFE45E",
-    strokeWidth: 8,
+  drawOutlinedArcadeText(ctx, isPlayerDefeat ? "DEFEATED" : "VICTORY!!", W / 2, 256, {
+    font: `900 44px ${EDITORIAL_FONTS.display}`,
+    fill: isPlayerDefeat ? "#FF3B4E" : "#FFE45E",
+    strokeWidth: 9,
     skewX: -0.16,
     shadowOffset: 5,
   });
   drawOutlinedArcadeText(
     ctx,
-    truncate(ctx, winnerName.toUpperCase(), 620),
+    truncate(ctx, `${winnerName.toUpperCase()} WINS`, 640),
     W / 2,
-    291,
+    294,
     {
-      font: `900 22px ${EDITORIAL_FONTS.display}`,
+      font: `900 20px ${EDITORIAL_FONTS.display}`,
       fill: "#FFFFFF",
       strokeWidth: 6,
       skewX: -0.1,
       shadowOffset: 3,
-      maxWidth: 620,
+      maxWidth: 640,
     }
   );
   const deltaStr = options.ratingDeltaA >= 0 ? `+${options.ratingDeltaA}` : `${options.ratingDeltaA}`;
@@ -1248,7 +1261,7 @@ export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise
   ctx.fillText(
     `MVP: ${recap.mvpName.toUpperCase()} (${recap.mvpDamage.toLocaleString()} DMG)  ·  ${options.nameA.toUpperCase()} ${deltaStr} ELO`,
     W / 2,
-    314
+    318
   );
   ctx.restore();
 
@@ -1271,10 +1284,22 @@ export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise
     centerHighlight: true,
   });
   drawBottomOverdriveMeters(ctx, W, H, recap.winnerSide === "A" ? 1 : 0, recap.winnerSide === "B" ? 1 : 0, recap.format);
-  encodeCurrentFrame(1900);
 
+  // Capture crisp full-color 24-bit static PNG of the exact final screen
+  const finalPngBuffer = canvas.toBuffer("image/png");
+
+  encodeCurrentFrame(1400);
   encoder.finish();
-  return Buffer.from(encoder.bytes());
+  return {
+    gifBuffer: Buffer.from(encoder.bytes()),
+    finalPngBuffer,
+    totalDurationMs,
+  };
+}
+
+export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise<Buffer> {
+  const { gifBuffer } = await renderDuelRecapMedia(options);
+  return gifBuffer;
 }
 
 // ===========================================================================

@@ -15,7 +15,7 @@ import {
   getLatestCardForUser,
 } from "./economyService";
 import {
-  renderDuelRecapGif,
+  renderDuelRecapMedia,
   renderRaidBossPosterPng,
   renderVisitDossierPng,
 } from "./gameplayRenderer";
@@ -296,16 +296,18 @@ async function renderDuelResolutionReply(
     ? { ...profA, rating: res.opponentRatingAfter }
     : getDuelProfile(db, res.opponentId);
 
-  const gifBuffer = await renderDuelRecapGif({
+  const { gifBuffer, finalPngBuffer, totalDurationMs } = await renderDuelRecapMedia({
     recap,
     nameA,
     nameB,
     tierA: profA.rankTier,
     tierB: profB.rankTier,
     ratingDeltaA: res.challengerDelta,
+    isAiOpponent: res.isAiOpponent,
     artMap,
   });
-  const filename = `kagera-duel-${res.recap.format}.gif`;
+  const liveFilename = `kagera-duel-${res.recap.format}-live.gif`;
+  const finalFilename = `kagera-duel-${res.recap.format}-result.png`;
 
   const winnerLabel =
     recap.winnerSide === "A"
@@ -313,6 +315,8 @@ async function renderDuelResolutionReply(
       : res.isAiOpponent
         ? "**Archive Champion AI**"
         : formatMention(res.opponentId);
+  const isPlayerDefeat = res.isAiOpponent && recap.winnerSide === "B";
+  const winnerPlainName = recap.winnerSide === "A" ? nameA : nameB;
 
   const signA = res.challengerDelta >= 0 ? "+" : "";
   const rewardLineA =
@@ -321,7 +325,7 @@ async function renderDuelResolutionReply(
       : "";
 
   const lines = [
-    `**${winnerLabel}** won in **${recap.totalTurns} turns** · MVP: **${recap.mvpName}** (${recap.mvpDamage.toLocaleString()} DMG)`,
+    `${winnerLabel} won in **${recap.totalTurns} turns** · MVP: **${recap.mvpName}** (${recap.mvpDamage.toLocaleString()} DMG)`,
     `${formatMention(res.challengerId)}: **${res.challengerRatingAfter} ELO** (\`${signA}${res.challengerDelta}\` · ${profA.rankTier.name})${rewardLineA}`,
   ];
 
@@ -336,15 +340,35 @@ async function renderDuelResolutionReply(
     );
   }
 
-  const embed = new EmbedBuilder()
-    .setColor(recap.winnerSide === "A" ? COLOR_GOLD : COLOR_CRIMSON)
+  // 1) Initial live battle embed (NO SPOILER while the play-once duel GIF plays!)
+  const liveEmbed = new EmbedBuilder()
+    .setColor(0x3b4252)
     .setTitle(`Arena Duel · ${recap.format.toUpperCase()}`)
+    .setDescription(`**${nameA}** vs **${nameB}** — *Match in progress...*`)
+    .setImage(`attachment://${liveFilename}`);
+
+  // 2) Final static result embed swapped in right as the match finishes (stops all looping permanently!)
+  const finalTitle = res.isAiOpponent
+    ? `${isPlayerDefeat ? "DEFEATED" : "VICTORY"} · ${recap.format.toUpperCase()}`
+    : `VICTORY · ${winnerPlainName} (${recap.format.toUpperCase()})`;
+
+  const finalEmbed = new EmbedBuilder()
+    .setColor(isPlayerDefeat ? COLOR_CRIMSON : COLOR_GOLD)
+    .setTitle(finalTitle)
     .setDescription(lines.join("\n"))
-    .setImage(`attachment://${filename}`);
+    .setImage(`attachment://${finalFilename}`);
+
+  // Swap right after the final hit lands on the K.O. frame (typically ~3.5s–4.8s)
+  const swapDelayMs = Math.min(5400, Math.max(2800, totalDurationMs - 1000));
 
   return {
-    embed,
-    attachment: { buffer: gifBuffer, filename },
+    embed: liveEmbed,
+    attachment: { buffer: gifBuffer, filename: liveFilename },
+    delayedFinalReply: {
+      delayMs: swapDelayMs,
+      embed: finalEmbed,
+      attachment: { buffer: finalPngBuffer, filename: finalFilename },
+    },
   };
 }
 

@@ -117,7 +117,7 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
   seedCards(db, alice, 5, t0);
   seedCards(db, bob, 5, t0);
 
-  // 1) Solo Archive Champion AI duel (3v3) -> returns animated GIF89a (960x480) + awards ELO & Gold
+  // 1) Solo Archive Champion AI duel (3v3) -> returns play-once GIF89a + delayed static 960x540 PNG result
   const aiDuel = await handleDuelCommand(db, alice, "3v3", {
     now: t0,
     challengerName: "Alice",
@@ -126,6 +126,16 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
   });
   assert.ok(aiDuel.attachment);
   assert.equal(aiDuel.attachment.buffer.subarray(0, 6).toString("ascii"), "GIF89a");
+  assert.equal(
+    aiDuel.attachment.buffer.includes(Buffer.from("NETSCAPE2.0", "ascii")),
+    false,
+    "Duel GIF must play once without looping infinitely"
+  );
+  assert.ok(aiDuel.delayedFinalReply, "Duel should provide delayed static VICTORY/DEFEATED swap");
+  assert.ok(aiDuel.delayedFinalReply!.attachment);
+  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 960);
+  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 540);
+  assert.match(aiDuel.delayedFinalReply!.embed.data.title ?? "", /^(VICTORY|DEFEATED) · 3V3$/);
   assert.ok(getFullState(db, alice, t0).inventory.gold > 0);
 
   // 2) PvP 5v5 challenge after cooldown
@@ -143,7 +153,7 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
   });
   assert.equal(badAccept.ok, false);
 
-  // Bob accepts -> resolves 5v5 PvP, updates both ELOs, renders animated GIF
+  // Bob accepts -> resolves 5v5 PvP, updates both ELOs, renders play-once GIF + delayed static PNG
   const accepted = await handleDuelActionButton(db, bob, challenge.buttons![0].customId, {
     now: tPvp + 200,
     challengerName: "Alice",
@@ -154,6 +164,13 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
   assert.equal(accepted.ok, true);
   assert.ok(accepted.reply?.attachment);
   assert.equal(accepted.reply!.attachment!.buffer.subarray(0, 6).toString("ascii"), "GIF89a");
+  assert.equal(
+    accepted.reply!.attachment!.buffer.includes(Buffer.from("NETSCAPE2.0", "ascii")),
+    false
+  );
+  assert.ok(accepted.reply!.delayedFinalReply?.attachment);
+  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 960);
+  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 540);
 
   const lb = getDuelLeaderboard(db, 10);
   assert.equal(lb.length, 2);

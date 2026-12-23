@@ -1,5 +1,6 @@
 import "dotenv/config";
 import {
+  type AttachmentBuilder,
   ChannelType,
   Client,
   Events,
@@ -101,6 +102,7 @@ import {
   COLLECTION_NAV_PREFIX,
   type CollectionSortMode,
   DAILY_HUB_BUTTON_PREFIX,
+  type DiscordCommandReply,
   DROP_CONTEST_WINDOW_MS,
   DROP_EXPIRATION_MS,
   DUEL_ACTION_BUTTON_PREFIX,
@@ -416,6 +418,28 @@ function scheduleDropButtonExpiration(
   const timer = setTimeout(() => {
     void editMessage([buildDiscordActionRow(expiredButtons)]).catch(() => {});
   }, DROP_EXPIRATION_MS);
+  timer.unref();
+}
+
+function scheduleDelayedFinalReply(
+  delayed: DiscordCommandReply["delayedFinalReply"],
+  editMessage: (payload: {
+    embeds: [DiscordCommandReply["embed"]];
+    files: AttachmentBuilder[];
+    attachments: [];
+    components: [];
+  }) => Promise<unknown>
+): void {
+  if (!delayed) return;
+  const delayMs = Math.max(500, Math.min(10_000, delayed.delayMs));
+  const timer = setTimeout(() => {
+    void editMessage({
+      embeds: [delayed.embed],
+      files: delayed.attachment ? [toDiscordAttachment(delayed.attachment)] : [],
+      attachments: [],
+      components: [],
+    }).catch(() => {});
+  }, delayMs);
   timer.unref();
 }
 
@@ -1177,8 +1201,29 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
     if (interaction.customId.startsWith(`${DUEL_ACTION_BUTTON_PREFIX}:`)) {
       await interaction.deferUpdate();
+      const challengeId = interaction.customId.split(":")[1] ?? "";
+      let challengerName: string | undefined;
+      try {
+        const row = db
+          .prepare(`SELECT challenger_id FROM duel_challenges WHERE id = ?`)
+          .get(challengeId) as { challenger_id?: string } | undefined;
+        if (row?.challenger_id) {
+          const cachedMember = interaction.guild?.members.cache.get(row.challenger_id);
+          const cachedUser =
+            cachedMember?.user ??
+            interaction.client.users.cache.get(row.challenger_id) ??
+            (await interaction.client.users.fetch(row.challenger_id).catch(() => undefined));
+          challengerName =
+            cachedMember?.displayName ?? cachedUser?.displayName ?? cachedUser?.username;
+        }
+      } catch {
+        // Fallback to default challenger label inside handler
+      }
+      const opponentMember = interaction.guild?.members.cache.get(interaction.user.id);
       const result = await handleDuelActionButton(db, interaction.user.id, interaction.customId, {
-        opponentName: interaction.user.displayName ?? interaction.user.username,
+        challengerName,
+        opponentName:
+          opponentMember?.displayName ?? interaction.user.displayName ?? interaction.user.username,
       });
       if (!result.ok || !result.reply) {
         await interaction.followUp({
@@ -1192,6 +1237,9 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
         components: buildReplyComponents(result.reply),
       });
+      scheduleDelayedFinalReply(result.reply.delayedFinalReply, (payload) =>
+        interaction.editReply(payload)
+      );
       return;
     }
 
@@ -2483,10 +2531,13 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const fmt = interaction.options.getString("format") ?? "3v3";
     const args = fmt === "top" ? "top" : opp ? `${opp.id} ${fmt}` : fmt;
     await interaction.deferReply();
+    const challengerMember = interaction.guild?.members.cache.get(userId);
+    const oppMember = opp ? interaction.guild?.members.cache.get(opp.id) : undefined;
     const reply = await handleDuelCommand(db, userId, args, {
       channelId: interaction.channelId,
-      challengerName: interaction.user.displayName ?? interaction.user.username,
-      opponentName: opp?.displayName ?? opp?.username,
+      challengerName:
+        challengerMember?.displayName ?? interaction.user.displayName ?? interaction.user.username,
+      opponentName: oppMember?.displayName ?? opp?.displayName ?? opp?.username,
     });
     await interaction.editReply({
       content: reply.content,
@@ -2494,6 +2545,9 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
     });
+    scheduleDelayedFinalReply(reply.delayedFinalReply, (payload) =>
+      interaction.editReply(payload)
+    );
     return;
   }
 
@@ -3049,7 +3103,8 @@ async function handleMessageCreate(message: Message): Promise<void> {
       parsed.command === "profile" ||
       parsed.command === "shop" ||
       parsed.command === "rank" ||
-      parsed.command === "levels") &&
+      parsed.command === "levels" ||
+      parsed.command === "duel") &&
     "sendTyping" in message.channel &&
     typeof message.channel.sendTyping === "function"
   ) {
@@ -3082,6 +3137,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
     const mentioned = message.mentions.users.first();
     const albumOwner = mentioned ?? message.author;
     targetDisplayName = albumOwner.displayName ?? albumOwner.username;
+  } else if (parsed.command === "duel") {
+    targetDisplayName =
+      message.member?.displayName ?? message.author.displayName ?? message.author.username;
+    targetUsername = message.author.username;
   }
 
   const isAdmin = Boolean(
@@ -3125,6 +3184,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     allowedMentions: { repliedUser: false },
   });
   scheduleDropButtonExpiration(reply.buttons, (components) => sent.edit({ components }));
+  scheduleDelayedFinalReply(reply.delayedFinalReply, (payload) => sent.edit(payload));
   if (reply.tradeId && !reply.ephemeral) {
     setTradeMessageRef(db, reply.tradeId, sent.channelId, sent.id);
   }
