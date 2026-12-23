@@ -114,6 +114,15 @@ import {
 } from "./progressionService";
 import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
+  VALUE_SELECT_PREFIX,
+  WEEKLY_EVENT_BUTTON_PREFIX,
+  handleTransferHistoryCommand,
+  handleValueCommand,
+  handleValueSelectMenu,
+  handleWeeklyEventCommand,
+  handleWeeklyEventTabButton,
+} from "./discordEventValueHandlers";
+import {
   GIVE_BUTTON_PREFIX,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
@@ -214,6 +223,13 @@ export {
   DUEL_ACTION_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   GIVE_BUTTON_PREFIX,
+  VALUE_SELECT_PREFIX,
+  WEEKLY_EVENT_BUTTON_PREFIX,
+  handleTransferHistoryCommand,
+  handleValueCommand,
+  handleValueSelectMenu,
+  handleWeeklyEventCommand,
+  handleWeeklyEventTabButton,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   type LiveTradeChatResult,
@@ -759,7 +775,19 @@ export const SLASH_COMMANDS = [
     .setDescription("Vote every 12h to earn +1 Drop Ticket (only free way to earn Tickets)"),
   new SlashCommandBuilder()
     .setName("event")
-    .setDescription("Claim the limited-time December 2026 KAGERA commemorative card"),
+    .setDescription("View Weekly Drop & Duel Race leaderboards, Weekend 2× Boosts, or claim Dec 2026 Limited Card")
+    .addStringOption((opt) =>
+      opt
+        .setName("tab")
+        .setDescription("Event section to open")
+        .setRequired(false)
+        .addChoices(
+          { name: "Weekly Drop Race & Weekend Boost", value: "drops" },
+          { name: "Weekly Duel Race", value: "duels" },
+          { name: "Previous Week Champions", value: "winners" },
+          { name: "Claim Dec 2026 Limited Card", value: "limited" }
+        )
+    ),
   new SlashCommandBuilder()
     .setName("buy")
     .setDescription("Buy Shop items or invoke Frame Relics (supports bulk amounts like 10 or 100)")
@@ -1194,6 +1222,19 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("start")
     .setDescription("View your 3-step Starter Guide checklist and claim your Starter Reward"),
+  new SlashCommandBuilder()
+    .setName("value")
+    .setDescription("Check real server Marketplace & Auction sale prices and estimated Gold value for a character")
+    .addStringOption((opt) =>
+      opt
+        .setName("character")
+        .setDescription("Character name to price-check (e.g. Satoru Gojo)")
+        .setRequired(true)
+        .setMaxLength(64)
+    ),
+  new SlashCommandBuilder()
+    .setName("history")
+    .setDescription("View your recent completed Trades, Gifts, Marketplace & Auction transfers"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1456,6 +1497,8 @@ export async function handleDropCommand(
 
   let slots: ActiveDropSlot[];
   let dropState: ReturnType<typeof performThreeCardDropTx>["state"];
+  let weekendBoostActive = false;
+  let bonusGlassStarAwarded = false;
   try {
     const result = performThreeCardDropTx(db, userId, {
       useDropPass,
@@ -1464,6 +1507,8 @@ export async function handleDropCommand(
     });
     slots = result.drop;
     dropState = result.state;
+    weekendBoostActive = result.weekendBoostActive;
+    bonusGlassStarAwarded = result.bonusGlassStarAwarded;
   } catch (err) {
     if (err instanceof EconomyError) {
       const state = getFullState(db, userId, now);
@@ -1517,6 +1562,7 @@ export async function handleDropCommand(
   const bannerPity = getUserBannerAndPity(db, userId);
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
+    weekendBoostActive ? "Weekend 2×" : null,
     charmActive ? "Wishlist Charm" : null,
     bannerPity.banner.id !== "standard" ? bannerPity.banner.name : null,
   ].filter((m): m is string => m !== null);
@@ -1542,10 +1588,14 @@ export async function handleDropCommand(
   const wishlistAlertContent =
     alertSegments.length > 0 ? `Wishlist Alert: ${alertSegments.join(" · ")}` : undefined;
 
+  const weekendBonusLine = bonusGlassStarAwarded
+    ? "\n✦ **Weekend Bonus:** +1 Glass Star Entity!"
+    : "";
+
   const embed = new EmbedBuilder()
     .setColor(hasLowPrintOrMint ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
     .setDescription(
-      `${formatOwnerDisplay(userId)} is dropping 3 cards!${modifiers.length > 0 ? ` (${modifiers.join(" · ")})` : ""}`
+      `${formatOwnerDisplay(userId)} is dropping 3 cards!${modifiers.length > 0 ? ` (${modifiers.join(" · ")})` : ""}${weekendBonusLine}`
     )
     .setFooter({
       text: `Banner: ${bannerPity.banner.name} · 5★ Pity: ${bannerPity.pityDropsSince5Star}/${bannerPity.hardPityTarget}`,
@@ -3300,11 +3350,18 @@ export function handleUserInfoCommand(
     ? `User Info — ${options.displayName.trim()}`
     : "User Info";
   const clanPerks = getClanActivePerksForUser(db, profile.userId, now);
+  const eventTitleRow = db
+    .prepare(`SELECT event_title FROM users WHERE user_id = ?`)
+    .get(profile.userId) as { event_title: string | null } | undefined;
+  const eventTitle = eventTitleRow?.event_title ?? null;
 
   const lines = [
     `${formatOwnerDisplay(profile.userId)}`,
     `Joined: <t:${joinedSec}:D> (<t:${joinedSec}:R>)`,
   ];
+  if (eventTitle) {
+    lines.push(`Title: **${eventTitle}**`);
+  }
   if (clanPerks) {
     lines.push(`Clan: **[${clanPerks.clanTag}] ${clanPerks.clanName}** (Lv.${clanPerks.level})`);
   }
@@ -4185,6 +4242,9 @@ export type ParsedPrefixCommand =
   | { command: "daily" }
   | { command: "vote" }
   | { command: "event" }
+  | { command: "weekly_event"; sub: string }
+  | { command: "value"; query: string }
+  | { command: "history" }
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
   | { command: "wishlist_list" }
@@ -4485,9 +4545,22 @@ export function parsePrefixCommand(
     case "vt":
       return { command: "vote" };
     case "event":
+    case "events":
+    case "race":
+    case "tournament":
+      return { command: "weekly_event", sub: firstArg.slice(0, 24) };
     case "limited":
     case "dec2026":
       return { command: "event" };
+    case "value":
+    case "val":
+    case "price":
+      return { command: "value", query: rest.slice(0, 64) };
+    case "history":
+    case "th":
+    case "tradehistory":
+    case "gifthistory":
+      return { command: "history" };
     case "wa":
     case "wishadd":
     case "wish":
@@ -4780,6 +4853,22 @@ export async function handlePrefixMessage(
         now: options.now,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
       });
+    case "weekly_event": {
+      const sub = parsed.sub.trim().toLowerCase();
+      if (sub === "limited" || sub === "dec2026") {
+        return handleLimitedEventCommand(db, userId, {
+          now: options.now,
+          allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        });
+      }
+      return handleWeeklyEventCommand(db, userId, sub, { now: options.now });
+    }
+    case "value":
+      return handleValueCommand(db, userId, parsed.query, {
+        prefix: getEffectiveUserPrefix(db, userId),
+      });
+    case "history":
+      return handleTransferHistoryCommand(db, userId);
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":

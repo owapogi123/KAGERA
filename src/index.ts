@@ -24,6 +24,7 @@ import {
   getConfiguredBackupChannelIds,
   getLastBackupTimestamp,
 } from "./server/dbBackupService";
+import { settleCompletedWeeksTx } from "./server/weeklyEventService";
 import {
   type AnnouncementPingMode,
   type AnnouncementStyle,
@@ -113,8 +114,10 @@ import {
   TRADE_BUTTON_PREFIX,
   MORPH_BUTTON_PREFIX,
   USEFRAME_BUTTON_PREFIX,
+  VALUE_SELECT_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
   VOTE_BUTTON_PREFIX,
+  WEEKLY_EVENT_BUTTON_PREFIX,
   WISHLIST_SELECT_PREFIX,
   attachShopRelicsShowcaseGif,
   attachTradeSessionImage,
@@ -189,15 +192,20 @@ import {
   handleTagCommand,
   handleTradeButton,
   handleTradeCommand,
+  handleTransferHistoryCommand,
   handleUpgradeCommand,
   handleUseFrameButton,
   handleUseFrameCommand,
   handleUserInfoCommand,
+  handleValueCommand,
+  handleValueSelectMenu,
   handleViewCommand,
   handleVisitCommand,
   handleVisitSceneButton,
   handleVoteButton,
   handleVoteCommand,
+  handleWeeklyEventCommand,
+  handleWeeklyEventTabButton,
   handleWishlistAddCommand,
   handleWishlistListCommand,
   handleWishlistRemoveCommand,
@@ -364,6 +372,28 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId.startsWith(`${VALUE_SELECT_PREFIX}:`)) {
+      const selectedId = interaction.values[0] ?? "";
+      const result = handleValueSelectMenu(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedId
+      );
+      if (!result.ok) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to check market value.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: result.embed ? [result.embed] : [],
+        components: [],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${LOOKUP_SELECT_PREFIX}:`)) {
       const selectedId = interaction.values[0] ?? "";
       await interaction.deferUpdate();
@@ -421,6 +451,34 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         content: "You're clicking too fast. Wait a few seconds and try again.",
         flags: MessageFlags.Ephemeral,
       });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${WEEKLY_EVENT_BUTTON_PREFIX}:`)) {
+      const result = handleWeeklyEventTabButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update event view.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (result.claimLimited) {
+        await interaction.deferReply();
+        const limitedReply = await handleLimitedEventCommand(db, interaction.user.id);
+        await interaction.editReply({
+          embeds: [limitedReply.embed],
+          files: limitedReply.attachment ? [toDiscordAttachment(limitedReply.attachment)] : [],
+          components: buildReplyComponents(limitedReply),
+        });
+        return;
+      }
+      if (result.reply) {
+        await interaction.update({
+          embeds: [result.reply.embed],
+          components: buildReplyComponents(result.reply),
+        });
+      }
       return;
     }
 
@@ -1190,12 +1248,44 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (cmd === "event") {
-    await interaction.deferReply();
-    const reply = await handleLimitedEventCommand(db, userId);
-    await interaction.editReply({
+    const tab = (interaction.options.getString("tab") ?? "").trim().toLowerCase();
+    if (tab === "limited") {
+      await interaction.deferReply();
+      const reply = await handleLimitedEventCommand(db, userId);
+      await interaction.editReply({
+        embeds: [reply.embed],
+        files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+        components: buildReplyComponents(reply),
+      });
+      return;
+    }
+    const reply = handleWeeklyEventCommand(db, userId, tab);
+    await interaction.reply({
       embeds: [reply.embed],
-      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "value") {
+    const query = interaction.options.getString("character") ?? "";
+    const reply = handleValueCommand(db, userId, query, {
+      prefix: getEffectiveUserPrefix(db, userId),
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "history") {
+    const reply = handleTransferHistoryCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }
@@ -2848,7 +2938,27 @@ async function main(): Promise<void> {
       }, VOICE_XP_INTERVAL_MS);
       backupTimer = setInterval(() => {
         void dispatchScheduledBackup(false);
-      }, 60 * 60 * 1000); // Checks hourly; snapshots every 12h
+        try {
+          const settled = settleCompletedWeeksTx(db);
+          if (settled.length > 0) {
+            console.log(
+              `[KAGERA Weekly Events] Automatically distributed ${settled.length} weekly race prize(s).`
+            );
+          }
+        } catch (err) {
+          console.error("[KAGERA Weekly Events] Settlement error:", err);
+        }
+      }, 60 * 60 * 1000); // Checks hourly; snapshots every 12h + settles completed weekly races
+      try {
+        const settled = settleCompletedWeeksTx(db);
+        if (settled.length > 0) {
+          console.log(
+            `[KAGERA Weekly Events] Settled ${settled.length} completed weekly race prize(s) on boot.`
+          );
+        }
+      } catch (err) {
+        console.error("[KAGERA Weekly Events] Startup settlement error:", err);
+      }
       initialBackupTimeout = setTimeout(() => {
         void dispatchScheduledBackup(false);
       }, 60_000);

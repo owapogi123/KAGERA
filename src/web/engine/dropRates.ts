@@ -91,6 +91,8 @@ export interface PopularityWeightedCandidate {
 }
 
 export const WISHLIST_CHARM_WEIGHT_MULTIPLIER = 3.5;
+export const WEEKEND_WISHLIST_WEIGHT_MULTIPLIER = 2.0;
+export const WEEKEND_CHARM_STACKED_MULTIPLIER = 5.0;
 
 /**
  * Per-character scarcity multipliers inside their popularity tier.
@@ -171,18 +173,26 @@ export function pickSystemWeightedDistinctCharacters<T extends PopularityWeighte
   charmActive: boolean,
   randomFn: () => number,
   bannerFeaturedIds: readonly string[] = [],
-  bannerFeaturedRate: number = 0
+  bannerFeaturedRate: number = 0,
+  wishlistMultiplierOverride?: number
 ): T[] {
   const pool = [...roster];
   const wishlistSet = new Set(wishlistedIds);
   const featuredSet = new Set(bannerFeaturedIds);
   const picked: T[] = [];
+  const effectiveWishlistMult =
+    typeof wishlistMultiplierOverride === "number" && Number.isFinite(wishlistMultiplierOverride)
+      ? Math.max(1, wishlistMultiplierOverride)
+      : charmActive
+        ? WISHLIST_CHARM_WEIGHT_MULTIPLIER
+        : 1;
+  const hasWishlistBoost = effectiveWishlistMult > 1 && wishlistSet.size > 0;
 
   const pickOneFromList = (candidates: readonly T[]): T => {
     const weights = candidates.map((ch) => {
       const base = getCharacterBaseWeight(ch.id);
-      return charmActive && wishlistSet.has(ch.id)
-        ? base * WISHLIST_CHARM_WEIGHT_MULTIPLIER
+      return hasWishlistBoost && wishlistSet.has(ch.id)
+        ? base * effectiveWishlistMult
         : base;
     });
     const totalW = weights.reduce((s, w) => s + w, 0);
@@ -212,17 +222,17 @@ export function pickSystemWeightedDistinctCharacters<T extends PopularityWeighte
         const items = pool.filter((ch) => (ch.popularityTier ?? "moderate") === spec.id);
         if (items.length === 0) continue;
 
-        // Preserve exact system tier rate; if Wishlist Charm is active, scale tier weight proportionally
-        // to the wishlist boost inside that tier so chasing an Ultra Popular wishlist card genuinely helps!
+        // Preserve exact system tier rate; when Wishlist Charm or Weekend 2x Boost is active,
+        // scale tier weight proportionally so chasing wishlisted characters genuinely helps!
         let charmBoostRatio = 1;
-        if (charmActive && wishlistSet.size > 0) {
+        if (hasWishlistBoost) {
           let baseSum = 0;
           let boostedSum = 0;
           for (const ch of items) {
             const base = getCharacterBaseWeight(ch.id);
             baseSum += base;
             boostedSum += wishlistSet.has(ch.id)
-              ? base * WISHLIST_CHARM_WEIGHT_MULTIPLIER
+              ? base * effectiveWishlistMult
               : base;
           }
           if (baseSum > 0 && boostedSum > baseSum) {

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getCharacterById } from "../web/data/characters";
 import { computeCardStats } from "../web/engine/cardStats";
 import {
   ALL_ITEM_SLUGS,
@@ -12,6 +13,7 @@ import {
 import type { GachaState, OwnedCard } from "../web/engine/gacha";
 import { isCardInActiveAuction } from "./competitiveEconomyService";
 import type { KageraDatabase } from "./db";
+import { recordCardSaleHistory, recordTransferHistory } from "./marketValueService";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -465,6 +467,14 @@ export function giveGiftTx(
         throw new EconomyError(404, `Card [${payload.cardCode.trim()}] was not found in your collection.`);
       }
       transferCardOwnershipInternal(db, lookup.card.code, senderId, cleanRecipient);
+      const ch = getCharacterById(lookup.card.characterId);
+      recordTransferHistory(db, {
+        kind: "gift_card",
+        fromUserId: senderId,
+        toUserId: cleanRecipient,
+        summary: `Gifted ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}]`,
+        createdAt: now,
+      });
       return {
         kind: "card",
         senderId,
@@ -480,6 +490,13 @@ export function giveGiftTx(
       }
       consumeItemQty(db, senderId, "gold", amt, "Gold");
       addItemQty(db, cleanRecipient, "gold", amt);
+      recordTransferHistory(db, {
+        kind: "gift_gold",
+        fromUserId: senderId,
+        toUserId: cleanRecipient,
+        summary: `Gifted ${amt.toLocaleString()} Gold`,
+        createdAt: now,
+      });
       return { kind: "gold", senderId, recipientId: cleanRecipient, amount: amt };
     }
 
@@ -490,6 +507,13 @@ export function giveGiftTx(
       }
       consumeItemQty(db, senderId, "tickets", amt, "Drop Tickets");
       addItemQty(db, cleanRecipient, "tickets", amt);
+      recordTransferHistory(db, {
+        kind: "gift_tickets",
+        fromUserId: senderId,
+        toUserId: cleanRecipient,
+        summary: `Gifted ${amt.toLocaleString()} Drop Ticket${amt === 1 ? "" : "s"}`,
+        createdAt: now,
+      });
       return { kind: "tickets", senderId, recipientId: cleanRecipient, amount: amt };
     }
 
@@ -950,6 +974,36 @@ export function confirmTradeTx(
        WHERE id = ?`
     ).run(now, trade.id);
 
+    const summarizeSide = (cards: string[], gold: number, tickets: number, items: TradeOfferedItems) => {
+      const parts: string[] = [];
+      if (cards.length > 0) parts.push(`${cards.length} card${cards.length === 1 ? "" : "s"}`);
+      if (gold > 0) parts.push(`${gold.toLocaleString()}g`);
+      if (tickets > 0) parts.push(`${tickets}t`);
+      const itemCount = Object.values(items).reduce((s, q) => s + (q ?? 0), 0);
+      if (itemCount > 0) parts.push(`${itemCount} item${itemCount === 1 ? "" : "s"}`);
+      return parts.length > 0 ? parts.join(" + ") : "nothing";
+    };
+    const leftSide = summarizeSide(
+      trade.initiatorCards,
+      trade.initiatorGold,
+      trade.initiatorTickets,
+      trade.initiatorItems
+    );
+    const rightSide = summarizeSide(
+      trade.partnerCards,
+      trade.partnerGold,
+      trade.partnerTickets,
+      trade.partnerItems
+    );
+    recordTransferHistory(db, {
+      id: `trd_${trade.id}`,
+      kind: "trade",
+      fromUserId: trade.initiatorId,
+      toUserId: trade.partnerId,
+      summary: `Traded (${leftSide}) ⇄ (${rightSide})`,
+      createdAt: now,
+    });
+
     return { trade: getTradeById(db, trade.id)!, completed: true };
   });
 
@@ -1173,6 +1227,27 @@ export function buyMarketListingTx(
     ).run(buyerId, now, row.id);
 
     const lookup = getCardByCode(db, row.card_code)!;
+    const ch = getCharacterById(lookup.card.characterId);
+    recordCardSaleHistory(db, {
+      id: `mkt_${row.id}`,
+      source: "market",
+      cardCode: lookup.card.code,
+      characterId: lookup.card.characterId,
+      printNumber: lookup.card.printNumber,
+      stars: lookup.card.stars,
+      priceGold: row.price_gold,
+      sellerId: row.seller_id,
+      buyerId,
+      soldAt: now,
+    });
+    recordTransferHistory(db, {
+      id: `tx_mkt_${row.id}`,
+      kind: "market",
+      fromUserId: row.seller_id,
+      toUserId: buyerId,
+      summary: `Market: ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}] for ${row.price_gold.toLocaleString()} Gold`,
+      createdAt: now,
+    });
     const stats = computeCardStats(lookup.card);
     return {
       id: row.id,

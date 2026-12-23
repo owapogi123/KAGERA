@@ -77,7 +77,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 52 required KAGERA slash commands", () => {
+test("registers all 54 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "album",
@@ -101,6 +101,7 @@ test("registers all 52 required KAGERA slash commands", () => {
     "frames",
     "give",
     "help",
+    "history",
     "inventory",
     "jobboard",
     "leaderboard",
@@ -125,6 +126,7 @@ test("registers all 52 required KAGERA slash commands", () => {
     "upgrade",
     "useframe",
     "userinfo",
+    "value",
     "view",
     "visit",
     "vote",
@@ -1916,7 +1918,11 @@ test("k!event / k!dec2026 claims the December 2026 limited card (600x840 PNG) wi
   const inDec2026 = Date.UTC(2026, 11, 10, 18, 0, 0);
   const inJan2027 = Date.UTC(2027, 0, 2, 0, 0, 0);
 
-  assert.deepEqual(parsePrefixCommand("k!event"), { command: "event" });
+  assert.deepEqual(parsePrefixCommand("k!event"), { command: "weekly_event", sub: "" });
+  assert.deepEqual(parsePrefixCommand("k!event limited"), {
+    command: "weekly_event",
+    sub: "limited",
+  });
   assert.deepEqual(parsePrefixCommand("k!limited"), { command: "event" });
   assert.deepEqual(parsePrefixCommand("k!dec2026"), { command: "event" });
   assert.deepEqual(parsePrefixCommand("K!DEC2026"), { command: "event" });
@@ -1946,7 +1952,7 @@ test("k!event / k!dec2026 claims the December 2026 limited card (600x840 PNG) wi
   const cardCode = state.cards[0].code;
 
   // Duplicate claim is rejected cleanly
-  const dup = await handlePrefixMessage(db, player, "k!event", {
+  const dup = await handlePrefixMessage(db, player, "k!event limited", {
     now: inDec2026 + 5000,
     allowRemoteAutoFetch: false,
   });
@@ -1979,7 +1985,7 @@ test("k!event / k!dec2026 claims the December 2026 limited card (600x840 PNG) wi
   assert.doesNotMatch(colDesc, /#\d+/);
 
   // Different player trying after December 2026 ends gets a clean expired notice
-  const expired = await handlePrefixMessage(db, "777666555444333222", "k!event", {
+  const expired = await handlePrefixMessage(db, "777666555444333222", "k!dec2026", {
     now: inJan2027,
     allowRemoteAutoFetch: false,
   });

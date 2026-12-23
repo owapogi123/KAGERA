@@ -6,6 +6,7 @@ import type { ItemSlug } from "../web/engine/economy";
 import type { OwnedCard } from "../web/engine/gacha";
 import type { KageraDatabase } from "./db";
 import { EconomyError, ensureUserExists, getCardByCode, getFullState } from "./economyService";
+import { recordWeeklyDuelWin } from "./weeklyEventService";
 
 // ===========================================================================
 // INTERNAL ATOMIC INVENTORY / COSMETIC HELPERS
@@ -979,6 +980,8 @@ export function acceptDuelChallengeTx(
     const resB = applyEloAndRewardsTx(db, row.opponent_id, recap.winnerSide === "B", profA.rating, false, now);
 
     db.prepare(`UPDATE duel_challenges SET status = 'completed' WHERE id = ?`).run(challengeId);
+    const winnerId = recap.winnerSide === "A" ? row.challenger_id : row.opponent_id;
+    recordWeeklyDuelWin(db, winnerId, now);
 
     return {
       recap,
@@ -1044,6 +1047,9 @@ export function runAiDuelTx(
 
     const aiRating = Math.max(950, prof.rating);
     const resA = applyEloAndRewardsTx(db, userId, recap.winnerSide === "A", aiRating, true, now);
+    if (recap.winnerSide === "A") {
+      recordWeeklyDuelWin(db, userId, now);
+    }
 
     return {
       recap,

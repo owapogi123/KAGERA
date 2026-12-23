@@ -537,6 +537,9 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   if (!userCols.has("starter_claimed")) {
     db.exec(`ALTER TABLE users ADD COLUMN starter_claimed INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!userCols.has("event_title")) {
+    db.exec(`ALTER TABLE users ADD COLUMN event_title TEXT`);
+  }
 
   const cardCols = new Set(
     (db.prepare(`PRAGMA table_info(cards)`).all() as { name: string }[]).map((c) => c.name)
@@ -619,6 +622,96 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_morph_sessions_user ON morph_sessions(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS card_sale_history (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL CHECK (source IN ('market', 'auction', 'black_market')),
+      card_code TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      print_number INTEGER NOT NULL CHECK (print_number >= 1),
+      stars INTEGER NOT NULL CHECK (stars >= 1 AND stars <= 5),
+      price_gold INTEGER NOT NULL CHECK (price_gold >= 1),
+      seller_id TEXT NOT NULL,
+      buyer_id TEXT NOT NULL,
+      sold_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_card_sale_history_char ON card_sale_history(character_id, sold_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_card_sale_history_sold ON card_sale_history(sold_at DESC);
+
+    CREATE TABLE IF NOT EXISTS transfer_history (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('gift_card', 'gift_gold', 'gift_tickets', 'trade', 'market', 'auction')),
+      from_user_id TEXT NOT NULL,
+      to_user_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_transfer_history_from ON transfer_history(from_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_transfer_history_to ON transfer_history(to_user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS weekly_event_scores (
+      week_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      drops_count INTEGER NOT NULL DEFAULT 0 CHECK (drops_count >= 0),
+      duel_wins INTEGER NOT NULL DEFAULT 0 CHECK (duel_wins >= 0),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (week_key, user_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_weekly_event_drops ON weekly_event_scores(week_key, drops_count DESC, updated_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_weekly_event_duels ON weekly_event_scores(week_key, duel_wins DESC, updated_at ASC);
+
+    CREATE TABLE IF NOT EXISTS weekly_event_awards (
+      week_key TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('drops', 'duels')),
+      rank INTEGER NOT NULL CHECK (rank >= 1 AND rank <= 3),
+      user_id TEXT NOT NULL,
+      score INTEGER NOT NULL,
+      gold_awarded INTEGER NOT NULL DEFAULT 0,
+      tickets_awarded INTEGER NOT NULL DEFAULT 0,
+      glass_stars_awarded INTEGER NOT NULL DEFAULT 0,
+      title_awarded TEXT,
+      awarded_at INTEGER NOT NULL,
+      PRIMARY KEY (week_key, category, rank)
+    );
+    CREATE INDEX IF NOT EXISTS idx_weekly_event_awards_user ON weekly_event_awards(user_id, awarded_at DESC);
+  `);
+
+  // Backfill any historical completed Marketplace & Auction sales into card_sale_history (idempotent)
+  db.exec(`
+    INSERT OR IGNORE INTO card_sale_history
+      (id, source, card_code, character_id, print_number, stars, price_gold, seller_id, buyer_id, sold_at)
+    SELECT
+      'mkt_' || ml.id,
+      'market',
+      ml.card_code,
+      c.character_id,
+      c.print_number,
+      c.stars,
+      ml.price_gold,
+      ml.seller_id,
+      COALESCE(ml.buyer_id, 'unknown'),
+      COALESCE(ml.resolved_at, ml.created_at)
+    FROM market_listings ml
+    INNER JOIN cards c ON c.code = ml.card_code
+    WHERE ml.status = 'sold' AND ml.price_gold >= 1;
+
+    INSERT OR IGNORE INTO card_sale_history
+      (id, source, card_code, character_id, print_number, stars, price_gold, seller_id, buyer_id, sold_at)
+    SELECT
+      'auc_' || ca.id,
+      'auction',
+      ca.card_code,
+      c.character_id,
+      c.print_number,
+      c.stars,
+      ca.current_bid,
+      ca.seller_id,
+      ca.highest_bidder_id,
+      COALESCE(ca.settled_at, ca.ends_at)
+    FROM card_auctions ca
+    INNER JOIN cards c ON c.code = ca.card_code
+    WHERE ca.status = 'settled' AND ca.highest_bidder_id IS NOT NULL AND ca.current_bid >= 1;
   `);
 
   migrateLegacyCharacterIds(db);
@@ -709,6 +802,10 @@ export function migrateLegacyCharacterIds(db: KageraDatabase): number {
         legacyId
       );
       db.prepare(`UPDATE guild_raids SET boss_character_id = ? WHERE boss_character_id = ?`).run(
+        canonicalId,
+        legacyId
+      );
+      db.prepare(`UPDATE card_sale_history SET character_id = ? WHERE character_id = ?`).run(
         canonicalId,
         legacyId
       );

@@ -7,6 +7,7 @@ import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
 import type { ItemSlug } from "../web/engine/economy";
 import type { OwnedCard, StarTier } from "../web/engine/gacha";
 import type { KageraDatabase } from "./db";
+import { recordCardSaleHistory, recordTransferHistory } from "./marketValueService";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -1162,6 +1163,31 @@ export function settleExpiredAuctionsTx(
           `UPDATE card_auctions SET status = 'settled', settled_at = ? WHERE id = ?`
         ).run(now, row.id);
 
+        const settledCard = getCardByCode(db, row.card_code);
+        if (settledCard) {
+          const ch = getCharacterById(settledCard.card.characterId);
+          recordCardSaleHistory(db, {
+            id: `auc_${row.id}`,
+            source: "auction",
+            cardCode: settledCard.card.code,
+            characterId: settledCard.card.characterId,
+            printNumber: settledCard.card.printNumber,
+            stars: settledCard.card.stars,
+            priceGold: row.current_bid,
+            sellerId: row.seller_id,
+            buyerId: row.highest_bidder_id,
+            soldAt: now,
+          });
+          recordTransferHistory(db, {
+            id: `tx_auc_${row.id}`,
+            kind: "auction",
+            fromUserId: row.seller_id,
+            toUserId: row.highest_bidder_id,
+            summary: `Auction: ${ch.name} #${settledCard.card.printNumber} [${settledCard.card.code}] for ${row.current_bid.toLocaleString()} Gold`,
+            createdAt: now,
+          });
+        }
+
         settled.push({
           auctionId: row.id,
           cardCode: row.card_code,
@@ -1654,6 +1680,21 @@ export function settleExpiredBlackMarketTx(
            SET status = 'settled', minted_card_code = ?, settled_at = ?
            WHERE id = ?`
         ).run(cardCode, now, row.id);
+
+        if (row.currency === "gold") {
+          recordCardSaleHistory(db, {
+            id: `bm_${row.id}`,
+            source: "black_market",
+            cardCode,
+            characterId: row.character_id,
+            printNumber: row.print_number,
+            stars: row.stars,
+            priceGold: row.current_bid,
+            sellerId: "BLACK_MARKET",
+            buyerId: row.highest_bidder_id,
+            soldAt: now,
+          });
+        }
 
         reports.push({
           slotId: row.id,

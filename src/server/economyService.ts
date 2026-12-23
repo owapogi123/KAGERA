@@ -94,6 +94,11 @@ import {
   getEventBannerById,
 } from "../web/data/banners";
 import type { KageraDatabase } from "./db";
+import {
+  WEEKEND_GLASS_STAR_BONUS_CHANCE,
+  computeEffectiveWishlistMultiplier,
+  recordWeeklyDropScore,
+} from "./weeklyEventService";
 
 export const DEFAULT_PLAYER_ID =
   process.env.KAGERA_STUDIO_USER_ID?.trim() || "player_main";
@@ -394,7 +399,8 @@ function pickWeightedDistinctCharacters(
   charmActive: boolean,
   randomFn: () => number,
   bannerFeaturedIds: readonly string[] = [],
-  bannerFeaturedRate: number = 0
+  bannerFeaturedRate: number = 0,
+  wishlistMultiplierOverride?: number
 ): CharacterDef[] {
   return pickSystemWeightedDistinctCharacters(
     CHARACTERS,
@@ -403,7 +409,8 @@ function pickWeightedDistinctCharacters(
     charmActive,
     randomFn,
     bannerFeaturedIds,
-    bannerFeaturedRate
+    bannerFeaturedRate,
+    wishlistMultiplierOverride
   );
 }
 
@@ -920,7 +927,13 @@ export function performThreeCardDropTx(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   options: { useDropPass?: boolean; randomFn?: () => number; now?: number } = {}
-): { state: GachaState; drop: ActiveDropSlot[]; usedDropPass: boolean } {
+): {
+  state: GachaState;
+  drop: ActiveDropSlot[];
+  usedDropPass: boolean;
+  weekendBoostActive: boolean;
+  bonusGlassStarAwarded: boolean;
+} {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
   const useDropPass = Boolean(options.useDropPass);
@@ -945,6 +958,8 @@ export function performThreeCardDropTx(
 
     const charmActive =
       user.wishlist_charm_until !== null && user.wishlist_charm_until > now;
+    const { multiplier: wishlistMultiplier, weekendActive } =
+      computeEffectiveWishlistMultiplier(charmActive, now);
 
     const wishRows = db
       .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
@@ -959,7 +974,8 @@ export function performThreeCardDropTx(
       charmActive,
       randomFn,
       activeBanner.featuredCharacterIds,
-      activeBanner.featuredRatePerSlot
+      activeBanner.featuredRatePerSlot,
+      wishlistMultiplier
     );
     let dropCount = getGlobalDropsIssued(db);
 
@@ -1025,13 +1041,26 @@ export function performThreeCardDropTx(
     ).run(now, nextPityCount, userId);
     bumpInternalQuestProgress(db, userId, "drop", 1, now);
     bumpClanWeeklyDropsInternal(db, userId, now);
+    recordWeeklyDropScore(db, userId, now);
 
-    return consumedPass;
+    let bonusGlassStarAwarded = false;
+    if (weekendActive && randomFn() < WEEKEND_GLASS_STAR_BONUS_CHANCE) {
+      addItemQty(db, userId, "glass_star_entity", 1);
+      bonusGlassStarAwarded = true;
+    }
+
+    return { consumedPass, weekendActive, bonusGlassStarAwarded };
   });
 
-  const consumedPass = tx();
+  const { consumedPass, weekendActive, bonusGlassStarAwarded } = tx();
   const state = getFullState(db, userId, now);
-  return { state, drop: state.activeDrop ?? [], usedDropPass: consumedPass };
+  return {
+    state,
+    drop: state.activeDrop ?? [],
+    usedDropPass: consumedPass,
+    weekendBoostActive: weekendActive,
+    bonusGlassStarAwarded,
+  };
 }
 
 export function claimDropSlotTx(
