@@ -481,6 +481,16 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     exampleToken: "rain 1000g",
   },
   {
+    id: "invites",
+    name: "Server Invite Leaderboard",
+    category: "social",
+    primaryToken: "invites",
+    aliases: ["invite", "inviters"],
+    slash: "/invites",
+    summary: "View the live Server Invite Leaderboard and your tracked invite count (rejoins ignored, new accounts flagged).",
+    exampleToken: "invites",
+  },
+  {
     id: "codex",
     name: "Series Completion Codex",
     category: "cards",

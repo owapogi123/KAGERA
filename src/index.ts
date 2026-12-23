@@ -31,6 +31,12 @@ import {
   settleExpiredGiveawaysTx,
 } from "./server/giveawayRainService";
 import {
+  type CachedInviteInfo,
+  buildInviteLogEmbed,
+  diffInviteSnapshots,
+  recordGuildInviteJoinTx,
+} from "./server/inviteTrackerService";
+import {
   type AnnouncementPingMode,
   type AnnouncementStyle,
   buildJoinLogEmbed,
@@ -173,6 +179,7 @@ import {
   handleHelpTabButton,
   handleInventoryCommand,
   handleInventoryTabButton,
+  handleInvitesCommand,
   handleInvokeFrameRelicCommand,
   handleJobBoardAutoFillButton,
   handleJobBoardCommand,
@@ -254,6 +261,112 @@ import {
 const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
 const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
 const lastDropMessageEditAt = new Map<string, number>();
+const guildInviteCache = new Map<string, Map<string, CachedInviteInfo>>();
+
+async function refreshGuildInviteSnapshot(guild: Guild): Promise<{
+  snapshot: Map<string, CachedInviteInfo> | null;
+  missingPerm: boolean;
+}> {
+  try {
+    const invites = await guild.invites.fetch();
+    const snap = new Map<string, CachedInviteInfo>();
+    for (const inv of invites.values()) {
+      snap.set(inv.code, {
+        code: inv.code,
+        inviterId: inv.inviterId ?? inv.inviter?.id ?? null,
+        uses: inv.uses ?? 0,
+      });
+    }
+    guildInviteCache.set(guild.id, snap);
+    return { snapshot: snap, missingPerm: false };
+  } catch {
+    return { snapshot: null, missingPerm: true };
+  }
+}
+
+async function fetchLiveInviteTotalsByUser(guild: Guild | null): Promise<Map<string, number> | null> {
+  if (!guild) return null;
+  const { snapshot } = await refreshGuildInviteSnapshot(guild);
+  if (!snapshot) return null;
+  const totals = new Map<string, number>();
+  for (const inv of snapshot.values()) {
+    if (!inv.inviterId) continue;
+    totals.set(inv.inviterId, (totals.get(inv.inviterId) ?? 0) + inv.uses);
+  }
+  return totals;
+}
+
+async function resolveGuildInviteLogsChannel(guild: Guild): Promise<TextBasedChannel | null> {
+  const findSlug = (
+    channels: Iterable<{ type: ChannelType; name: string; isTextBased: () => boolean }>
+  ) => {
+    for (const ch of channels) {
+      if (
+        ch.type === ChannelType.GuildText &&
+        ["invite-logs", "invite-tracker", "invites"].includes(normalizeChannelSlug(ch.name)) &&
+        ch.isTextBased()
+      ) {
+        return ch as unknown as TextBasedChannel;
+      }
+    }
+    return null;
+  };
+  const cached = findSlug(guild.channels.cache.values());
+  if (cached) return cached;
+  const fetched = await guild.channels.fetch().catch(() => null);
+  if (!fetched) return null;
+  return findSlug(
+    [...fetched.values()].filter((c): c is NonNullable<typeof c> => c !== null)
+  );
+}
+
+async function trackAndLogGuildInviteJoin(
+  db: ReturnType<typeof getSharedKageraDatabase>,
+  guild: Guild,
+  joinedUser: User
+): Promise<void> {
+  try {
+    const before = guildInviteCache.get(guild.id) ?? new Map<string, CachedInviteInfo>();
+    const { snapshot: after, missingPerm } = await refreshGuildInviteSnapshot(guild);
+    const matched = after ? diffInviteSnapshots(before, after) : null;
+
+    let inviterLiveTotal: number | null = null;
+    if (matched?.inviterId && after) {
+      let sum = 0;
+      for (const inv of after.values()) {
+        if (inv.inviterId === matched.inviterId) sum += inv.uses;
+      }
+      inviterLiveTotal = sum;
+    }
+
+    const recorded = recordGuildInviteJoinTx(db, {
+      guildId: guild.id,
+      joinedUserId: joinedUser.id,
+      inviterUserId: matched?.inviterId ?? null,
+      inviteCode: matched?.code ?? null,
+      accountCreatedAt: joinedUser.createdTimestamp || null,
+    });
+
+    const logCh = await resolveGuildInviteLogsChannel(guild);
+    if (logCh && "send" in logCh) {
+      const embed = buildInviteLogEmbed({
+        joinedUserId: joinedUser.id,
+        joinedUsername: joinedUser.username,
+        inviterUserId: matched?.inviterId ?? null,
+        inviteCode: matched?.code ?? null,
+        accountCreatedAt: joinedUser.createdTimestamp || null,
+        isSuspiciousAlt: recorded.isSuspiciousAlt,
+        alreadyTracked: !recorded.inserted,
+        inviterValidTotal: recorded.inviterValidTotal,
+        inviterLiveTotal,
+        missingManageGuildPerm: missingPerm,
+      });
+      await logCh.send({ embeds: [embed] }).catch(() => {});
+    }
+  } catch (err) {
+    console.error("[KAGERA Invite Tracker] Failed to log join:", err);
+  }
+}
 
 async function resolveTradeParticipantNames(
   client: Client,
@@ -1491,6 +1604,18 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     return;
   }
 
+  if (cmd === "invites") {
+    const liveTotals = await fetchLiveInviteTotalsByUser(interaction.guild);
+    const reply = handleInvitesCommand(db, interaction.guildId ?? "global", userId, {
+      liveTotalsByUserId: liveTotals,
+    });
+    await interaction.reply({
+      embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
   if (cmd === "wishlist") {
     const sub = interaction.options.getSubcommand();
     if (sub === "add") {
@@ -2536,6 +2661,9 @@ async function handleMemberJoinWelcome(params: {
     return { welcomeChannelId, welcomeDelivered: false, deduplicated: true };
   }
 
+  // Track who invited this member & log live to #invite-logs
+  await trackAndLogGuildInviteJoin(db, guild, user);
+
   const member =
     params.member ??
     guild.members.cache.get(user.id) ??
@@ -2888,6 +3016,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
       message.member?.permissions.has(PermissionFlagsBits.ManageGuild)
   );
   const isServerBooster = Boolean(message.inGuild() && message.member?.premiumSince);
+  const liveInviteTotals =
+    parsed.command === "invites" && message.inGuild()
+      ? await fetchLiveInviteTotalsByUser(message.guild)
+      : null;
 
   const reply = await handlePrefixMessage(db, message.author.id, message.content, {
     channelId: message.channelId,
@@ -2898,6 +3030,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     targetAvatarUrl,
     isAdmin,
     isServerBooster,
+    liveInviteTotals,
   });
   if (!reply) return;
 
@@ -2965,6 +3098,7 @@ async function main(): Promise<void> {
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildInvites,
     ];
     if (includeGuildMembersIntent) {
       intents.push(GatewayIntentBits.GuildMembers);
@@ -3175,7 +3309,22 @@ async function main(): Promise<void> {
       }
       for (const guild of readyClient.guilds.cache.values()) {
         await ensureGuildLevelRoles(db, guild).catch(() => {});
+        await refreshGuildInviteSnapshot(guild).catch(() => {});
       }
+      nextClient.on(Events.InviteCreate, (invite) => {
+        if (!invite.guild || !("id" in invite.guild)) return;
+        const map = guildInviteCache.get(invite.guild.id) ?? new Map<string, CachedInviteInfo>();
+        map.set(invite.code, {
+          code: invite.code,
+          inviterId: invite.inviterId ?? invite.inviter?.id ?? null,
+          uses: invite.uses ?? 0,
+        });
+        guildInviteCache.set(invite.guild.id, map);
+      });
+      nextClient.on(Events.InviteDelete, (invite) => {
+        if (!invite.guild || !("id" in invite.guild)) return;
+        guildInviteCache.get(invite.guild.id)?.delete(invite.code);
+      });
       reminderTimer = setInterval(() => {
         void dispatchDueReminders();
       }, 10_000);

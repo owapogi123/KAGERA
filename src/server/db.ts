@@ -749,6 +749,18 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (host_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_drop_parties_guild_ends ON drop_parties(guild_id, ends_at DESC);
+
+    CREATE TABLE IF NOT EXISTS guild_invite_joins (
+      guild_id TEXT NOT NULL,
+      joined_user_id TEXT NOT NULL,
+      inviter_user_id TEXT,
+      invite_code TEXT,
+      account_created_at INTEGER,
+      is_suspicious_alt INTEGER NOT NULL DEFAULT 0 CHECK (is_suspicious_alt IN (0, 1)),
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, joined_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_invite_joins_inviter ON guild_invite_joins(guild_id, inviter_user_id, joined_at DESC);
   `);
 
   // Backfill any historical completed Marketplace & Auction sales into card_sale_history (idempotent)

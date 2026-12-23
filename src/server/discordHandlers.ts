@@ -132,6 +132,7 @@ import {
   handleTitleSelectMenu,
 } from "./discordCommunityFeaturesHandlers";
 import { getUserProfileCustomization } from "./codexProfileService";
+import { handleInvitesCommand } from "./inviteTrackerService";
 import {
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
@@ -253,6 +254,7 @@ export {
   handleCodexCommand,
   handleGiveawayButton,
   handleGiveawayCommand,
+  handleInvitesCommand,
   handleProfileThemeCommand,
   handleProfileThemeSelectMenu,
   handleRainCommand,
@@ -1339,6 +1341,9 @@ export const SLASH_COMMANDS = [
         .setRequired(false)
         .setMaxLength(24)
     ),
+  new SlashCommandBuilder()
+    .setName("invites")
+    .setDescription("View the live Server Invite Leaderboard and your tracked invite count"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -4374,6 +4379,7 @@ export type ParsedPrefixCommand =
   | { command: "bio"; text: string }
   | { command: "theme"; arg: string }
   | { command: "rain"; arg: string }
+  | { command: "invites" }
   | { command: "charinfo"; code: string }
   | { command: "workerinfo"; code: string }
   | { command: "lookup"; query: string }
@@ -4739,6 +4745,11 @@ export function parsePrefixCommand(
     case "party":
     case "dropparty":
       return { command: "rain", arg: "party" };
+    case "invites":
+    case "invite":
+    case "inviter":
+    case "inviters":
+      return { command: "invites" };
     case "ci":
     case "charinfo":
     case "cardinfo":
@@ -4969,6 +4980,7 @@ export async function handlePrefixMessage(
     targetAvatarUrl?: string | null;
     isAdmin?: boolean;
     isServerBooster?: boolean;
+    liveInviteTotals?: ReadonlyMap<string, number> | null;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommandForUser(db, userId, rawContent);
@@ -5051,6 +5063,10 @@ export async function handlePrefixMessage(
         channelId: options.channelId ?? null,
         isAdmin: options.isAdmin,
         now: options.now,
+      });
+    case "invites":
+      return handleInvitesCommand(db, options.guildId ?? "global", userId, {
+        liveTotalsByUserId: options.liveInviteTotals ?? null,
       });
     case "wishlist_add":
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);

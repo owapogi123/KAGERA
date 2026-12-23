@@ -28,6 +28,11 @@ import {
   getUserCodexOverview,
   getUserProfileCustomization,
 } from "./codexProfileService";
+import {
+  buildInviteLogEmbed,
+  diffInviteSnapshots,
+  recordGuildInviteJoinTx,
+} from "./inviteTrackerService";
 import { PROFILE_CARD_H, PROFILE_CARD_W } from "./profileCardRenderer";
 
 function seedCard(
@@ -277,5 +282,84 @@ test("Server Rain (krain) & Drop Party (krain party): splits Gold across active 
   assert.equal(getItemQty(db, chatterA, "gold"), 250 + DROP_PARTY_GOLD_BONUS);
 
   clearChannelChatActivityForTests();
+  db.close();
+});
+
+test("Invite Tracker: diffs invite snapshots, deduplicates rejoins, flags <7d accounts & powers kinvites leaderboard", async () => {
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const guildId = "g_inv_1";
+  const inviter = "900000000000000001";
+  const joinedValid = "900000000000000002";
+  const joinedAlt = "900000000000000003";
+
+  const before = new Map([
+    ["abc123", { code: "abc123", inviterId: inviter, uses: 2 }],
+  ]);
+  const after = new Map([
+    ["abc123", { code: "abc123", inviterId: inviter, uses: 3 }],
+  ]);
+  const matched = diffInviteSnapshots(before, after);
+  assert.equal(matched?.code, "abc123");
+  assert.equal(matched?.inviterId, inviter);
+
+  // Record a valid invite (account > 7 days old)
+  const r1 = recordGuildInviteJoinTx(db, {
+    guildId,
+    joinedUserId: joinedValid,
+    inviterUserId: inviter,
+    inviteCode: "abc123",
+    accountCreatedAt: now - 90 * 24 * 60 * 60 * 1000,
+    joinedAt: now,
+  });
+  assert.equal(r1.inserted, true);
+  assert.equal(r1.isSuspiciousAlt, false);
+  assert.equal(r1.inviterValidTotal, 1);
+
+  // Rejoin by same user is deduplicated (does NOT increment count)
+  const dup = recordGuildInviteJoinTx(db, {
+    guildId,
+    joinedUserId: joinedValid,
+    inviterUserId: inviter,
+    inviteCode: "abc123",
+    accountCreatedAt: now - 90 * 24 * 60 * 60 * 1000,
+    joinedAt: now + 60_000,
+  });
+  assert.equal(dup.inserted, false);
+  assert.equal(dup.inviterValidTotal, 1);
+
+  // Brand-new account (<7d) is flagged as suspicious alt
+  const r2 = recordGuildInviteJoinTx(db, {
+    guildId,
+    joinedUserId: joinedAlt,
+    inviterUserId: inviter,
+    inviteCode: "abc123",
+    accountCreatedAt: now - 2 * 24 * 60 * 60 * 1000,
+    joinedAt: now + 120_000,
+  });
+  assert.equal(r2.isSuspiciousAlt, true);
+  assert.equal(r2.inviterValidTotal, 1);
+  assert.equal(r2.inviterSuspiciousTotal, 1);
+
+  const logEmbed = buildInviteLogEmbed({
+    joinedUserId: joinedAlt,
+    joinedUsername: "freshalt",
+    inviterUserId: inviter,
+    inviteCode: "abc123",
+    accountCreatedAt: now - 2 * 24 * 60 * 60 * 1000,
+    isSuspiciousAlt: true,
+    alreadyTracked: false,
+    inviterValidTotal: 1,
+  });
+  assert.match(logEmbed.toJSON().description ?? "", /New Account/);
+
+  // kinvites shows leaderboard cleanly (and kinv remains inventory!)
+  assert.deepEqual(parsePrefixCommand("kinvites", "k"), { command: "invites" });
+  assert.equal(parsePrefixCommand("kinv", "k")?.command, "inventory");
+
+  const lbReply = await handlePrefixMessage(db, inviter, "kinvites", { guildId, now });
+  assert.ok(lbReply);
+  assert.match(lbReply.embed.toJSON().description ?? "", new RegExp(inviter));
+
   db.close();
 });
