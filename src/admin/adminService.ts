@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import { CHARACTERS, type CharacterDef } from "../web/data/characters";
 import { AURAS, FRAMES, type AuraId, type FrameId } from "../web/data/cosmetics";
 import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
@@ -597,4 +599,424 @@ export function adminResetCooldownsTx(
 export function adminInspectUser(db: KageraDatabase, rawUserId: string, now: number = Date.now()) {
   const targetUserId = validateTargetUserId(rawUserId);
   return getFullState(db, targetUserId, now);
+}
+
+// ---------------------------------------------------------------------------
+// Real Member Telemetry, Discord Locale Geo-Mapping & Live Host Metrics
+// ---------------------------------------------------------------------------
+
+const DISCORD_LOCALE_GEO: Record<string, { label: string; lat: number; lng: number }> = {
+  fil: { label: "Philippines (fil)", lat: 14.5995, lng: 120.9842 },
+  tl: { label: "Philippines (tl)", lat: 14.5995, lng: 120.9842 },
+  "en-US": { label: "United States (en-US)", lat: 39.8283, lng: -98.5795 },
+  "en-GB": { label: "United Kingdom (en-GB)", lat: 54.0, lng: -2.0 },
+  ja: { label: "Japan (ja)", lat: 35.6762, lng: 139.6503 },
+  ko: { label: "South Korea (ko)", lat: 37.5665, lng: 126.978 },
+  id: { label: "Indonesia (id)", lat: -6.2088, lng: 106.8456 },
+  vi: { label: "Vietnam (vi)", lat: 21.0278, lng: 105.8342 },
+  th: { label: "Thailand (th)", lat: 13.7563, lng: 100.5018 },
+  "zh-CN": { label: "China (zh-CN)", lat: 31.2304, lng: 121.4737 },
+  "zh-TW": { label: "Taiwan (zh-TW)", lat: 25.033, lng: 121.5654 },
+  de: { label: "Germany (de)", lat: 51.1657, lng: 10.4515 },
+  fr: { label: "France (fr)", lat: 46.2276, lng: 2.2137 },
+  "es-ES": { label: "Spain (es-ES)", lat: 40.4168, lng: -3.7038 },
+  "es-419": { label: "Latin America (es-419)", lat: 19.4326, lng: -99.1332 },
+  "pt-BR": { label: "Brazil (pt-BR)", lat: -14.235, lng: -51.9253 },
+  ru: { label: "Russia (ru)", lat: 55.7558, lng: 37.6173 },
+  pl: { label: "Poland (pl)", lat: 52.2297, lng: 21.0122 },
+  tr: { label: "Turkey (tr)", lat: 39.9334, lng: 32.8597 },
+  nl: { label: "Netherlands (nl)", lat: 52.3676, lng: 4.9041 },
+  it: { label: "Italy (it)", lat: 41.9028, lng: 12.4964 },
+  "sv-SE": { label: "Sweden (sv-SE)", lat: 59.3293, lng: 18.0686 },
+  uk: { label: "Ukraine (uk)", lat: 50.4501, lng: 30.5234 },
+  hi: { label: "India (hi)", lat: 28.6139, lng: 77.209 },
+  ro: { label: "Romania (ro)", lat: 44.4268, lng: 26.1025 },
+  da: { label: "Denmark (da)", lat: 55.6761, lng: 12.5683 },
+  fi: { label: "Finland (fi)", lat: 60.1699, lng: 24.9384 },
+  no: { label: "Norway (no)", lat: 59.9139, lng: 10.7522 },
+  cs: { label: "Czechia (cs)", lat: 50.0755, lng: 14.4378 },
+  hu: { label: "Hungary (hu)", lat: 47.4979, lng: 19.0402 },
+  el: { label: "Greece (el)", lat: 37.9838, lng: 23.7275 },
+  bg: { label: "Bulgaria (bg)", lat: 42.6977, lng: 23.3219 },
+  hr: { label: "Croatia (hr)", lat: 45.815, lng: 15.9819 },
+  lt: { label: "Lithuania (lt)", lat: 54.6872, lng: 25.2797 },
+};
+
+export function resolveDiscordLocaleGeo(locale: string | null | undefined): {
+  locale: string | null;
+  regionLabel: string;
+  lat: number | null;
+  lng: number | null;
+} {
+  const cleaned = (locale ?? "").trim();
+  if (!cleaned) {
+    return {
+      locale: null,
+      regionLabel: "Discord Privacy (Locale Pending)",
+      lat: null,
+      lng: null,
+    };
+  }
+  const exact = DISCORD_LOCALE_GEO[cleaned] ?? DISCORD_LOCALE_GEO[cleaned.split("-")[0] ?? ""];
+  if (exact) {
+    return { locale: cleaned, regionLabel: exact.label, lat: exact.lat, lng: exact.lng };
+  }
+  return {
+    locale: cleaned,
+    regionLabel: `Locale ${cleaned}`,
+    lat: null,
+    lng: null,
+  };
+}
+
+export function upsertMemberTelemetry(
+  db: KageraDatabase,
+  input: {
+    userId: string;
+    guildId?: string | null;
+    username: string;
+    displayName: string;
+    avatarUrl?: string | null;
+    locale?: string | null;
+    inviteCode?: string | null;
+    inviterId?: string | null;
+    joinedAt?: number | null;
+    now?: number;
+  }
+): void {
+  const now = input.now ?? Date.now();
+  const uid = input.userId.trim();
+  if (!uid) return;
+
+  const geo = resolveDiscordLocaleGeo(input.locale);
+  const existing = db
+    .prepare(
+      `SELECT locale, region_label, lat, lng, joined_at, invite_code, inviter_id
+       FROM member_telemetry WHERE user_id = ?`
+    )
+    .get(uid) as
+    | {
+        locale: string | null;
+        region_label: string | null;
+        lat: number | null;
+        lng: number | null;
+        joined_at: number;
+        invite_code: string | null;
+        inviter_id: string | null;
+      }
+    | undefined;
+
+  const nextLocale = geo.locale ?? existing?.locale ?? null;
+  const nextRegion = geo.locale ? geo.regionLabel : existing?.region_label ?? geo.regionLabel;
+  const nextLat = geo.lat ?? existing?.lat ?? null;
+  const nextLng = geo.lng ?? existing?.lng ?? null;
+  const nextJoined = input.joinedAt ?? existing?.joined_at ?? now;
+  const nextInviteCode = input.inviteCode ?? existing?.invite_code ?? null;
+  const nextInviterId = input.inviterId ?? existing?.inviter_id ?? null;
+
+  db.prepare(
+    `INSERT INTO member_telemetry
+       (user_id, guild_id, username, display_name, avatar_url, locale, region_label, lat, lng, invite_code, inviter_id, joined_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       guild_id = COALESCE(excluded.guild_id, member_telemetry.guild_id),
+       username = excluded.username,
+       display_name = excluded.display_name,
+       avatar_url = COALESCE(excluded.avatar_url, member_telemetry.avatar_url),
+       locale = COALESCE(excluded.locale, member_telemetry.locale),
+       region_label = CASE
+         WHEN excluded.locale IS NOT NULL THEN excluded.region_label
+         ELSE COALESCE(member_telemetry.region_label, excluded.region_label)
+       END,
+       lat = COALESCE(excluded.lat, member_telemetry.lat),
+       lng = COALESCE(excluded.lng, member_telemetry.lng),
+       invite_code = COALESCE(excluded.invite_code, member_telemetry.invite_code),
+       inviter_id = COALESCE(excluded.inviter_id, member_telemetry.inviter_id),
+       joined_at = MIN(member_telemetry.joined_at, excluded.joined_at),
+       last_seen_at = MAX(member_telemetry.last_seen_at, excluded.last_seen_at)`
+  ).run(
+    uid,
+    input.guildId ?? null,
+    input.username.trim() || uid,
+    input.displayName.trim() || input.username.trim() || uid,
+    input.avatarUrl ?? null,
+    nextLocale,
+    nextRegion,
+    nextLat,
+    nextLng,
+    nextInviteCode,
+    nextInviterId,
+    nextJoined,
+    now
+  );
+}
+
+export interface BotRuntimeStatsSnapshot {
+  startedAt: number;
+  cpuPct: number;
+  rssMb: number;
+  memLimitMb: number;
+  pingMs: number;
+  guildCount: number;
+  memberCount: number;
+  hostNode: string;
+  updatedAt: number;
+}
+
+export function adminRecordBotRuntimeStats(
+  db: KageraDatabase,
+  stats: BotRuntimeStatsSnapshot
+): void {
+  db.prepare(
+    `INSERT INTO global_meta (key, value) VALUES ('bot_runtime_stats', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(JSON.stringify(stats));
+}
+
+export interface GlobeMemberRecord {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  locale: string | null;
+  regionLabel: string;
+  lat: number | null;
+  lng: number | null;
+  inviteCode: string | null;
+  inviterId: string | null;
+  joinedAt: number;
+  lastSeenAt: number;
+  cardCount: number;
+  gold: number;
+  tickets: number;
+  gems: number;
+  inkEssence: number;
+  glassStarEntities: number;
+  clanTag: string | null;
+}
+
+export function adminGetGlobeMembers(
+  db: KageraDatabase,
+  query: string = "",
+  limit: number = 150
+): GlobeMemberRecord[] {
+  const safeLimit = Math.max(1, Math.min(300, limit));
+  const cleaned = query.trim().toLowerCase();
+
+  // Union member_telemetry with users so both newly joined members & existing collectors appear cleanly
+  const rows = db
+    .prepare(
+      `SELECT
+         COALESCE(mt.user_id, u.user_id) AS user_id,
+         COALESCE(mt.username, 'Collector #' || substr(COALESCE(mt.user_id, u.user_id), -4)) AS username,
+         COALESCE(mt.display_name, 'Collector #' || substr(COALESCE(mt.user_id, u.user_id), -4)) AS display_name,
+         mt.avatar_url,
+         mt.locale,
+         COALESCE(mt.region_label, 'Discord Privacy (Locale Pending)') AS region_label,
+         mt.lat,
+         mt.lng,
+         mt.invite_code,
+         mt.inviter_id,
+         COALESCE(mt.joined_at, u.created_at, 0) AS joined_at,
+         COALESCE(mt.last_seen_at, u.created_at, 0) AS last_seen_at,
+         (SELECT COUNT(*) FROM cards c WHERE c.owner_id = COALESCE(mt.user_id, u.user_id)) AS card_count,
+         (SELECT cl.tag FROM clan_members cm JOIN clans cl ON cl.id = cm.clan_id WHERE cm.user_id = COALESCE(mt.user_id, u.user_id) LIMIT 1) AS clan_tag
+       FROM member_telemetry mt
+       LEFT JOIN users u ON u.user_id = mt.user_id
+       UNION
+       SELECT
+         u.user_id,
+         'Collector #' || substr(u.user_id, -4) AS username,
+         'Collector #' || substr(u.user_id, -4) AS display_name,
+         NULL AS avatar_url,
+         NULL AS locale,
+         'Discord Privacy (Locale Pending)' AS region_label,
+         NULL AS lat,
+         NULL AS lng,
+         NULL AS invite_code,
+         NULL AS inviter_id,
+         u.created_at AS joined_at,
+         u.created_at AS last_seen_at,
+         (SELECT COUNT(*) FROM cards c WHERE c.owner_id = u.user_id) AS card_count,
+         (SELECT cl.tag FROM clan_members cm JOIN clans cl ON cl.id = cm.clan_id WHERE cm.user_id = u.user_id LIMIT 1) AS clan_tag
+       FROM users u
+       WHERE NOT EXISTS (SELECT 1 FROM member_telemetry mt2 WHERE mt2.user_id = u.user_id)
+       ORDER BY joined_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit * 2) as Array<{
+    user_id: string;
+    username: string;
+    display_name: string;
+    avatar_url: string | null;
+    locale: string | null;
+    region_label: string;
+    lat: number | null;
+    lng: number | null;
+    invite_code: string | null;
+    inviter_id: string | null;
+    joined_at: number;
+    last_seen_at: number;
+    card_count: number;
+    clan_tag: string | null;
+  }>;
+
+  const filtered = cleaned
+    ? rows.filter(
+        (r) =>
+          r.user_id.toLowerCase().includes(cleaned) ||
+          r.username.toLowerCase().includes(cleaned) ||
+          r.display_name.toLowerCase().includes(cleaned) ||
+          (r.region_label ?? "").toLowerCase().includes(cleaned)
+      )
+    : rows;
+
+  return filtered.slice(0, safeLimit).map((r) => ({
+    userId: r.user_id,
+    username: r.username,
+    displayName: r.display_name,
+    avatarUrl: r.avatar_url,
+    locale: r.locale,
+    regionLabel: r.region_label || "Discord Privacy (Locale Pending)",
+    lat: r.lat,
+    lng: r.lng,
+    inviteCode: r.invite_code,
+    inviterId: r.inviter_id,
+    joinedAt: r.joined_at,
+    lastSeenAt: r.last_seen_at,
+    cardCount: r.card_count,
+    gold: getItemQty(db, r.user_id, "gold"),
+    tickets: getItemQty(db, r.user_id, "tickets"),
+    gems: getItemQty(db, r.user_id, "gems"),
+    inkEssence: getItemQty(db, r.user_id, "ink_essence"),
+    glassStarEntities: getItemQty(db, r.user_id, "glass_star_entity"),
+    clanTag: r.clan_tag,
+  }));
+}
+
+let lastAdminCpuUsage = process.cpuUsage();
+let lastAdminCpuStamp = Date.now();
+
+export function sampleCurrentProcessCpuPct(): number {
+  const now = Date.now();
+  const elapsedMs = Math.max(100, now - lastAdminCpuStamp);
+  const delta = process.cpuUsage(lastAdminCpuUsage);
+  lastAdminCpuUsage = process.cpuUsage();
+  lastAdminCpuStamp = now;
+  const totalCpuMs = (delta.user + delta.system) / 1000;
+  return Math.max(0, Math.min(100, Number(((totalCpuMs / elapsedMs) * 100).toFixed(1))));
+}
+
+export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date.now()) {
+  const countRow = (sql: string): number =>
+    ((db.prepare(sql).get() as { c?: number } | undefined)?.c ?? 0) as number;
+
+  const totalUsers = countRow(`SELECT COUNT(*) AS c FROM users`);
+  const totalMembersTracked = countRow(`SELECT COUNT(*) AS c FROM member_telemetry`);
+  const totalCards = countRow(`SELECT COUNT(*) AS c FROM cards`);
+  const totalGold = countRow(
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gold'`
+  );
+  const totalTickets = countRow(
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'tickets'`
+  );
+  const activeAuctions = countRow(`SELECT COUNT(*) AS c FROM card_auctions WHERE status = 'active'`);
+  const activeBounties = countRow(`SELECT COUNT(*) AS c FROM card_bounties WHERE status = 'open'`);
+  const activeGiveaways = countRow(`SELECT COUNT(*) AS c FROM giveaways WHERE status = 'active'`);
+  const activeMarket = countRow(`SELECT COUNT(*) AS c FROM market_listings WHERE status = 'active'`);
+  const totalAudits = countRow(`SELECT COUNT(*) AS c FROM admin_audit_log`);
+
+  // Real 7-day daily drops & member joins series from SQLite
+  const dayMs = 86_400_000;
+  const startOfTodayUtc = Date.UTC(
+    new Date(now).getUTCFullYear(),
+    new Date(now).getUTCMonth(),
+    new Date(now).getUTCDate()
+  );
+  const dailySeries: Array<{ day: string; drops: number; joins: number }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const from = startOfTodayUtc - i * dayMs;
+    const to = from + dayMs;
+    const label = new Date(from).toISOString().slice(5, 10);
+    const drops =
+      (
+        db
+          .prepare(`SELECT COUNT(*) AS c FROM cards WHERE dropped_at >= ? AND dropped_at < ?`)
+          .get(from, to) as { c?: number } | undefined
+      )?.c ?? 0;
+    const joins =
+      (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM member_telemetry WHERE joined_at >= ? AND joined_at < ?`
+          )
+          .get(from, to) as { c?: number } | undefined
+      )?.c ?? 0;
+    dailySeries.push({ day: label, drops, joins });
+  }
+
+  // Real SQLite file size on disk
+  let dbSizeKb = 0;
+  try {
+    const dbPath = db.name;
+    if (dbPath && dbPath !== ":memory:" && fs.existsSync(dbPath)) {
+      dbSizeKb = Math.round((fs.statSync(dbPath).size / 1024) * 10) / 10;
+    }
+  } catch {
+    dbSizeKb = 0;
+  }
+
+  // Read live bot runtime heartbeat saved by src/index.ts (falls back cleanly to adminServer process stats)
+  let botStats: BotRuntimeStatsSnapshot | null = null;
+  try {
+    const raw = (
+      db.prepare(`SELECT value FROM global_meta WHERE key = 'bot_runtime_stats'`).get() as
+        | { value?: string }
+        | undefined
+    )?.value;
+    if (raw) {
+      botStats = JSON.parse(raw) as BotRuntimeStatsSnapshot;
+    }
+  } catch {
+    botStats = null;
+  }
+
+  const adminRssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const adminCpuPct = sampleCurrentProcessCpuPct();
+  const memLimitMb = Number(process.env.SERVER_MEMORY) || botStats?.memLimitMb || 512;
+  const botFresh = botStats && now - botStats.updatedAt < 180_000;
+
+  const host = {
+    online: Boolean(botFresh),
+    cpuPct: botFresh ? Number((botStats!.cpuPct + adminCpuPct).toFixed(1)) : adminCpuPct,
+    rssMb: botFresh ? botStats!.rssMb + adminRssMb : adminRssMb,
+    botRssMb: botFresh ? botStats!.rssMb : 0,
+    adminRssMb,
+    memLimitMb,
+    uptimeMs: botFresh ? Math.max(0, now - botStats!.startedAt) : Math.round(process.uptime() * 1000),
+    pingMs: botFresh ? botStats!.pingMs : null,
+    guildCount: botFresh ? botStats!.guildCount : 0,
+    memberCount: botFresh ? botStats!.memberCount : totalMembersTracked,
+    hostNode: botStats?.hostNode || os.hostname(),
+    dbSizeKb,
+    serverTimeIso: new Date(now).toISOString(),
+  };
+
+  return {
+    economy: {
+      totalUsers,
+      totalMembersTracked,
+      totalCards,
+      totalGold,
+      totalTickets,
+      activeAuctions,
+      activeBounties,
+      activeGiveaways,
+      activeMarket,
+      totalAudits,
+      rosterSize: CHARACTERS.length,
+    },
+    dailySeries,
+    host,
+  };
 }

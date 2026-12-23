@@ -7,10 +7,15 @@ import { getVisitEnergyState } from "../server/gameplayService";
 import {
   adminAdjustItemTx,
   adminGetAuditLog,
+  adminGetGlobeMembers,
+  adminGetTelemetryOverview,
   adminGrantCosmeticTx,
   adminListUsers,
   adminMintCardTx,
+  adminRecordBotRuntimeStats,
   adminResetCooldownsTx,
+  resolveDiscordLocaleGeo,
+  upsertMemberTelemetry,
   validateAdminSecret,
   verifyAdminSecretTimingSafe,
 } from "./adminService";
@@ -125,6 +130,67 @@ test("Separated Founder Admin grants items, mints cards, grants cosmetics, reset
   const audit = adminGetAuditLog(db, 20);
   assert.ok(audit.length >= 9);
   assert.equal(audit[0].action, "reset_cooldowns");
+
+  db.close();
+});
+
+test("Member join telemetry, Discord locale geo-mapping, globe feed, and host runtime metrics sync via SQLite", () => {
+  const db = openKageraDatabase(":memory:");
+  const now = 1_760_600_000_000;
+
+  assert.equal(resolveDiscordLocaleGeo("fil").regionLabel, "Philippines (fil)");
+  assert.equal(resolveDiscordLocaleGeo(null).regionLabel, "Discord Privacy (Locale Pending)");
+  assert.equal(resolveDiscordLocaleGeo(null).lat, null);
+
+  upsertMemberTelemetry(db, {
+    userId: "1353346349680300032",
+    guildId: "1579637612216590439",
+    username: "owa",
+    displayName: "Owa",
+    avatarUrl: "https://cdn.discordapp.com/avatars/1353346349680300032/abc.png",
+    locale: "fil",
+    joinedAt: now - 50_000,
+    now,
+  });
+
+  upsertMemberTelemetry(db, {
+    userId: "222333444555666777",
+    guildId: "1579637612216590439",
+    username: "collector2",
+    displayName: "Gojo Hunter",
+    avatarUrl: null,
+    locale: null,
+    joinedAt: now - 10_000,
+    now,
+  });
+
+  adminRecordBotRuntimeStats(db, {
+    startedAt: now - 634_000,
+    cpuPct: 0.7,
+    rssMb: 196,
+    memLimitMb: 512,
+    pingMs: 42,
+    guildCount: 1,
+    memberCount: 28,
+    hostNode: "FREE-EU-RO-13",
+    updatedAt: now - 5_000,
+  });
+
+  const globe = adminGetGlobeMembers(db, "", 50);
+  assert.equal(globe.length, 2);
+  const owa = globe.find((m) => m.userId === "1353346349680300032")!;
+  assert.equal(owa.displayName, "Owa");
+  assert.equal(owa.regionLabel, "Philippines (fil)");
+  assert.equal(typeof owa.lat, "number");
+  assert.equal(owa.avatarUrl, "https://cdn.discordapp.com/avatars/1353346349680300032/abc.png");
+
+  const overview = adminGetTelemetryOverview(db, now);
+  assert.equal(overview.economy.totalMembersTracked, 2);
+  assert.equal(overview.dailySeries.length, 7);
+  assert.equal(overview.host.online, true);
+  assert.equal(overview.host.memLimitMb, 512);
+  assert.equal(overview.host.pingMs, 42);
+  assert.equal(overview.host.hostNode, "FREE-EU-RO-13");
 
   db.close();
 });

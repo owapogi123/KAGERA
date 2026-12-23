@@ -18,7 +18,13 @@ import {
   type TextBasedChannel,
   type User,
 } from "discord.js";
+import os from "node:os";
 import { getSharedKageraDatabase } from "./server/db";
+import {
+  adminRecordBotRuntimeStats,
+  sampleCurrentProcessCpuPct,
+  upsertMemberTelemetry,
+} from "./admin/adminService";
 import {
   BACKUP_INTERVAL_MS,
   createCompressedDatabaseBackup,
@@ -280,6 +286,39 @@ const DROP_BUTTON_EDIT_THROTTLE_MS = 400;
 const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: number }>();
 const lastDropMessageEditAt = new Map<string, number>();
 const guildInviteCache = new Map<string, Map<string, CachedInviteInfo>>();
+const memberTelemetrySeenCache = new Map<string, { at: number; locale: string | null }>();
+
+function captureMemberTelemetryThrottled(
+  db: ReturnType<typeof getSharedKageraDatabase>,
+  input: {
+    userId: string;
+    guildId?: string | null;
+    username: string;
+    displayName: string;
+    avatarUrl?: string | null;
+    locale?: string | null;
+    inviteCode?: string | null;
+    inviterId?: string | null;
+    joinedAt?: number | null;
+    force?: boolean;
+  }
+): void {
+  try {
+    const now = Date.now();
+    const prev = memberTelemetrySeenCache.get(input.userId);
+    const hasNewLocale = Boolean(input.locale && input.locale !== prev?.locale);
+    if (!input.force && !hasNewLocale && prev && now - prev.at < 5 * 60_000) {
+      return;
+    }
+    upsertMemberTelemetry(db, { ...input, now });
+    memberTelemetrySeenCache.set(input.userId, {
+      at: now,
+      locale: input.locale ?? prev?.locale ?? null,
+    });
+  } catch {
+    // Non-fatal telemetry capture
+  }
+}
 
 async function refreshGuildInviteSnapshot(guild: Guild): Promise<{
   snapshot: Map<string, CachedInviteInfo> | null;
@@ -363,6 +402,18 @@ async function trackAndLogGuildInviteJoin(
       inviterUserId: matched?.inviterId ?? null,
       inviteCode: matched?.code ?? null,
       accountCreatedAt: joinedUser.createdTimestamp || null,
+    });
+
+    captureMemberTelemetryThrottled(db, {
+      userId: joinedUser.id,
+      guildId: guild.id,
+      username: joinedUser.username,
+      displayName: joinedUser.displayName || joinedUser.username,
+      avatarUrl: joinedUser.displayAvatarURL({ extension: "png", size: 128 }),
+      inviteCode: matched?.code ?? null,
+      inviterId: matched?.inviterId ?? null,
+      joinedAt: Date.now(),
+      force: true,
     });
 
     const logCh = await resolveGuildInviteLogsChannel(guild);
@@ -521,6 +572,20 @@ async function registerSlashCommands(
 
 async function handleInteraction(interaction: Interaction): Promise<void> {
   const db = getSharedKageraDatabase();
+
+  // Passively capture real Discord profile + interaction locale for the Founder Globe (throttled)
+  if (!interaction.user.bot) {
+    const memberObj = interaction.inGuild() ? interaction.guild?.members.cache.get(interaction.user.id) : null;
+    captureMemberTelemetryThrottled(db, {
+      userId: interaction.user.id,
+      guildId: interaction.guildId ?? null,
+      username: interaction.user.username,
+      displayName: memberObj?.displayName || interaction.user.displayName || interaction.user.username,
+      avatarUrl: interaction.user.displayAvatarURL({ extension: "png", size: 128 }),
+      locale: interaction.locale ?? null,
+      joinedAt: memberObj?.joinedTimestamp ?? null,
+    });
+  }
 
   if (interaction.isAutocomplete()) {
     if (interaction.commandName !== "wishlist" && interaction.commandName !== "lookup") return;
@@ -3045,6 +3110,17 @@ async function handleMemberJoinWelcome(params: {
 }
 
 async function handleGuildMemberAdd(member: GuildMember): Promise<void> {
+  if (!member.user.bot) {
+    captureMemberTelemetryThrottled(getSharedKageraDatabase(), {
+      userId: member.id,
+      guildId: member.guild.id,
+      username: member.user.username,
+      displayName: member.displayName || member.user.displayName || member.user.username,
+      avatarUrl: member.user.displayAvatarURL({ extension: "png", size: 128 }),
+      joinedAt: member.joinedTimestamp ?? Date.now(),
+      force: true,
+    });
+  }
   await handleMemberJoinWelcome({
     guild: member.guild,
     user: member.user,
@@ -3082,6 +3158,15 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
 
   if (message.author.bot || message.webhookId) return;
+
+  captureMemberTelemetryThrottled(getSharedKageraDatabase(), {
+    userId: message.author.id,
+    guildId: message.guildId ?? null,
+    username: message.author.username,
+    displayName: message.member?.displayName || message.author.displayName || message.author.username,
+    avatarUrl: message.author.displayAvatarURL({ extension: "png", size: 128 }),
+    joinedAt: message.member?.joinedTimestamp ?? null,
+  });
 
   // Auto-forum behavior in #suggestions: add upvote/downvote reactions and open a discussion thread
   if (
@@ -3399,12 +3484,36 @@ async function main(): Promise<void> {
       },
     });
 
+    const botStartedAt = Date.now();
+    const recordRuntimeHeartbeat = () => {
+      try {
+        let totalMembers = 0;
+        for (const g of nextClient.guilds.cache.values()) {
+          totalMembers += g.memberCount || 0;
+        }
+        adminRecordBotRuntimeStats(db, {
+          startedAt: botStartedAt,
+          cpuPct: sampleCurrentProcessCpuPct(),
+          rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+          memLimitMb: Number(process.env.SERVER_MEMORY) || 512,
+          pingMs: Number.isFinite(nextClient.ws.ping) ? Math.max(0, Math.round(nextClient.ws.ping)) : 0,
+          guildCount: nextClient.guilds.cache.size,
+          memberCount: totalMembers,
+          hostNode: process.env.P_SERVER_LOCATION || os.hostname(),
+          updatedAt: Date.now(),
+        });
+      } catch {
+        // Non-fatal heartbeat update
+      }
+    };
+
     let reminderSweepTick = 0;
     const dispatchDueReminders = async () => {
       if (pollingReminders) return;
       pollingReminders = true;
       try {
         const now = Date.now();
+        recordRuntimeHeartbeat();
         reminderSweepTick += 1;
         // Run heavier economy expiry sweepers once per minute (every 2nd 30s tick) to minimize idle CPU
         if (reminderSweepTick === 1 || reminderSweepTick % 2 === 0) {
@@ -3601,7 +3710,26 @@ async function main(): Promise<void> {
       for (const guild of readyClient.guilds.cache.values()) {
         await ensureGuildLevelRoles(db, guild).catch(() => {});
         await refreshGuildInviteSnapshot(guild).catch(() => {});
+        // Seed real member profiles & avatars into member_telemetry once on boot for the Founder Globe
+        try {
+          const members = await guild.members.fetch({ limit: 100 }).catch(() => guild.members.cache);
+          for (const m of members.values()) {
+            if (m.user.bot) continue;
+            captureMemberTelemetryThrottled(db, {
+              userId: m.id,
+              guildId: guild.id,
+              username: m.user.username,
+              displayName: m.displayName || m.user.displayName || m.user.username,
+              avatarUrl: m.user.displayAvatarURL({ extension: "png", size: 128 }),
+              joinedAt: m.joinedTimestamp ?? Date.now(),
+              force: true,
+            });
+          }
+        } catch {
+          // Non-fatal if GuildMembers intent is unavailable
+        }
       }
+      recordRuntimeHeartbeat();
       nextClient.on(Events.InviteCreate, (invite) => {
         if (!invite.guild || !("id" in invite.guild)) return;
         const map = guildInviteCache.get(invite.guild.id) ?? new Map<string, CachedInviteInfo>();

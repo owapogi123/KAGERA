@@ -454,6 +454,23 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS member_telemetry (
+      user_id TEXT PRIMARY KEY,
+      guild_id TEXT,
+      username TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      avatar_url TEXT,
+      locale TEXT,
+      region_label TEXT,
+      lat REAL,
+      lng REAL,
+      invite_code TEXT,
+      inviter_id TEXT,
+      joined_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_member_telemetry_joined ON member_telemetry(joined_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
 
     CREATE INDEX IF NOT EXISTS idx_clan_members_user ON clan_members(user_id);
