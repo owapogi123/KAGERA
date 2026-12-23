@@ -317,13 +317,11 @@ async function renderDuelResolutionReply(
   const signA = res.challengerDelta >= 0 ? "+" : "";
   const rewardLineA =
     res.challengerGold > 0
-      ? ` · Spoils: **+${res.challengerGold} Gold**${res.challengerInk > 0 ? `, **+${res.challengerInk} Ink**` : ""}`
-      : " · *(Daily duel reward cap reached — ELO still counts!)*";
+      ? ` · +${res.challengerGold}g${res.challengerInk > 0 ? ` · +${res.challengerInk} Ink` : ""}`
+      : "";
 
   const lines = [
-    `✦ **${winnerLabel}** claimed victory in **${recap.totalTurns} turns** (**${recap.format.toUpperCase()}**)!`,
-    `MVP: **${recap.mvpName}** (**${recap.mvpDamage.toLocaleString()} DMG**) · Total DMG: **${recap.teamADamage.toLocaleString()}** vs **${recap.teamBDamage.toLocaleString()}**`,
-    "",
+    `**${winnerLabel}** won in **${recap.totalTurns} turns** · MVP: **${recap.mvpName}** (${recap.mvpDamage.toLocaleString()} DMG)`,
     `${formatMention(res.challengerId)}: **${res.challengerRatingAfter} ELO** (\`${signA}${res.challengerDelta}\` · ${profA.rankTier.name})${rewardLineA}`,
   ];
 
@@ -331,7 +329,7 @@ async function renderDuelResolutionReply(
     const signB = res.opponentDelta >= 0 ? "+" : "";
     const rewardLineB =
       res.opponentGold > 0
-        ? ` · Spoils: **+${res.opponentGold} Gold**${res.opponentInk > 0 ? `, **+${res.opponentInk} Ink**` : ""}`
+        ? ` · +${res.opponentGold}g${res.opponentInk > 0 ? ` · +${res.opponentInk} Ink` : ""}`
         : "";
     lines.push(
       `${formatMention(res.opponentId)}: **${res.opponentRatingAfter} ELO** (\`${signB}${res.opponentDelta}\` · ${profB.rankTier.name})${rewardLineB}`
@@ -340,12 +338,9 @@ async function renderDuelResolutionReply(
 
   const embed = new EmbedBuilder()
     .setColor(recap.winnerSide === "A" ? COLOR_GOLD : COLOR_CRIMSON)
-    .setTitle(`Arena Duel Recap · ${recap.format.toUpperCase()}`)
+    .setTitle(`Arena Duel · ${recap.format.toUpperCase()}`)
     .setDescription(lines.join("\n"))
-    .setImage(`attachment://${filename}`)
-    .setFooter({
-      text: "Squads auto-draft from your Job Board (kjb) + highest-Effort cards · Check kduel top for seasonal ranks!",
-    });
+    .setImage(`attachment://${filename}`);
 
   return {
     embed,
