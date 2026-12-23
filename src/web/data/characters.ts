@@ -165,6 +165,8 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "nanami", name: "Kento Nanami", shortName: "KENTO NANAMI", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#1D1B18", "#3D382E", "#E5C16C"] },
   { id: "geto", name: "Suguru Geto", shortName: "SUGURU GETO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "moon_shrine", bgColors: ["#12101F", "#282247", "#B794F6"] },
   { id: "choso", name: "Choso", shortName: "CHOSO", series: "Jujutsu Kaisen", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#21090E", "#4D121D", "#E63946"] },
+  { id: "mahoraga", name: "Mahoraga", shortName: "MAHORAGA", series: "Jujutsu Kaisen", portraitUrl: "/portraits/mahoraga.png", bgScene: "eclipse_cliff", bgColors: ["#291A06", "#5E3C0A", "#FFD23F"] },
+  { id: "hajime_kashimo", name: "Hajime Kashimo", shortName: "HAJIME KASHIMO", series: "Jujutsu Kaisen", portraitUrl: "/portraits/hajime_kashimo.png", bgScene: "storm_grid", bgColors: ["#0E0A1F", "#2D1247", "#00E5FF"] },
   // Chainsaw Man
   { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "/portraits/power.png", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
   { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
