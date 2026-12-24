@@ -9,6 +9,7 @@ import { CHARACTERS } from "../web/data/characters";
 import { AURAS, FRAMES } from "../web/data/cosmetics";
 import { ITEM_CATALOG } from "../web/engine/economy";
 import {
+  PRIMARY_KAGERA_GUILD_ID,
   adminAdjustItemTx,
   adminGetAuditLog,
   adminGetGlobeMembers,
@@ -151,13 +152,15 @@ app.post("/api/admin/logout", requireFounderAuth, (_req: Request, res: Response)
 });
 
 // ---- Telemetry, Globe & Catalog Routes ----
-app.get("/api/admin/telemetry", requireFounderAuth, (_req: Request, res: Response) => {
-  res.json(adminGetTelemetryOverview(db));
+app.get("/api/admin/telemetry", requireFounderAuth, (req: Request, res: Response) => {
+  const guildId = typeof req.query.guildId === "string" ? req.query.guildId : undefined;
+  res.json(adminGetTelemetryOverview(db, Date.now(), guildId));
 });
 
 app.get("/api/admin/globe", requireFounderAuth, (req: Request, res: Response) => {
   const q = String(req.query.q ?? "");
-  res.json({ members: adminGetGlobeMembers(db, q, 200) });
+  const guildId = typeof req.query.guildId === "string" ? req.query.guildId : undefined;
+  res.json({ members: adminGetGlobeMembers(db, q, 300, guildId) });
 });
 
 app.get("/api/admin/catalog", requireFounderAuth, (_req: Request, res: Response) => {
@@ -559,6 +562,20 @@ const DASHBOARD_HTML = `<!doctype html>
   }
   .brand-lockup { display: flex; align-items: center; gap: 11px; white-space: nowrap; }
   .brand-sub { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.12em; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
+  .guild-scope-select {
+    width: auto;
+    min-width: 148px;
+    max-width: 210px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: rgba(14, 17, 23, 0.88);
+    border: 1px solid rgba(232, 188, 84, 0.34);
+    color: var(--gold);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
 
   /* Smooth Sliding Tactile Pill Navigation */
   .nav-pills {
@@ -876,7 +893,7 @@ const DASHBOARD_HTML = `<!doctype html>
 <!-- MAIN COMMAND SHELL -->
 <div id="appView" class="hud-shell" style="display:none;">
   <header class="top-header">
-    <div class="brand-lockup">
+      <div class="brand-lockup">
       <span class="kagera-seal">KG</span>
       <div>
         <div style="font-size:14.5px;font-weight:700;display:flex;align-items:center;gap:8px;">
@@ -885,6 +902,10 @@ const DASHBOARD_HTML = `<!doctype html>
         </div>
         <div class="brand-sub"><span id="onlineLabel">SYNCING</span> · <span id="hostNodeLabel">WISPBYTE</span></div>
       </div>
+      <select id="guildScopeSelect" class="guild-scope-select" title="Switch Discord server scope">
+        <option value="${PRIMARY_KAGERA_GUILD_ID}">Kagera (Main)</option>
+        <option value="all">All Servers</option>
+      </select>
     </div>
 
     <nav class="nav-pills" id="navPills">
@@ -1234,6 +1255,23 @@ const DASHBOARD_HTML = `<!doctype html>
               </div>
               <div id="srvDialEcon" style="height:106px;display:grid;place-items:center;"></div>
               <div id="srvEconSub" class="bento-sub mono" style="text-align:center;">0 Auctions · 0 Bounties</div>
+            </div>
+          </div>
+
+          <!-- Connected Discord Servers Transparency Card -->
+          <div class="bento glow-obsidian stagger">
+            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);">
+              <div>
+                <div class="bento-title">Connected Discord Servers</div>
+                <div id="connectedGuildsSub" class="bento-sub">Live servers where Kagera#1768 is active</div>
+              </div>
+              <button id="scopeAllBtn" class="btn sec sm">View All Global</button>
+            </div>
+            <div style="overflow-x:auto;">
+              <table>
+                <thead><tr><th>Server Name</th><th>Guild ID</th><th>Human Members</th><th>Total (incl. Bots)</th><th>Scope</th></tr></thead>
+                <tbody id="connectedGuildsBody"></tbody>
+              </table>
             </div>
           </div>
 
@@ -2060,15 +2098,58 @@ function selectMember(m, focusGlobe) {
 const liveCpuSamples = [];
 const livePingSamples = [];
 let knownMemberIds = null;
+let selectedGuildId = "${PRIMARY_KAGERA_GUILD_ID}";
+let guildDropdownSignature = "";
+
+function syncGuildDropdown(guilds, totalGlobal) {
+  const sel = $("guildScopeSelect");
+  if (!sel || !Array.isArray(guilds)) return;
+  // Auto-fall back to "all" if primary guild isn't in the connected guilds list (e.g. local dev)
+  if (guilds.length > 0 && selectedGuildId !== "all" && !guilds.some((g) => g.id === selectedGuildId)) {
+    selectedGuildId = guilds[0].id;
+  }
+  const sig = guilds.map((g) => g.id + ":" + g.humanCount).join("|") + "|" + totalGlobal;
+  if (sig !== guildDropdownSignature) {
+    guildDropdownSignature = sig;
+    sel.innerHTML =
+      guilds.map((g) => '<option value="' + esc(g.id) + '">' + esc(g.name) + ' (' + fmtNum(g.memberCount) + ')</option>').join("") +
+      '<option value="all">All Servers (' + fmtNum(totalGlobal) + ')</option>';
+  }
+  sel.value = selectedGuildId;
+
+  const tbody = $("connectedGuildsBody");
+  if (tbody) {
+    $("connectedGuildsSub").textContent = guilds.length + " Discord server" + (guilds.length === 1 ? "" : "s") + " connected · " + fmtNum(totalGlobal) + " total human members";
+    tbody.innerHTML = guilds.map((g) =>
+      '<tr class="pick' + (g.id === selectedGuildId ? " selected" : "") + '">' +
+        '<td style="font-weight:600;">' + esc(g.name) + (g.id === "${PRIMARY_KAGERA_GUILD_ID}" ? ' <span class="mono" style="font-size:10px;color:var(--gold);margin-left:6px;">MAIN</span>' : "") + '</td>' +
+        '<td class="mono" style="color:var(--muted);">' + esc(g.id) + '</td>' +
+        '<td class="mono" style="color:var(--jade);font-weight:700;">' + fmtNum(g.humanCount) + '</td>' +
+        '<td class="mono">' + fmtNum(g.memberCount) + '</td>' +
+        '<td><button class="btn sec sm focus-guild-btn" data-gid="' + esc(g.id) + '">' + (g.id === selectedGuildId ? "Active" : "Focus ›") + '</button></td>' +
+      '</tr>'
+    ).join("") || '<tr><td colspan="5" class="mono" style="color:var(--muted);padding:14px;">Waiting for bot guild heartbeat...</td></tr>';
+
+    tbody.querySelectorAll(".focus-guild-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        selectedGuildId = b.dataset.gid;
+        knownMemberIds = null;
+        if ($("guildScopeSelect")) $("guildScopeSelect").value = selectedGuildId;
+        Promise.all([refreshTelemetry(), refreshGlobeAndPlayers(false)]);
+      });
+    });
+  }
+}
 
 async function refreshTelemetry() {
   try {
-    const d = await api("/api/admin/telemetry");
+    const d = await api("/api/admin/telemetry?guildId=" + encodeURIComponent(selectedGuildId));
     lastTelemetry = d;
     const e = d.economy;
     const h = d.host;
     const stars = d.starDistribution || {};
     const series = d.dailySeries || [];
+    syncGuildDropdown(h.guilds || [], h.totalGlobalMembers || h.memberCount || 0);
 
     liveUptimeBaseMs = h.uptimeMs;
     liveUptimeSyncedAt = Date.now();
@@ -2149,7 +2230,10 @@ async function refreshTelemetry() {
 
 async function refreshGlobeAndPlayers(isBackgroundPoll) {
   const q = ($("playerSearchInput")?.value || "").trim();
-  const data = await api("/api/admin/globe" + (q ? "?q=" + encodeURIComponent(q) : ""));
+  const params = new URLSearchParams();
+  params.set("guildId", selectedGuildId);
+  if (q) params.set("q", q);
+  const data = await api("/api/admin/globe?" + params.toString());
   const incoming = data.members || [];
 
   // Live new-member join detection (pops yellow beacon + toast automatically when someone joins Discord!)
@@ -2318,6 +2402,19 @@ $("loginBtn").onclick = async () => {
 $("secretInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
 $("logoutBtn").onclick = async () => { await api("/api/admin/logout", "POST").catch(() => {}); location.reload(); };
 $("toggleSpinBtn").onclick = () => { autoSpin = !autoSpin; $("toggleSpinBtn").textContent = autoSpin ? "Pause" : "Orbit"; };
+$("guildScopeSelect").onchange = (e) => {
+  selectedGuildId = e.target.value;
+  knownMemberIds = null;
+  selectedMemberId = null;
+  Promise.all([refreshTelemetry(), refreshGlobeAndPlayers(false)]);
+};
+$("scopeAllBtn").onclick = () => {
+  selectedGuildId = "all";
+  knownMemberIds = null;
+  selectedMemberId = null;
+  if ($("guildScopeSelect")) $("guildScopeSelect").value = "all";
+  Promise.all([refreshTelemetry(), refreshGlobeAndPlayers(false)]);
+};
 $("playerRefreshBtn").onclick = () => refreshGlobeAndPlayers();
 $("playerSearchInput").addEventListener("input", () => { clearTimeout(window.__psT); window.__psT = setTimeout(() => refreshGlobeAndPlayers(), 220); });
 $("inspectTargetBtn").onclick = () => inspectTargetUser();

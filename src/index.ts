@@ -3493,10 +3493,26 @@ async function main(): Promise<void> {
     const recordRuntimeHeartbeat = () => {
       try {
         let totalHumans = 0;
+        const connectedGuilds: Array<{
+          id: string;
+          name: string;
+          memberCount: number;
+          humanCount: number;
+          iconUrl: string | null;
+        }> = [];
         for (const g of nextClient.guilds.cache.values()) {
           const cachedHumans = g.members.cache.filter((m) => !m.user.bot).size;
-          totalHumans += cachedHumans > 0 ? cachedHumans : Math.max(0, (g.memberCount || 0) - 1);
+          const humanCount = cachedHumans > 0 ? cachedHumans : Math.max(0, (g.memberCount || 0) - 1);
+          totalHumans += humanCount;
+          connectedGuilds.push({
+            id: g.id,
+            name: g.name,
+            memberCount: g.memberCount || humanCount,
+            humanCount,
+            iconUrl: g.iconURL({ extension: "png", size: 64 }) ?? null,
+          });
         }
+        connectedGuilds.sort((a, b) => b.memberCount - a.memberCount);
         const cpuNow = sampleCurrentProcessCpuPct();
         const pingNow = Number.isFinite(nextClient.ws.ping) ? Math.max(0, Math.round(nextClient.ws.ping)) : 0;
         runtimeCpuHistory.push(cpuNow);
@@ -3513,6 +3529,7 @@ async function main(): Promise<void> {
           pingMs: pingNow,
           guildCount: nextClient.guilds.cache.size,
           memberCount: totalHumans,
+          guilds: connectedGuilds,
           hostNode: process.env.P_SERVER_LOCATION || os.hostname(),
           cpuHistory: [...runtimeCpuHistory],
           pingHistory: [...runtimePingHistory],
@@ -3751,6 +3768,12 @@ async function main(): Promise<void> {
         }
       }
       recordRuntimeHeartbeat();
+      const guildSummary = [...readyClient.guilds.cache.values()]
+        .map((g) => `${g.name} (${g.memberCount})`)
+        .join(", ");
+      if (guildSummary) {
+        console.log(`[KAGERA] Active Discord Servers (${readyClient.guilds.cache.size}): ${guildSummary}`);
+      }
       nextClient.on(Events.InviteCreate, (invite) => {
         if (!invite.guild || !("id" in invite.guild)) return;
         const map = guildInviteCache.get(invite.guild.id) ?? new Map<string, CachedInviteInfo>();
@@ -3851,7 +3874,7 @@ async function main(): Promise<void> {
       nextClient.on(Events.GuildMemberRemove, (member) => {
         try {
           if (member.user && !member.user.bot) {
-            markMemberLeftGuild(db, member.id);
+            markMemberLeftGuild(db, member.id, member.guild.id);
             recordRuntimeHeartbeat();
           }
         } catch {

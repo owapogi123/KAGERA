@@ -206,9 +206,25 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
   assert.deepEqual(overview.host.pingHistory, [40, 42]);
 
   // Live guild leave updates active globe & member count immediately
-  markMemberLeftGuild(db, "222333444555666777");
-  assert.equal(adminGetGlobeMembers(db, "", 50).length, 1);
-  assert.equal(adminGetTelemetryOverview(db, now).economy.totalMembersTracked, 1);
+  markMemberLeftGuild(db, "222333444555666777", "1579637612216590439");
+  assert.equal(adminGetGlobeMembers(db, "", 50, "1579637612216590439").length, 1);
+  assert.equal(adminGetTelemetryOverview(db, now, "1579637612216590439").economy.totalMembersTracked, 1);
+
+  // Per-guild isolation: a member from another Discord server does NOT inflate Kagera's count
+  upsertMemberTelemetry(db, {
+    userId: "999888777666555444",
+    guildId: "888888888888888888",
+    username: "outsider",
+    displayName: "Outsider",
+    locale: "en-US",
+    joinedAt: now,
+    now,
+  });
+  adminMintCardTx(db, { targetUserId: "999888777666555444", characterQuery: "sukuna", stars: 4, now });
+  assert.equal(adminGetGlobeMembers(db, "", 50, "1579637612216590439").length, 1);
+  assert.equal(adminGetTelemetryOverview(db, now, "1579637612216590439").economy.totalCards, 0);
+  assert.equal(adminGetGlobeMembers(db, "", 50, "all").length, 2);
+  assert.equal(adminGetTelemetryOverview(db, now, "all").economy.totalCards, 1);
 
   db.close();
 });
