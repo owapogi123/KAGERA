@@ -1194,6 +1194,7 @@ export function getRecommendedGlowForFrame(frameId: FrameId): CardGlowId {
     case "lim_midnight_clockwork_rose":
     case "lim_eclipse_duality_sovereign":
     case "exp_monarch_nebula_1of1":
+    case "lim_arcane_jinx":
       return "glow_myth_starwhale_nebula";
     default:
       return "glow_common_white_fade";

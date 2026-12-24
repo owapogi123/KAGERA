@@ -34,6 +34,7 @@ export type FrameId =
   | "lim_prism_horizon_rift"
   | "lim_void_canvas_vortex"
   | "lim_kitsune_iridescent_shrine"
+  | "lim_arcane_jinx"
   | "exp_celestial_weaver"
   | "exp_golden_eclipse_eye"
   | "exp_nightmoth_pyre"
@@ -94,6 +95,8 @@ export interface FrameOption {
   signatureCharacterId?: string;
   /** Hard global supply cap across the entire database (e.g. 1 = true 1-of-1 Sovereign Limited Edition) */
   maxGlobalSupply?: number;
+  /** Permanently excluded from shops & relics; strictly exclusive to early Tester role holders */
+  isTesterExclusive?: boolean;
 }
 
 export interface MorphPalette {
@@ -400,6 +403,14 @@ export const FRAMES: FrameOption[] = [
     tagline: "1-of-1 Sovereign Limited — Dark Japanese shrine roof, cyan moon, psychedelic marbled sky & kitsune halo",
     overlayUrl: "/frames/lim_kitsune_iridescent_shrine.png",
     maxGlobalSupply: 1,
+  },
+  // Super Limited Advance Christmas 2026 Tester Exclusive (Never in Shop or Relics!)
+  {
+    id: "lim_arcane_jinx",
+    name: "Arcane · Jinx [Tester Limited]",
+    tagline: "Super Limited Tester Exclusive — Backlit Arcane Zaun cathedral stained glass, hammered brass gears & neon shimmer graffiti",
+    overlayUrl: "/frames/lim_arcane_jinx.png",
+    isTesterExclusive: true,
   },
   // Expansion Mythic & Sovereign 1/1 Sculptural Frames
   {

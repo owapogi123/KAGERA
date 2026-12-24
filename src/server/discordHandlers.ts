@@ -131,6 +131,7 @@ import {
   handleRainCommand,
   handleSwapButton,
   handleSwapCommand,
+  handleTesterGiftCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
 } from "./discordCommunityFeaturesHandlers";
@@ -291,6 +292,7 @@ export {
   handleRainCommand,
   handleSwapButton,
   handleSwapCommand,
+  handleTesterGiftCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
   handleUseFrameSelectMenu,
@@ -1370,6 +1372,9 @@ export const SLASH_COMMANDS = [
         .setRequired(false)
         .setMaxLength(48)
     ),
+  new SlashCommandBuilder()
+    .setName("tester")
+    .setDescription("Claim your exclusive Advance Christmas Tester frame (Arcane Jinx) & limited title"),
   new SlashCommandBuilder()
     .setName("bio")
     .setDescription("Set a short collector motto (up to 48 characters) displayed on your kprofile")
@@ -4480,6 +4485,7 @@ export type ParsedPrefixCommand =
   | { command: "giveaway"; args: string }
   | { command: "codex"; query: string }
   | { command: "title"; arg: string }
+  | { command: "tester" }
   | { command: "bio"; text: string }
   | { command: "theme"; arg: string }
   | { command: "rain"; arg: string }
@@ -4863,6 +4869,11 @@ export function parsePrefixCommand(
     case "title":
     case "titles":
       return { command: "title", arg: rest.slice(0, 48) };
+    case "tester":
+    case "testergift":
+    case "xmas":
+    case "christmas":
+      return { command: "tester" };
     case "bio":
     case "motto":
       return { command: "bio", text: rest.slice(0, 64) };
@@ -5124,6 +5135,7 @@ export async function handlePrefixMessage(
     targetAvatarUrl?: string | null;
     isAdmin?: boolean;
     isServerBooster?: boolean;
+    isTesterRole?: boolean;
     liveInviteTotals?: ReadonlyMap<string, number> | null;
     resolveDisplayName?: (uid: string) => string;
   } = {}
@@ -5196,6 +5208,13 @@ export async function handlePrefixMessage(
     case "title":
       return handleTitleCommand(db, userId, parsed.arg, {
         isServerBooster: options.isServerBooster,
+        isTesterRole: options.isTesterRole,
+        now: options.now,
+      });
+    case "tester":
+      return handleTesterGiftCommand(db, userId, {
+        isTesterRole: options.isTesterRole,
+        prefix: getEffectiveUserPrefix(db, userId),
         now: options.now,
       });
     case "bio":

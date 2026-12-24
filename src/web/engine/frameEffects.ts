@@ -395,6 +395,15 @@ const FRAME_THEMES: Readonly<Record<FrameId, FrameEffectTheme>> = {
     particleKind: "petal",
     outerGlowColor: "rgba(94, 252, 232, 0.58)",
   },
+  lim_arcane_jinx: {
+    frameId: "lim_arcane_jinx",
+    primaryHex: "#F72585",
+    secondaryHex: "#38BDF8",
+    glowRgb: [247, 37, 133],
+    shimmerRgb: [255, 224, 246],
+    particleKind: "sparkle",
+    outerGlowColor: "rgba(247, 37, 133, 0.64)",
+  },
   exp_celestial_weaver: {
     frameId: "exp_celestial_weaver",
     primaryHex: "#F2D53C",

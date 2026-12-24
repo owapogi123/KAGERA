@@ -241,6 +241,7 @@ import {
   handleSwapButton,
   handleSwapCommand,
   handleTagCommand,
+  handleTesterGiftCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
   handleTradeButton,
@@ -289,6 +290,30 @@ const activeDropContests = new Map<string, { timer: NodeJS.Timeout; lastEditAt: 
 const lastDropMessageEditAt = new Map<string, number>();
 const guildInviteCache = new Map<string, Map<string, CachedInviteInfo>>();
 const memberTelemetrySeenCache = new Map<string, { at: number; locale: string | null }>();
+
+function memberHasTesterRole(
+  member: unknown,
+  guild: { roles?: { cache?: Map<string, { name: string }> } } | null | undefined
+): boolean {
+  if (!member || typeof member !== "object") return false;
+  const roles = (member as { roles?: unknown }).roles;
+  if (!roles) return false;
+  if (typeof roles === "object" && "cache" in roles) {
+    const cache = (roles as { cache?: Map<string, { name: string }> }).cache;
+    if (cache) {
+      for (const role of cache.values()) {
+        if (role.name.trim().toLowerCase() === "tester") return true;
+      }
+    }
+  }
+  if (Array.isArray(roles) && guild?.roles?.cache) {
+    for (const roleId of roles) {
+      const role = guild.roles.cache.get(String(roleId));
+      if (role && role.name.trim().toLowerCase() === "tester") return true;
+    }
+  }
+  return false;
+}
 
 function captureMemberTelemetryThrottled(
   db: ReturnType<typeof getSharedKageraDatabase>,
@@ -698,12 +723,15 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
           "premiumSince" in interaction.member &&
           interaction.member.premiumSince
       );
+      const isTesterRole = Boolean(
+        interaction.inGuild() && memberHasTesterRole(interaction.member, interaction.guild)
+      );
       const result = handleTitleSelectMenu(
         db,
         interaction.user.id,
         interaction.customId,
         selectedVal,
-        { isServerBooster: isBooster }
+        { isServerBooster: isBooster, isTesterRole }
       );
       if (!result.ok) {
         await interaction.reply({
@@ -1797,10 +1825,29 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         "premiumSince" in interaction.member &&
         interaction.member.premiumSince
     );
-    const reply = handleTitleCommand(db, userId, name, { isServerBooster: isBooster });
+    const isTesterRole = Boolean(
+      interaction.inGuild() && memberHasTesterRole(interaction.member, interaction.guild)
+    );
+    const reply = handleTitleCommand(db, userId, name, {
+      isServerBooster: isBooster,
+      isTesterRole,
+    });
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "tester") {
+    const isTesterRole = Boolean(
+      interaction.inGuild() && memberHasTesterRole(interaction.member, interaction.guild)
+    );
+    const reply = handleTesterGiftCommand(db, userId, { isTesterRole, prefix: "/" });
+    await interaction.reply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -3380,6 +3427,9 @@ async function handleMessageCreate(message: Message): Promise<void> {
       message.member?.permissions.has(PermissionFlagsBits.ManageGuild)
   );
   const isServerBooster = Boolean(message.inGuild() && message.member?.premiumSince);
+  const isTesterRole = Boolean(
+    message.inGuild() && memberHasTesterRole(message.member, message.guild)
+  );
   const liveInviteTotals =
     parsed.command === "invites" && message.inGuild()
       ? await fetchLiveInviteTotalsByUser(message.guild)
@@ -3400,6 +3450,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     targetAvatarUrl,
     isAdmin,
     isServerBooster,
+    isTesterRole,
     liveInviteTotals,
     resolveDisplayName,
   });

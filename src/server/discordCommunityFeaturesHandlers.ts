@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { EmbedBuilder } from "discord.js";
 import { renderSingleCardPng } from "../render";
 import { getCharacterById } from "../web/data/characters";
@@ -39,6 +41,7 @@ import {
   PROFILE_THEMES,
   buyOrEquipProfileThemeTx,
   claimCompletedCodexSeriesTx,
+  claimTesterChristmasGiftTx,
   equipUserTitleTx,
   getUserCodexOverview,
   getUserCodexSeriesDetail,
@@ -396,7 +399,7 @@ export function handleTitleCommand(
   db: KageraDatabase,
   userId: string,
   rawArg: string = "",
-  options: { isServerBooster?: boolean; now?: number } = {}
+  options: { isServerBooster?: boolean; isTesterRole?: boolean; now?: number } = {}
 ): DiscordCommandReply {
   const trimmed = rawArg.trim();
   if (trimmed) {
@@ -473,7 +476,7 @@ export function handleTitleSelectMenu(
   actorUserId: string,
   customId: string,
   selectedValue: string,
-  options: { isServerBooster?: boolean; now?: number } = {}
+  options: { isServerBooster?: boolean; isTesterRole?: boolean; now?: number } = {}
 ): DiscordSelectMenuResult {
   const parts = customId.split(":");
   if (parts.length !== 2 || parts[0] !== TITLE_SELECT_PREFIX) {
@@ -499,6 +502,63 @@ export function handleTitleSelectMenu(
   } catch (err) {
     if (err instanceof EconomyError) {
       return { ok: false, ephemeralMessage: err.message };
+    }
+    throw err;
+  }
+}
+
+export function handleTesterGiftCommand(
+  db: KageraDatabase,
+  userId: string,
+  options: { isTesterRole?: boolean; prefix?: string; now?: number } = {}
+): DiscordCommandReply {
+  const p = options.prefix ?? "k";
+  try {
+    const res = claimTesterChristmasGiftTx(db, userId, {
+      isTesterRole: options.isTesterRole,
+      now: options.now,
+    });
+    const frameFilePath = path.resolve(process.cwd(), "public", "frames", "lim_arcane_jinx.png");
+    const hasPreview = fs.existsSync(frameFilePath);
+    const attachment = hasPreview
+      ? { filename: "arcane_jinx_frame.png", buffer: fs.readFileSync(frameFilePath) }
+      : undefined;
+
+    const embed = new EmbedBuilder()
+      .setColor(0xf72585)
+      .setTitle(
+        res.alreadyClaimed
+          ? "✦ Arcane · Jinx — Tester Vault"
+          : "✦ Advance Christmas Gift Claimed"
+      )
+      .setDescription(
+        res.alreadyClaimed
+          ? [
+              `You already claimed your exclusive **Tester** Advance Christmas gift.`,
+              `Frame: **${res.frameName}**`,
+              `Title: **✦ ${res.title}**`,
+              ``,
+              `Equip with \`${p}useframe <code> jinx\` & \`${p}title\`.`,
+            ].join("\n")
+          : [
+              `Thank you for testing **KAGERA** early — here is your unobtainable Advance Christmas reward:`,
+              ``,
+              `**Super Limited Frame:** ${res.frameName}`,
+              `**Limited Title:** ✦ ${res.title}${res.autoEquippedTitle ? " *(equipped)*" : ""}`,
+              ``,
+              `Equip frame: \`${p}useframe <code> jinx\` · Switch title: \`${p}title\``,
+            ].join("\n")
+      )
+      .setFooter({ text: "Tester Exclusive · Never sold in Shop or Relics" });
+
+    if (hasPreview) {
+      embed.setImage("attachment://arcane_jinx_frame.png");
+    }
+
+    return { embed, attachment };
+  } catch (err) {
+    if (err instanceof EconomyError) {
+      return errReply("Tester Exclusive", err.message);
     }
     throw err;
   }

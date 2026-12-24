@@ -457,3 +457,57 @@ test("Smart frame order (kframe/kuseframe), 1-click frame picker dropdown, kswap
 
   db.close();
 });
+
+test("Advance Christmas Tester Exclusive: ktester grants Arcane Jinx frame + Christmas Tester title once, blocks non-testers & excludes from Relics", async () => {
+  const { FRAME_RELICS } = await import("../web/engine/frameGacha");
+  for (const relic of FRAME_RELICS) {
+    assert.equal(
+      relic.pool.some((entry) => entry.frameId === "lim_arcane_jinx"),
+      false,
+      `lim_arcane_jinx must NEVER be in ${relic.id}`
+    );
+  }
+
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const testerUser = "960000000000000001";
+  const regularUser = "960000000000000002";
+
+  // Non-tester is rejected cleanly
+  const denied = await handlePrefixMessage(db, regularUser, "ktester", { isTesterRole: false, now });
+  assert.ok(denied);
+  assert.match(denied.embed.toJSON().title ?? "", /Tester Exclusive/i);
+
+  // Tester role holder claims 1x Arcane Jinx frame + Christmas Tester title
+  const claimed = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now });
+  assert.ok(claimed);
+  assert.match(claimed.embed.toJSON().title ?? "", /Advance Christmas Gift Claimed/i);
+  assert.match(claimed.embed.toJSON().description ?? "", /Arcane · Jinx/);
+  assert.match(claimed.embed.toJSON().description ?? "", /Christmas Tester/);
+  assert.ok(claimed.attachment?.buffer && claimed.attachment.buffer.byteLength > 10_000);
+
+  const countAfterFirst = (
+    db
+      .prepare(`SELECT COUNT(*) AS c FROM cosmetic_instances WHERE owner_id = ? AND preset_id = 'lim_arcane_jinx'`)
+      .get(testerUser) as { c: number }
+  ).c;
+  assert.equal(countAfterFirst, 1);
+
+  // Second claim is idempotent (never duplicates frame!)
+  const second = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now: now + 5000 });
+  assert.ok(second);
+  assert.match(second.embed.toJSON().description ?? "", /already claimed/i);
+  const countAfterSecond = (
+    db
+      .prepare(`SELECT COUNT(*) AS c FROM cosmetic_instances WHERE owner_id = ? AND preset_id = 'lim_arcane_jinx'`)
+      .get(testerUser) as { c: number }
+  ).c;
+  assert.equal(countAfterSecond, 1);
+
+  // Title auto-equipped & visible in ktitle
+  const titleReply = await handlePrefixMessage(db, testerUser, "ktitle", { isTesterRole: true, now: now + 6000 });
+  assert.ok(titleReply);
+  assert.match(titleReply.embed.toJSON().description ?? "", /Christmas Tester/);
+
+  db.close();
+});

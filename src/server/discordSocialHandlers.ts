@@ -2088,6 +2088,8 @@ function getFrameShortKeyword(frameId: FrameId): string {
       return "voidcanvas";
     case "lim_kitsune_iridescent_shrine":
       return "kitsuneshrine";
+    case "lim_arcane_jinx":
+      return "jinx";
     case "exp_celestial_weaver":
       return "celestial";
     case "exp_golden_eclipse_eye":

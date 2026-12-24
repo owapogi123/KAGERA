@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import { CHARACTERS, type CharacterDef } from "../web/data/characters";
+import { getFrameById } from "../web/data/cosmetics";
 import type { KageraDatabase } from "./db";
 import {
   EconomyError,
@@ -243,10 +245,13 @@ export function grantUserTitleInternal(
  * Syncs automatic milestone titles (Collector, Low-Print Hunter, Mint Sovereign,
  * Server Booster, and any existing Weekly Event / Series Codex titles) into `user_titles`.
  */
+export const TESTER_XMAS_TITLE = "Christmas Tester";
+export const TESTER_XMAS_FRAME_ID = "lim_arcane_jinx" as const;
+
 export function syncAndListUserTitlesTx(
   db: KageraDatabase,
   userId: string,
-  options: { isServerBooster?: boolean; now?: number } = {}
+  options: { isServerBooster?: boolean; isTesterRole?: boolean; now?: number } = {}
 ): { activeTitle: string | null; titles: UnlockedTitleEntry[] } {
   const now = options.now ?? Date.now();
 
@@ -306,6 +311,9 @@ export function syncAndListUserTitlesTx(
     if (options.isServerBooster) {
       grantUserTitleInternal(db, userId, "Server Booster", "booster", now);
     }
+    if (options.isTesterRole) {
+      grantUserTitleInternal(db, userId, TESTER_XMAS_TITLE, "tester_xmas_2026", now);
+    }
 
     const rows = db
       .prepare(
@@ -332,7 +340,7 @@ export function equipUserTitleTx(
   db: KageraDatabase,
   userId: string,
   rawQuery: string,
-  options: { isServerBooster?: boolean; now?: number } = {}
+  options: { isServerBooster?: boolean; isTesterRole?: boolean; now?: number } = {}
 ): { activeTitle: string | null } {
   const now = options.now ?? Date.now();
   const synced = syncAndListUserTitlesTx(db, userId, options);
@@ -361,6 +369,86 @@ export function equipUserTitleTx(
 
   db.prepare(`UPDATE users SET event_title = ? WHERE user_id = ?`).run(matched.title, userId);
   return { activeTitle: matched.title };
+}
+
+/**
+ * 1-time Advance Christmas 2026 Tester Exclusive Reward (`ktester` / `/tester`):
+ * Grants the unobtainable Super Limited "Arcane · Jinx [Tester Limited]" frame
+ * and the limited "Christmas Tester" collector title strictly to Discord `tester` role holders.
+ */
+export function claimTesterChristmasGiftTx(
+  db: KageraDatabase,
+  userId: string,
+  options: { isTesterRole?: boolean; now?: number } = {}
+): {
+  alreadyClaimed: boolean;
+  frameId: typeof TESTER_XMAS_FRAME_ID;
+  frameName: string;
+  frameInstanceId: string | null;
+  title: string;
+  autoEquippedTitle: boolean;
+} {
+  const now = options.now ?? Date.now();
+  const frameMeta = getFrameById(TESTER_XMAS_FRAME_ID);
+  const claimKey = `tester_xmas_2026_claim:${userId}`;
+
+  if (!options.isTesterRole) {
+    throw new EconomyError(
+      403,
+      `This Advance Christmas reward is exclusively reserved for members with the **tester** role.`
+    );
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    grantUserTitleInternal(db, userId, TESTER_XMAS_TITLE, "tester_xmas_2026", now);
+
+    const existingClaim = db
+      .prepare(`SELECT value FROM global_meta WHERE key = ?`)
+      .get(claimKey) as { value?: string } | undefined;
+
+    if (existingClaim?.value) {
+      return {
+        alreadyClaimed: true,
+        frameId: TESTER_XMAS_FRAME_ID,
+        frameName: frameMeta.name,
+        frameInstanceId: existingClaim.value,
+        title: TESTER_XMAS_TITLE,
+        autoEquippedTitle: false,
+      };
+    }
+
+    const instanceId = `frm_jinx_${crypto.randomBytes(4).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at)
+       VALUES (?, ?, 'frame', ?, ?)`
+    ).run(instanceId, userId, TESTER_XMAS_FRAME_ID, now);
+
+    db.prepare(
+      `INSERT INTO global_meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(claimKey, instanceId);
+
+    const userRow = db
+      .prepare(`SELECT event_title FROM users WHERE user_id = ?`)
+      .get(userId) as { event_title: string | null } | undefined;
+    let autoEquippedTitle = false;
+    if (!userRow?.event_title) {
+      db.prepare(`UPDATE users SET event_title = ? WHERE user_id = ?`).run(TESTER_XMAS_TITLE, userId);
+      autoEquippedTitle = true;
+    }
+
+    return {
+      alreadyClaimed: false,
+      frameId: TESTER_XMAS_FRAME_ID,
+      frameName: frameMeta.name,
+      frameInstanceId: instanceId,
+      title: TESTER_XMAS_TITLE,
+      autoEquippedTitle,
+    };
+  });
+
+  return tx();
 }
 
 // ===========================================================================
