@@ -460,7 +460,11 @@ test("Smart frame order (kframe/kuseframe), 1-click frame picker dropdown, kswap
 
 test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:00 AM midnight, grants Arcane Jinx frame + Tester title & auto-grants midnight titles", async () => {
   const { FRAME_RELICS } = await import("../web/engine/frameGacha");
-  const { TESTER_XMAS_UNLOCK_AT, grantTesterMidnightTitlesBatchTx } = await import("./codexProfileService");
+  const {
+    TESTER_XMAS_EXPIRES_AT,
+    TESTER_XMAS_UNLOCK_AT,
+    grantTesterMidnightTitlesBatchTx,
+  } = await import("./codexProfileService");
   const { handleWeeklyEventTabButton } = await import("./discordEventValueHandlers");
 
   for (const relic of FRAME_RELICS) {
@@ -534,6 +538,34 @@ test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:0
   const titleReply = await handlePrefixMessage(db, testerUser, "ktitle", { isTesterRole: true, now: atMidnight + 6000 });
   assert.ok(titleReply);
   assert.match(titleReply.embed.toJSON().description ?? "", /\*\*Tester\*\*/);
+
+  // 4. At exact Jan 2, 2027 12:00 AM (UTC+8): unclaimed testers are blocked, button locks & hides from kevent!
+  const lateTester = "960000000000000003";
+  const expiredClaim = await handlePrefixMessage(db, lateTester, "ktester", {
+    isTesterRole: true,
+    now: TESTER_XMAS_EXPIRES_AT,
+  });
+  assert.ok(expiredClaim);
+  assert.match(expiredClaim.embed.toJSON().description ?? "", /expired/i);
+
+  const xmasExpired = await handlePrefixMessage(db, lateTester, "kevent xmas", {
+    now: TESTER_XMAS_EXPIRES_AT,
+  });
+  const expiredBtn = xmasExpired?.buttons?.find((b) => b.customId.endsWith(":claim_xmas"));
+  assert.equal(expiredBtn?.disabled, true);
+  assert.match(expiredBtn?.label ?? "", /Expired/i);
+
+  const evAfterExpiry = await handlePrefixMessage(db, lateTester, "kevent", {
+    now: TESTER_XMAS_EXPIRES_AT,
+  });
+  assert.equal(evAfterExpiry?.buttons?.some((b) => b.label === "🎄"), false);
+
+  // Already-claimed tester still gets clean idempotent status after expiry
+  const alreadyAfterExpiry = await handlePrefixMessage(db, testerUser, "ktester", {
+    isTesterRole: true,
+    now: TESTER_XMAS_EXPIRES_AT + 1000,
+  });
+  assert.match(alreadyAfterExpiry?.embed.toJSON().description ?? "", /already claimed/i);
 
   db.close();
 });

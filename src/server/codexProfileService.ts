@@ -249,6 +249,8 @@ export const TESTER_XMAS_TITLE = "Tester";
 export const TESTER_XMAS_FRAME_ID = "lim_arcane_jinx" as const;
 /** Exact 12:00:00 AM Christmas Midnight (Dec 25, 2026 00:00:00 UTC+8 / PH Time) */
 export const TESTER_XMAS_UNLOCK_AT = Date.UTC(2026, 11, 24, 16, 0, 0);
+/** Exact 12:00:00 AM Jan 2, 2027 (UTC+8 / PH Time) — claim window closes */
+export const TESTER_XMAS_EXPIRES_AT = Date.UTC(2027, 0, 1, 16, 0, 0);
 
 export function hasClaimedTesterChristmasGift(db: KageraDatabase, userId: string): boolean {
   const row = db
@@ -443,6 +445,29 @@ export function claimTesterChristmasGiftTx(
     throw new EconomyError(
       403,
       `The limited **Arcane · Jinx** frame unlocks at **12:00 AM** (<t:${unlockSec}:R>). Come back at midnight! 🎄`
+    );
+  }
+
+  const preExistingClaim = db
+    .prepare(`SELECT value FROM global_meta WHERE key = ?`)
+    .get(claimKey) as { value?: string } | undefined;
+
+  if (preExistingClaim?.value) {
+    return {
+      alreadyClaimed: true,
+      frameId: TESTER_XMAS_FRAME_ID,
+      frameName: frameMeta.name,
+      frameInstanceId: preExistingClaim.value,
+      title: TESTER_XMAS_TITLE,
+      autoEquippedTitle: false,
+    };
+  }
+
+  if (now >= TESTER_XMAS_EXPIRES_AT) {
+    const expireSec = Math.floor(TESTER_XMAS_EXPIRES_AT / 1000);
+    throw new EconomyError(
+      410,
+      `The limited **Arcane · Jinx** Christmas claim expired on **<t:${expireSec}:f>** and can no longer be claimed.`
     );
   }
 

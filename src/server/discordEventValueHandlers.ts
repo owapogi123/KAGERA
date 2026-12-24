@@ -8,6 +8,7 @@ import {
   getCharacterById,
 } from "../web/data/characters";
 import {
+  TESTER_XMAS_EXPIRES_AT,
   TESTER_XMAS_TITLE,
   TESTER_XMAS_UNLOCK_AT,
   hasClaimedTesterChristmasGift,
@@ -339,13 +340,17 @@ function buildWeeklyEventReply(
 ): DiscordCommandReply {
   if (tab === "xmas") {
     const unlocked = now >= TESTER_XMAS_UNLOCK_AT;
+    const expired = now >= TESTER_XMAS_EXPIRES_AT;
     const alreadyClaimed = hasClaimedTesterChristmasGift(db, userId);
     const unlockSec = Math.floor(TESTER_XMAS_UNLOCK_AT / 1000);
+    const expireSec = Math.floor(TESTER_XMAS_EXPIRES_AT / 1000);
     const statusLine = alreadyClaimed
       ? `✓ **Claimed** · Equip with \`kuseframe <code> jinx\` · Title: **✦ ${TESTER_XMAS_TITLE}**`
-      : unlocked
-        ? `✦ **Unlocked Now** · Click below to claim **Arcane · Jinx** & **✦ ${TESTER_XMAS_TITLE}**`
-        : `🔒 Unlocks at **<t:${unlockSec}:t>** (<t:${unlockSec}:R>) · Auto-grants **✦ ${TESTER_XMAS_TITLE}** title at 12:00 AM`;
+      : expired
+        ? `⌛ **Claim Expired** · Closed on **<t:${expireSec}:f>**`
+        : unlocked
+          ? `✦ **Unlocked Now** · Expires **<t:${expireSec}:f>** (<t:${expireSec}:R>)`
+          : `🔒 Unlocks at **<t:${unlockSec}:t>** (<t:${unlockSec}:R>) · Expires **<t:${expireSec}:D>**`;
 
     const frameFilePath = path.resolve(process.cwd(), "public", "frames", "lim_arcane_jinx.png");
     const hasPreview = fs.existsSync(frameFilePath);
@@ -357,7 +362,7 @@ function buildWeeklyEventReply(
       .setColor(0xf72585)
       .setTitle("🎄 Christmas Dedication · Arcane Jinx")
       .setDescription(`${CHRISTMAS_TESTER_MESSAGE}\n\n${statusLine}`)
-      .setFooter({ text: "Tester Role Exclusive · Never sold in Shop or Relics" });
+      .setFooter({ text: "Tester Role Exclusive · Available Dec 25 – Jan 2 · Never sold" });
 
     if (hasPreview) {
       embed.setImage("attachment://arcane_jinx_frame.png");
@@ -390,9 +395,15 @@ function buildWeeklyEventReply(
       },
       {
         customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:claim_xmas`,
-        label: alreadyClaimed ? "✓ Claimed" : unlocked ? "🎄 Claim Jinx Frame" : "🔒 Unlocks 12:00 AM",
-        disabled: alreadyClaimed || !unlocked,
-        style: unlocked && !alreadyClaimed ? "success" : "secondary",
+        label: alreadyClaimed
+          ? "✓ Claimed"
+          : expired
+            ? "⌛ Claim Expired"
+            : unlocked
+              ? "🎄 Claim Jinx Frame"
+              : "🔒 Unlocks 12:00 AM",
+        disabled: alreadyClaimed || !unlocked || expired,
+        style: unlocked && !alreadyClaimed && !expired ? "success" : "secondary",
       },
     ];
 
@@ -504,13 +515,16 @@ function buildWeeklyEventReply(
       disabled: tab === "winners",
       style: tab === "winners" ? "primary" : "secondary",
     },
-    {
+  ];
+
+  if (now < TESTER_XMAS_EXPIRES_AT) {
+    buttons.push({
       customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:xmas`,
       label: "🎄",
       disabled: false,
       style: "secondary",
-    },
-  ];
+    });
+  }
 
   if (isLimitedDec2026Claimable(db, userId, now)) {
     buttons.push({
