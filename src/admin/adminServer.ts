@@ -113,9 +113,77 @@ function requireFounderAuth(req: Request, res: Response, next: NextFunction): vo
   next();
 }
 
+// ---- OAuth 2.0 (Google / Gmail & GitHub) Fail-Closed Founder Allowlist ----
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || "";
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET?.trim() || "";
+const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID?.trim() || "";
+const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET?.trim() || "";
+const ADMIN_PUBLIC_URL = process.env.ADMIN_PUBLIC_URL?.trim().replace(/\/+$/, "") || "";
+
+const ALLOWED_EMAILS = new Set(
+  (process.env.ADMIN_ALLOWED_EMAILS || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+const ALLOWED_GITHUB_USERS = new Set(
+  (process.env.ADMIN_ALLOWED_GITHUB || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+const pendingOAuthStates = new Map<string, { provider: "google" | "github"; expiresAt: number }>();
+
+function resolveBaseOrigin(req: Request): string {
+  if (ADMIN_PUBLIC_URL) return ADMIN_PUBLIC_URL;
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || `127.0.0.1:${ADMIN_PORT}`)
+    .split(",")[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+function createOAuthState(provider: "google" | "github"): string {
+  const now = Date.now();
+  for (const [k, v] of pendingOAuthStates) {
+    if (v.expiresAt < now) pendingOAuthStates.delete(k);
+  }
+  const state = crypto.randomBytes(18).toString("hex");
+  pendingOAuthStates.set(state, { provider, expiresAt: now + 10 * 60 * 1000 });
+  return state;
+}
+
+function consumeOAuthState(state: string, provider: "google" | "github"): boolean {
+  const entry = pendingOAuthStates.get(state);
+  if (!entry) return false;
+  pendingOAuthStates.delete(state);
+  return entry.provider === provider && Date.now() <= entry.expiresAt;
+}
+
+function issueFounderSessionCookie(res: Response): void {
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const token = signSessionToken(expiresAt);
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+  );
+}
+
 // ---- Auth Routes ----
 app.get("/api/admin/session", (req: Request, res: Response) => {
-  res.json({ authenticated: verifySessionToken(req.headers.cookie) });
+  const baseOrigin = resolveBaseOrigin(req);
+  res.json({
+    authenticated: verifySessionToken(req.headers.cookie),
+    oauth: {
+      googleConfigured: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET && ALLOWED_EMAILS.size > 0),
+      githubConfigured: Boolean(
+        GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET && (ALLOWED_GITHUB_USERS.size > 0 || ALLOWED_EMAILS.size > 0)
+      ),
+      googleCallbackUrl: `${baseOrigin}/api/admin/auth/google/callback`,
+      githubCallbackUrl: `${baseOrigin}/api/admin/auth/github/callback`,
+    },
+  });
 });
 
 app.post("/api/admin/login", (req: Request, res: Response) => {
@@ -137,17 +205,139 @@ app.post("/api/admin/login", (req: Request, res: Response) => {
   }
   failedLogins = 0;
   lockedUntil = 0;
-  const expiresAt = now + SESSION_TTL_MS;
-  const token = signSessionToken(expiresAt);
-  res.setHeader(
-    "Set-Cookie",
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
-  );
+  issueFounderSessionCookie(res);
   res.json({ ok: true });
 });
 
+app.get("/api/admin/auth/google", (req: Request, res: Response) => {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET || ALLOWED_EMAILS.size === 0) {
+    res.redirect("/?auth_error=" + encodeURIComponent("Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and ADMIN_ALLOWED_EMAILS in .env first."));
+    return;
+  }
+  const state = createOAuthState("google");
+  const redirectUri = `${resolveBaseOrigin(req)}/api/admin/auth/google/callback`;
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", GOOGLE_CLIENT_ID);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "openid email profile");
+  url.searchParams.set("state", state);
+  url.searchParams.set("prompt", "select_account");
+  res.redirect(url.toString());
+});
+
+app.get("/api/admin/auth/google/callback", async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query.code ?? "");
+    const state = String(req.query.state ?? "");
+    if (!code || !consumeOAuthState(state, "google")) {
+      res.redirect("/?auth_error=" + encodeURIComponent("Google sign-in state expired. Try again."));
+      return;
+    }
+    const redirectUri = `${resolveBaseOrigin(req)}/api/admin/auth/google/callback`;
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }),
+    });
+    const tokenJson = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      res.redirect("/?auth_error=" + encodeURIComponent("Google token exchange failed."));
+      return;
+    }
+    const userRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    const profile = (await userRes.json()) as { email?: string; email_verified?: boolean };
+    const email = (profile.email || "").trim().toLowerCase();
+    if (!profile.email_verified || !email || !ALLOWED_EMAILS.has(email)) {
+      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized Gmail account. Add your email to ADMIN_ALLOWED_EMAILS in .env."));
+      return;
+    }
+    issueFounderSessionCookie(res);
+    res.redirect("/");
+  } catch {
+    res.redirect("/?auth_error=" + encodeURIComponent("Google sign-in failed. Please retry."));
+  }
+});
+
+app.get("/api/admin/auth/github", (req: Request, res: Response) => {
+  if (!GITHUB_CLIENT_ID || !GITHUB_CLIENT_SECRET || (ALLOWED_GITHUB_USERS.size === 0 && ALLOWED_EMAILS.size === 0)) {
+    res.redirect("/?auth_error=" + encodeURIComponent("Configure GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, and ADMIN_ALLOWED_GITHUB in .env first."));
+    return;
+  }
+  const state = createOAuthState("github");
+  const redirectUri = `${resolveBaseOrigin(req)}/api/admin/auth/github/callback`;
+  const url = new URL("https://github.com/login/oauth/authorize");
+  url.searchParams.set("client_id", GITHUB_CLIENT_ID);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("scope", "read:user user:email");
+  url.searchParams.set("state", state);
+  res.redirect(url.toString());
+});
+
+app.get("/api/admin/auth/github/callback", async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query.code ?? "");
+    const state = String(req.query.state ?? "");
+    if (!code || !consumeOAuthState(state, "github")) {
+      res.redirect("/?auth_error=" + encodeURIComponent("GitHub sign-in state expired. Try again."));
+      return;
+    }
+    const redirectUri = `${resolveBaseOrigin(req)}/api/admin/auth/github/callback`;
+    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: GITHUB_CLIENT_ID,
+        client_secret: GITHUB_CLIENT_SECRET,
+        code,
+        redirect_uri: redirectUri,
+      }),
+    });
+    const tokenJson = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      res.redirect("/?auth_error=" + encodeURIComponent("GitHub token exchange failed."));
+      return;
+    }
+    const ghHeaders = {
+      Authorization: `Bearer ${tokenJson.access_token}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "KageraFounderAdmin",
+    };
+    const userRes = await fetch("https://api.github.com/user", { headers: ghHeaders });
+    const ghUser = (await userRes.json()) as { login?: string; email?: string | null };
+    const login = (ghUser.login || "").trim().toLowerCase();
+
+    let authorized = Boolean(login && ALLOWED_GITHUB_USERS.has(login));
+    if (!authorized && ALLOWED_EMAILS.size > 0) {
+      const emailsRes = await fetch("https://api.github.com/user/emails", { headers: ghHeaders });
+      const emails = (await emailsRes.json()) as Array<{ email?: string; verified?: boolean }>;
+      if (Array.isArray(emails)) {
+        authorized = emails.some(
+          (e) => e.verified && e.email && ALLOWED_EMAILS.has(e.email.trim().toLowerCase())
+        );
+      }
+    }
+    if (!authorized) {
+      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized GitHub account. Add your handle to ADMIN_ALLOWED_GITHUB in .env."));
+      return;
+    }
+    issueFounderSessionCookie(res);
+    res.redirect("/");
+  } catch {
+    res.redirect("/?auth_error=" + encodeURIComponent("GitHub sign-in failed. Please retry."));
+  }
+});
+
 app.post("/api/admin/logout", requireFounderAuth, (_req: Request, res: Response) => {
-  res.setHeader("Set-Cookie", `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+  res.setHeader("Set-Cookie", `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
   res.json({ ok: true });
 });
 
@@ -497,7 +687,7 @@ const DASHBOARD_HTML = `<!doctype html>
     padding-bottom: 2px;
   }
 
-  /* Login Overlay */
+  /* Glossy Liquid-Glass Login Gate (Floating over Live 3D Earth!) */
   .login-stage {
     position: fixed;
     inset: 0;
@@ -506,10 +696,322 @@ const DASHBOARD_HTML = `<!doctype html>
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: rgba(3, 5, 8, 0.56);
-    backdrop-filter: blur(10px);
+    background: radial-gradient(circle at 50% 48%, rgba(8, 12, 18, 0.28), rgba(2, 4, 7, 0.72) 75%);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
-  .login-card { width: 100%; max-width: 430px; padding: 30px; animation: fadeUp 0.5s var(--ease) both; }
+  .gloss-login {
+    position: relative;
+    width: 100%;
+    max-width: 392px;
+    padding: 46px 28px 34px;
+    border-radius: 34px;
+    background:
+      linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 26%, rgba(10, 13, 18, 0.68) 62%, rgba(7, 9, 13, 0.84) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(40px) saturate(145%);
+    -webkit-backdrop-filter: blur(40px) saturate(145%);
+    box-shadow:
+      0 34px 80px rgba(0, 0, 0, 0.72),
+      inset 0 1px 0 rgba(255, 255, 255, 0.30),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    animation: fadeUp 0.55s var(--ease) both;
+  }
+  .gloss-login::before {
+    content: "";
+    position: absolute;
+    inset: -30% -20% auto -20%;
+    height: 62%;
+    background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.16), transparent 68%);
+    pointer-events: none;
+  }
+  .gloss-title {
+    margin: 0;
+    text-align: center;
+    font-size: 27px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: #ffffff;
+  }
+  .gloss-sub {
+    text-align: center;
+    font-size: 13px;
+    color: rgba(232, 238, 246, 0.58);
+    margin: 7px 0 30px;
+  }
+  .gloss-input-pill {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 20px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    transition: border-color 0.24s var(--ease), background 0.24s var(--ease), box-shadow 0.24s var(--ease);
+  }
+  .gloss-input-pill:focus-within {
+    background: rgba(255, 255, 255, 0.085);
+    border-color: rgba(53, 212, 153, 0.55);
+    box-shadow: 0 0 0 3px rgba(53, 212, 153, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+  .gloss-input-col { flex: 1; min-width: 0; }
+  .gloss-input-lbl {
+    display: block;
+    font-size: 10px;
+    font-weight: 500;
+    color: rgba(232, 238, 246, 0.52);
+    margin: 0 0 2px;
+    letter-spacing: 0.02em;
+    text-transform: none;
+    font-family: var(--sans);
+  }
+  .gloss-input-pill input {
+    width: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: #ffffff;
+    font-size: 13.5px;
+    font-weight: 500;
+    outline: none;
+    box-shadow: none !important;
+  }
+  .gloss-go-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(135deg, #35d499 0%, #1ea86e 100%);
+    color: #04150d;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-shadow: 0 6px 18px rgba(53, 212, 153, 0.36);
+    transition: transform 0.22s var(--ease), filter 0.22s var(--ease);
+  }
+  .gloss-go-btn:hover { transform: scale(1.06); filter: brightness(1.08); }
+  .gloss-go-btn:active { transform: scale(0.96); }
+  .gloss-or {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 20px 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    color: rgba(232, 238, 246, 0.42);
+  }
+  .gloss-or::before, .gloss-or::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.10);
+  }
+  .gloss-oauth-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 9px 9px 18px;
+    margin-bottom: 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    color: rgba(243, 246, 250, 0.92);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.24s var(--ease), border-color 0.24s var(--ease), transform 0.22s var(--ease);
+  }
+  .gloss-oauth-btn:hover {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.24);
+    transform: translateY(-1px);
+  }
+  .gloss-oauth-left { display: inline-flex; align-items: center; gap: 12px; }
+  .gloss-arrow-orb {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    display: grid;
+    place-items: center;
+    color: rgba(243, 246, 250, 0.78);
+    transition: background 0.22s var(--ease), transform 0.22s var(--ease);
+  }
+  .gloss-oauth-btn:hover .gloss-arrow-orb { background: rgba(255, 255, 255, 0.16); transform: translateX(2px); }
+  .gloss-oauth-hint {
+    display: none;
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: rgba(12, 16, 23, 0.88);
+    border: 1px solid rgba(232, 188, 84, 0.34);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.55;
+    color: rgba(235, 240, 248, 0.85);
+    word-break: break-all;
+  }
+  .gloss-footer {
+    text-align: center;
+    margin-top: 20px;
+    font-size: 11.5px;
+    color: rgba(232, 238, 246, 0.44);
+  }
+  .gloss-footer b { color: rgba(243, 246, 250, 0.82); font-weight: 600; }
+
+  /* Custom Frosted-Glass Dropdowns (Replaces ALL Native OS Select Popups!) */
+  .kselect-native-hidden {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  .kselect { position: relative; width: 100%; }
+  .kselect.pill-scope { width: auto; min-width: 158px; max-width: 224px; }
+  .kselect-trigger {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: rgba(8, 11, 16, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.22s var(--ease), background 0.22s var(--ease), box-shadow 0.22s var(--ease);
+  }
+  .kselect-trigger:hover {
+    background: rgba(16, 20, 28, 0.92);
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+  .kselect.open .kselect-trigger {
+    border-color: rgba(232, 188, 84, 0.62);
+    box-shadow: 0 0 0 3px rgba(232, 188, 84, 0.14);
+  }
+  .kselect.pill-scope .kselect-trigger {
+    padding: 6px 12px 6px 14px;
+    border-radius: 999px;
+    background: rgba(12, 15, 21, 0.88);
+    border-color: rgba(232, 188, 84, 0.36);
+    color: var(--gold);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .kselect-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kselect-chev {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    opacity: 0.72;
+    transition: transform 0.26s var(--ease);
+  }
+  .kselect.open .kselect-chev { transform: rotate(180deg); opacity: 1; }
+  .kselect-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 100%;
+    max-width: 340px;
+    max-height: 256px;
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: 18px;
+    background: rgba(11, 14, 20, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    z-index: 120;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+    pointer-events: none;
+    transition: opacity 0.22s var(--ease), transform 0.26s var(--ease);
+  }
+  .kselect.open .kselect-menu {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .kselect-menu::-webkit-scrollbar { width: 5px; }
+  .kselect-menu::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+  .kselect-opt {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: rgba(238, 242, 248, 0.86);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.16s var(--ease), color 0.16s var(--ease);
+  }
+  .kselect.pill-scope .kselect-opt { font-family: var(--mono); font-size: 11px; }
+  .kselect-opt:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+  .kselect-opt.active {
+    background: rgba(232, 188, 84, 0.14);
+    color: var(--gold);
+    font-weight: 700;
+  }
+  .kselect-check { font-size: 11px; color: var(--gold); flex-shrink: 0; }
+
+  /* Realistic SVG Live Telemetry Animations */
+  @keyframes sonarPulse {
+    0% { transform: scale(0.85); opacity: 0.55; }
+    60% { transform: scale(1.65); opacity: 0.08; }
+    100% { transform: scale(0.85); opacity: 0.55; }
+  }
+  @keyframes sparkDraw {
+    from { stroke-dashoffset: 360; }
+    to { stroke-dashoffset: 0; }
+  }
+  @keyframes dotFrontierGlow {
+    0%, 100% { transform: scale(1); filter: brightness(1); }
+    50% { transform: scale(1.38); filter: brightness(1.45); }
+  }
+  @keyframes barGrow {
+    from { transform: scaleY(0); }
+    to { transform: scaleY(1); }
+  }
+  .spark-path-anim {
+    stroke-dasharray: 360;
+    stroke-dashoffset: 0;
+    animation: sparkDraw 0.9s var(--ease) both;
+  }
+  .orb-sonar {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sonarPulse 2.4s ease-in-out infinite;
+  }
+  .dot-eq i.frontier { animation: dotFrontierGlow 1.9s ease-in-out infinite; }
+  .div-bar-up { transform-box: fill-box; transform-origin: bottom; animation: barGrow 0.65s var(--ease) both; }
+  .div-bar-dn { transform-box: fill-box; transform-origin: top; animation: barGrow 0.65s var(--ease) both; }
   .kagera-emblem {
     display: inline-flex;
     align-items: center;
@@ -875,18 +1377,57 @@ const DASHBOARD_HTML = `<!doctype html>
 </div>
 <div id="globeTip" class="globe-tip"></div>
 
-<!-- LOGIN GATE -->
+<!-- GLOSSY LIQUID-GLASS LOGIN GATE (Floating over Live Photorealistic 3D Earth!) -->
 <div id="loginView" class="login-stage" style="display:none;">
-  <div class="bento glow-crimson login-card">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
-      <div class="kagera-emblem"><span class="kagera-seal">KG</span><span>KAGERA</span></div>
-      <span class="mono" style="font-size:10px;color:var(--jade);display:inline-flex;align-items:center;gap:6px;"><span class="live-dot"></span>${LIVE_CLOUD_MODE ? "WISPBYTE LIVE" : "LOCALHOST"}</span>
+  <div class="gloss-login">
+    <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:22px;">
+      <span class="kagera-seal" style="width:26px;height:26px;font-size:10px;border-radius:8px;">KG</span>
+      <span class="mono" style="font-size:10.5px;letter-spacing:0.14em;color:rgba(243,246,250,0.78);">KAGERA // ${LIVE_CLOUD_MODE ? "LIVE" : "LOCAL"}</span>
     </div>
-    <div style="font-size:19px;font-weight:700;letter-spacing:-0.02em;margin-bottom:6px;">Founder Command Access</div>
-    <p style="font-size:12.5px;color:var(--muted);line-height:1.55;margin:0 0 18px;">Enter your private <code class="mono" style="color:var(--gold);">KAGERA_ADMIN_SECRET</code> to unlock the global member radar, telemetry bento suite, and vault controls.</p>
-    <label>Founder Passphrase</label>
-    <input id="secretInput" type="password" placeholder="Enter KAGERA_ADMIN_SECRET" autocomplete="current-password" />
-    <div class="row" style="margin-top:18px;"><button id="loginBtn" class="btn accent" style="width:100%;padding:12px;">Unlock Command Center</button></div>
+    <h1 class="gloss-title">Welcome back</h1>
+    <div class="gloss-sub">Sign in to Founder Command</div>
+
+    <div class="gloss-input-pill">
+      <div class="gloss-input-col">
+        <label class="gloss-input-lbl" for="secretInput">Founder Passphrase</label>
+        <input id="secretInput" type="password" placeholder="Enter KAGERA_ADMIN_SECRET" autocomplete="current-password" />
+      </div>
+      <button id="loginBtn" class="gloss-go-btn" title="Sign in">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
+      </button>
+    </div>
+
+    <div class="gloss-or">OR</div>
+
+    <button id="googleLoginBtn" type="button" class="gloss-oauth-btn">
+      <span class="gloss-oauth-left">
+        <svg width="18" height="18" viewBox="0 0 24 24">
+          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.76 2.91c2.2-2.02 3.66-5 3.66-8.73z"/>
+          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/>
+          <path fill="#34A853" d="M12 23c3.24 0 5.95-1.08 7.93-2.91l-3.76-2.91c-1.08.72-2.45 1.16-4.17 1.16-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+        </svg>
+        <span>Continue with Google</span>
+      </span>
+      <span class="gloss-arrow-orb">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
+      </span>
+    </button>
+
+    <button id="githubLoginBtn" type="button" class="gloss-oauth-btn" style="margin-bottom:0;">
+      <span class="gloss-oauth-left">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="#ffffff">
+          <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.08 11.08 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+        </svg>
+        <span>Continue with GitHub</span>
+      </span>
+      <span class="gloss-arrow-orb">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
+      </span>
+    </button>
+
+    <div id="oauthSetupHint" class="gloss-oauth-hint"></div>
+    <div class="gloss-footer">Secured by <b>Founder Allowlist</b> · Zero Discord Exposure</div>
   </div>
 </div>
 
@@ -1417,18 +1958,66 @@ function renderDotMatrix(text, dotSize) {
   return '<svg width="' + w.toFixed(1) + '" height="' + h.toFixed(1) + '" viewBox="0 0 ' + w.toFixed(1) + ' ' + h.toFixed(1) + '" style="display:block;overflow:visible;">' + circles + "</svg>";
 }
 
-function renderSparkCurveSvg(values, color, glowColor) {
-  const W = 136, H = 48;
+/* =========================================================================
+   REALISTIC LIVE SQL-DRIVEN HARDWARE ANIMATIONS (Counters, Waveforms, Arcs)
+   ========================================================================= */
+const dotCounterState = new Map();
+function animateDotCounter(elId, targetNum, dotSize, opts) {
+  const el = $(elId);
+  if (!el) return;
+  const decimals = opts && opts.decimals ? opts.decimals : 0;
+  const target = Number.isFinite(targetNum) ? targetNum : 0;
+  const prev = dotCounterState.get(elId);
+  if (prev && prev.target === target && prev.rendered) return;
+  if (prev && prev.raf) cancelAnimationFrame(prev.raf);
+
+  const startVal = prev ? prev.current : Math.max(0, target * 0.45);
+  const startTime = performance.now();
+  const duration = 680;
+  const state = { current: startVal, target, rendered: false, raf: 0 };
+  dotCounterState.set(elId, state);
+
+  function fmt(v) {
+    return decimals > 0 ? v.toFixed(decimals) : fmtNum(Math.round(v));
+  }
+  function step(now) {
+    const t = Math.min(1, (now - startTime) / duration);
+    const ease = 1 - Math.pow(1 - t, 3);
+    state.current = startVal + (target - startVal) * ease;
+    el.innerHTML = renderDotMatrix(fmt(state.current), dotSize);
+    if (t < 1) {
+      state.raf = requestAnimationFrame(step);
+    } else {
+      state.current = target;
+      state.rendered = true;
+      el.innerHTML = renderDotMatrix(fmt(target), dotSize);
+    }
+  }
+  state.raf = requestAnimationFrame(step);
+}
+
+const sparkCache = new Map();
+function updateSparkCurve(containerId, values, color, glowColor) {
+  const el = $(containerId);
+  if (!el) return;
   const raw = Array.isArray(values) ? values.filter((v) => typeof v === "number" && Number.isFinite(v)) : [];
-  // Honest flat real baseline when fewer than 2 live samples exist yet (ZERO invented numbers!)
+  const sig = raw.join(",") + "|" + color;
+  if (sparkCache.get(containerId) === sig) return;
+  sparkCache.set(containerId, sig);
+
+  // Measure actual container aspect ratio so glowing orb is ALWAYS a 100% perfect circle (never oval!)
+  const rect = el.getBoundingClientRect();
+  const W = Math.max(120, Math.round(rect.width || 168));
+  const H = Math.max(44, Math.round(rect.height || 52));
   const pts = raw.length >= 2 ? raw : raw.length === 1 ? [raw[0], raw[0]] : [0, 0];
   const maxV = Math.max(...pts);
   const minV = Math.min(...pts);
   const flat = maxV === minV;
   const span = Math.max(0.0001, maxV - minV);
+  const padX = 12, padY = 12;
   const coords = pts.map((v, i) => [
-    8 + (i / Math.max(1, pts.length - 1)) * (W - 22),
-    flat ? H * 0.56 : H - 10 - ((v - minV) / span) * (H - 22),
+    padX + (i / Math.max(1, pts.length - 1)) * (W - padX * 2 - 4),
+    flat ? H * 0.56 : H - padY - ((v - minV) / span) * (H - padY * 2),
   ]);
   let d = "M" + coords[0][0].toFixed(1) + "," + coords[0][1].toFixed(1);
   for (let i = 1; i < coords.length; i++) {
@@ -1438,29 +2027,62 @@ function renderSparkCurveSvg(values, color, glowColor) {
     d += " C" + mx.toFixed(1) + "," + py.toFixed(1) + " " + mx.toFixed(1) + "," + cy.toFixed(1) + " " + cx.toFixed(1) + "," + cy.toFixed(1);
   }
   const last = coords[coords.length - 1];
-  const gid = "sg_" + Math.random().toString(36).slice(2, 7);
-  return '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
-    '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="' + color + '" stop-opacity="0.14"/><stop offset="100%" stop-color="' + color + '" stop-opacity="1"/></linearGradient></defs>' +
-    '<path d="' + d + '" fill="none" stroke="url(#' + gid + ')" stroke-width="3.2" stroke-linecap="round"/>' +
-    '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="8" fill="' + glowColor + '" opacity="0.28"/>' +
-    '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.4" fill="#ffffff"/>' +
-  '</svg>';
+  const uid = containerId + "_" + Math.random().toString(36).slice(2, 6);
+  el.innerHTML =
+    '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '">' +
+      '<defs>' +
+        '<linearGradient id="g_' + uid + '" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="' + W + '" y2="0">' +
+          '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.14"/>' +
+          '<stop offset="100%" stop-color="' + color + '" stop-opacity="1"/>' +
+        '</linearGradient>' +
+      '</defs>' +
+      '<path id="p_' + uid + '" class="spark-path-anim" d="' + d + '" fill="none" stroke="url(#g_' + uid + ')" stroke-width="3" stroke-linecap="round"/>' +
+      '<circle r="2.2" fill="#ffffff" opacity="0.72">' +
+        '<animateMotion dur="3.4s" repeatCount="indefinite" keySplines="0.4 0 0.2 1" calcMode="spline"><mpath href="#p_' + uid + '"/></animateMotion>' +
+      '</circle>' +
+      '<circle class="orb-sonar" cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="8.5" fill="' + glowColor + '"/>' +
+      '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.6" fill="#ffffff"/>' +
+    '</svg>';
 }
 
-function renderRadialArcSvg(pct, color) {
-  const p = Math.max(0.02, Math.min(0.98, Number.isFinite(pct) ? pct : 0));
+const arcSpringState = new Map();
+function updateAnimatedArc(containerId, targetPct, color) {
+  const el = $(containerId);
+  if (!el) return;
+  const target = Math.max(0.02, Math.min(0.98, Number.isFinite(targetPct) ? targetPct : 0));
+  const prev = arcSpringState.get(containerId);
+  if (prev && Math.abs(prev.target - target) < 0.004 && prev.settled) return;
+  if (prev && prev.raf) cancelAnimationFrame(prev.raf);
+
+  const state = { current: prev ? prev.current : 0.02, target, settled: false, raf: 0 };
+  arcSpringState.set(containerId, state);
+
   const W = 180, H = 58, cx = 90, cy = 88, r = 74;
   const startA = Math.PI * 1.15;
   const endA = Math.PI * 1.85;
-  const curA = startA + (endA - startA) * p;
   const pt = (a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
-  const s = pt(startA), e = pt(endA), c = pt(curA);
-  return '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '">' +
-    '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + e[0].toFixed(1) + ',' + e[1].toFixed(1) + '" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="5.5" stroke-linecap="round"/>' +
-    '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + c[0].toFixed(1) + ',' + c[1].toFixed(1) + '" fill="none" stroke="' + color + '" stroke-width="5.8" stroke-linecap="round"/>' +
-    '<circle cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="10" fill="' + color + '" opacity="0.34"/>' +
-    '<circle cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="4" fill="#ffffff"/>' +
-  '</svg>';
+  const s = pt(startA), e = pt(endA);
+
+  function drawFrame() {
+    state.current += (state.target - state.current) * 0.14;
+    if (Math.abs(state.target - state.current) < 0.002) {
+      state.current = state.target;
+      state.settled = true;
+    }
+    const curA = startA + (endA - startA) * state.current;
+    const c = pt(curA);
+    el.innerHTML =
+      '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '">' +
+        '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + e[0].toFixed(1) + ',' + e[1].toFixed(1) + '" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="5.5" stroke-linecap="round"/>' +
+        '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + c[0].toFixed(1) + ',' + c[1].toFixed(1) + '" fill="none" stroke="' + color + '" stroke-width="5.8" stroke-linecap="round"/>' +
+        '<circle class="orb-sonar" cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="9.5" fill="' + color + '"/>' +
+        '<circle cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="4" fill="#ffffff"/>' +
+      '</svg>';
+    if (!state.settled) {
+      state.raf = requestAnimationFrame(drawFrame);
+    }
+  }
+  state.raf = requestAnimationFrame(drawFrame);
 }
 
 function renderDotEqualizer(containerId, ratio, count, activeColor) {
@@ -1471,11 +2093,98 @@ function renderDotEqualizer(containerId, ratio, count, activeColor) {
   let html = "";
   for (let i = 0; i < count; i++) {
     const on = i < lit;
+    const isFrontier = on && i === lit - 1;
     const col = on ? (i > count * 0.72 ? "#e8bc54" : activeColor) : "rgba(255,255,255,0.12)";
     const op = on ? (0.45 + 0.55 * (i / Math.max(1, lit - 1))).toFixed(2) : "1";
-    html += '<i style="background:' + col + ';opacity:' + op + ';box-shadow:' + (on ? "0 0 8px " + col : "none") + ';"></i>';
+    html += '<i class="' + (isFrontier ? "frontier" : "") + '" style="background:' + col + ';opacity:' + op + ';box-shadow:' + (on ? "0 0 8px " + col : "none") + ';transition-delay:' + (i * 18) + 'ms;"></i>';
   }
   el.innerHTML = html;
+}
+
+/* =========================================================================
+   CUSTOM TACTILE FROSTED-GLASS DROPDOWNS (Zero Native OS Select Popups!)
+   ========================================================================= */
+const customSelectRegistry = new Map();
+function closeAllCustomSelects(exceptWrap) {
+  customSelectRegistry.forEach((entry) => {
+    if (entry.wrap !== exceptWrap) entry.wrap.classList.remove("open");
+  });
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".kselect")) closeAllCustomSelects(null);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeAllCustomSelects(null);
+});
+
+function syncCustomSelect(selectEl) {
+  if (!selectEl) return;
+  let entry = customSelectRegistry.get(selectEl);
+  if (!entry) {
+    const isScope = selectEl.id === "guildScopeSelect";
+    const wrap = document.createElement("div");
+    wrap.className = "kselect" + (isScope ? " pill-scope" : "");
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "kselect-trigger";
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "kselect-label";
+    trigger.appendChild(labelSpan);
+    trigger.insertAdjacentHTML(
+      "beforeend",
+      '<svg class="kselect-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'
+    );
+    const menu = document.createElement("div");
+    menu.className = "kselect-menu";
+
+    selectEl.parentNode.insertBefore(wrap, selectEl);
+    wrap.appendChild(selectEl);
+    wrap.appendChild(trigger);
+    wrap.appendChild(menu);
+    selectEl.classList.add("kselect-native-hidden");
+
+    trigger.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const willOpen = !wrap.classList.contains("open");
+      closeAllCustomSelects(wrap);
+      wrap.classList.toggle("open", willOpen);
+    });
+
+    entry = { wrap, trigger, labelSpan, menu };
+    customSelectRegistry.set(selectEl, entry);
+  }
+
+  const opts = Array.from(selectEl.options);
+  const activeOpt = opts.find((o) => o.value === selectEl.value) || opts[0];
+  entry.labelSpan.textContent = activeOpt ? activeOpt.textContent : "Select...";
+  entry.menu.innerHTML = opts
+    .map((o) => {
+      const isAct = o.value === selectEl.value;
+      return (
+        '<button type="button" class="kselect-opt' + (isAct ? " active" : "") + '" data-val="' + esc(o.value) + '">' +
+          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(o.textContent) + '</span>' +
+          (isAct ? '<span class="kselect-check">✓</span>' : "") +
+        "</button>"
+      );
+    })
+    .join("");
+
+  entry.menu.querySelectorAll(".kselect-opt").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nextVal = btn.dataset.val;
+      entry.wrap.classList.remove("open");
+      if (selectEl.value !== nextVal) {
+        selectEl.value = nextVal;
+        syncCustomSelect(selectEl);
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+  });
+}
+
+function upgradeAllSelects() {
+  document.querySelectorAll("select").forEach((s) => syncCustomSelect(s));
 }
 
 function renderPrecisionDial(containerId, numStr, color) {
@@ -1511,6 +2220,11 @@ function switchTab(tabName) {
     v.classList.toggle("active", v.id === "tab-" + tabName);
   });
   $("earthViewport").classList.toggle("dimmed", tabName !== "command");
+  // Re-measure sparklines & replay spring sweep cleanly on the newly visible tab!
+  requestAnimationFrame(() => {
+    sparkCache.clear();
+    if (lastTelemetry) refreshTelemetry();
+  });
 }
 window.switchTab = switchTab;
 document.querySelectorAll(".nav-btn").forEach((b) => {
@@ -2059,8 +2773,8 @@ function renderDivergingChart(series) {
     const cx = x + barW / 2;
     const upH = s.drops > 0 ? Math.max(5, (s.drops / maxUp) * 62) : 2;
     const dnH = s.joins > 0 ? Math.max(5, (s.joins / maxDn) * 40) : 2;
-    bars += '<rect x="' + x.toFixed(1) + '" y="' + (midY - upH).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + upH.toFixed(1) + '" fill="#df6b24" rx="3"/>';
-    bars += '<rect x="' + x.toFixed(1) + '" y="' + (midY + 2).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + dnH.toFixed(1) + '" fill="#35d499" rx="3"/>';
+    bars += '<rect class="div-bar-up" style="animation-delay:' + (i * 38) + 'ms" x="' + x.toFixed(1) + '" y="' + (midY - upH).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + upH.toFixed(1) + '" fill="#df6b24" rx="3"/>';
+    bars += '<rect class="div-bar-dn" style="animation-delay:' + (i * 38) + 'ms" x="' + x.toFixed(1) + '" y="' + (midY + 2).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + dnH.toFixed(1) + '" fill="#35d499" rx="3"/>';
     if (s.drops > 0) bars += '<text x="' + cx.toFixed(1) + '" y="' + (midY - upH - 4).toFixed(1) + '" text-anchor="middle" fill="#f3a877" font-size="8.5" font-family="monospace">' + s.drops + '</text>';
     if (s.joins > 0) bars += '<text x="' + cx.toFixed(1) + '" y="' + (midY + dnH + 10).toFixed(1) + '" text-anchor="middle" fill="#7be8be" font-size="8.5" font-family="monospace">' + s.joins + '</text>';
     bars += '<text x="' + cx.toFixed(1) + '" y="146" text-anchor="middle" fill="#7f8ea3" font-size="8.5" font-family="monospace">' + esc(s.day) + '</text>';
@@ -2104,8 +2818,9 @@ let guildDropdownSignature = "";
 function syncGuildDropdown(guilds, totalGlobal) {
   const sel = $("guildScopeSelect");
   if (!sel || !Array.isArray(guilds)) return;
-  // Auto-fall back to "all" if primary guild isn't in the connected guilds list (e.g. local dev)
-  if (guilds.length > 0 && selectedGuildId !== "all" && !guilds.some((g) => g.id === selectedGuildId)) {
+  if (guilds.length === 0) {
+    selectedGuildId = "all";
+  } else if (selectedGuildId !== "all" && !guilds.some((g) => g.id === selectedGuildId)) {
     selectedGuildId = guilds[0].id;
   }
   const sig = guilds.map((g) => g.id + ":" + g.humanCount).join("|") + "|" + totalGlobal;
@@ -2116,6 +2831,7 @@ function syncGuildDropdown(guilds, totalGlobal) {
       '<option value="all">All Servers (' + fmtNum(totalGlobal) + ')</option>';
   }
   sel.value = selectedGuildId;
+  syncCustomSelect(sel);
 
   const tbody = $("connectedGuildsBody");
   if (tbody) {
@@ -2134,7 +2850,10 @@ function syncGuildDropdown(guilds, totalGlobal) {
       b.addEventListener("click", () => {
         selectedGuildId = b.dataset.gid;
         knownMemberIds = null;
-        if ($("guildScopeSelect")) $("guildScopeSelect").value = selectedGuildId;
+        if ($("guildScopeSelect")) {
+          $("guildScopeSelect").value = selectedGuildId;
+          syncCustomSelect($("guildScopeSelect"));
+        }
         Promise.all([refreshTelemetry(), refreshGlobeAndPlayers(false)]);
       });
     });
@@ -2174,16 +2893,16 @@ async function refreshTelemetry() {
     $("topRam").textContent = h.rssMb + "/" + h.memLimitMb + "M";
     $("topUptime").textContent = fmtUptime(h.uptimeMs);
 
-    // Tab 1: Exact real Discord Server Members + Real SQLite Cards Minted
+    // Tab 1: Animated Real Discord Server Members + Real SQLite Cards Minted
     const liveServerMembers = h.memberCount > 0 ? h.memberCount : Math.max(e.totalMembersTracked, e.totalUsers);
-    $("dotMembers").innerHTML = renderDotMatrix(fmtNum(liveServerMembers), 2.5);
-    $("dotCards").innerHTML = renderDotMatrix(fmtNum(e.totalCards), 2.5);
-    $("dotGold").innerHTML = renderDotMatrix(fmtNum(e.totalGold), 3.1);
+    animateDotCounter("dotMembers", liveServerMembers, 2.5);
+    animateDotCounter("dotCards", e.totalCards, 2.5);
+    animateDotCounter("dotGold", e.totalGold, 3.1);
 
     const joinVals = series.map((s) => s.joins);
-    $("cmdSparkMembers").innerHTML = renderSparkCurveSvg(joinVals, "#e85d75", "#d92638");
+    updateSparkCurve("cmdSparkMembers", joinVals, "#e85d75", "#d92638");
     const highRatio = e.totalCards > 0 ? ((stars["5"] || 0) + (stars["4"] || 0)) / e.totalCards : 0;
-    $("cmdArcCards").innerHTML = renderRadialArcSvg(highRatio, "#35d499");
+    updateAnimatedArc("cmdArcCards", highRatio, "#35d499");
 
     renderHorizontalBars("starBarsBox", [
       { label: "5★ Mint", value: stars["5"] || 0, color: "#e8bc54" },
@@ -2195,31 +2914,32 @@ async function refreshTelemetry() {
     renderDotEqualizer("cmdDotEq", e.totalCards > 0 ? Math.min(1, e.totalCards / 1000) : 0, 22, "#35d499");
 
     const flowTotal = series.reduce((a, s) => a + s.drops + s.joins, 0);
-    $("dotFlow").innerHTML = renderDotMatrix(fmtNum(flowTotal), 2.0);
+    animateDotCounter("dotFlow", flowTotal, 2.0);
     renderDivergingChart(series);
 
-    // Tab 2: Players Asymmetric Bento KPIs (100% Real Discord & SQLite)
-    $("plDotMembers").innerHTML = renderDotMatrix(fmtNum(liveServerMembers), 3.0);
-    $("plSparkMembers").innerHTML = renderSparkCurveSvg(joinVals, "#e85d75", "#d92638");
+    // Tab 2: Players Asymmetric Bento KPIs (Animated Real SQLite & Discord)
+    animateDotCounter("plDotMembers", liveServerMembers, 3.0);
+    updateSparkCurve("plSparkMembers", joinVals, "#e85d75", "#d92638");
     const activeCol = e.activeCollectors || 0;
-    $("plDotCollectors").innerHTML = renderDotMatrix(fmtNum(activeCol), 3.0);
-    $("plArcCollectors").innerHTML = renderRadialArcSvg(liveServerMembers > 0 ? activeCol / liveServerMembers : 0, "#35d499");
-    $("plDotGold").innerHTML = renderDotMatrix(fmtNum(e.totalGold), 3.8);
+    animateDotCounter("plDotCollectors", activeCol, 3.0);
+    updateAnimatedArc("plArcCollectors", liveServerMembers > 0 ? activeCol / liveServerMembers : 0, "#35d499");
+    animateDotCounter("plDotGold", e.totalGold, 3.8);
     renderDotEqualizer("plDotEq", e.totalTickets > 0 ? Math.min(1, e.totalTickets / 1000) : 0, 28, "#e8bc54");
 
-    // Tab 4: Server & Audit Asymmetric 6-Tile Tactile Bento (100% Real Host Telemetry)
+    // Tab 4: Server & Audit Asymmetric 6-Tile Tactile Bento (Animated Real Host Telemetry)
     $("srvStatusBadge").textContent = (h.online ? "Bot Online · " : "Admin Local · ") + String(h.hostNode || "Wispbyte");
     $("srvHostMeta").textContent = "Node: " + String(h.hostNode || "HOST") + " · Guilds: " + h.guildCount + " · Roster: " + fmtNum(e.rosterSize);
-    $("srvDotCpu").innerHTML = renderDotMatrix(h.cpuPct.toFixed(1), 3.0);
-    $("srvSparkCpu").innerHTML = renderSparkCurveSvg(cpuSeries, "#e85d75", "#d92638");
+    animateDotCounter("srvDotCpu", h.cpuPct, 3.0, { decimals: 1 });
+    updateSparkCurve("srvSparkCpu", cpuSeries, "#e85d75", "#d92638");
     $("srvRamSub").textContent = "of " + h.memLimitMb + " MB";
-    $("srvDotRam").innerHTML = renderDotMatrix(String(h.rssMb), 3.0);
-    $("srvArcRam").innerHTML = renderRadialArcSvg(h.rssMb / Math.max(1, h.memLimitMb), "#35d499");
+    animateDotCounter("srvDotRam", h.rssMb, 3.0);
+    updateAnimatedArc("srvArcRam", h.rssMb / Math.max(1, h.memLimitMb), "#35d499");
     $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(h.uptimeMs), 3.8);
-    $("srvDotDb").innerHTML = renderDotMatrix(h.dbSizeKb.toFixed(1), 3.6);
+    animateDotCounter("srvDotDb", h.dbSizeKb, 3.6, { decimals: 1 });
     renderDotEqualizer("srvDbEq", Math.min(1, h.dbSizeKb / 2048), 28, "#35d499");
-    $("srvDotPing").innerHTML = renderDotMatrix(h.pingMs != null ? String(h.pingMs) : "--", 2.8);
-    $("srvSparkPing").innerHTML = renderSparkCurveSvg(pingSeries, "#35d499", "#35d499");
+    if (h.pingMs != null) animateDotCounter("srvDotPing", h.pingMs, 2.8);
+    else $("srvDotPing").innerHTML = renderDotMatrix("--", 2.8);
+    updateSparkCurve("srvSparkPing", pingSeries, "#35d499", "#35d499");
     const activeTotal = (e.activeAuctions || 0) + (e.activeBounties || 0) + (e.activeGiveaways || 0) + (e.activeMarket || 0);
     renderPrecisionDial("srvDialEcon", String(activeTotal), "#9fb852");
     $("srvEconSub").textContent = (e.activeAuctions || 0) + " Auctions · " + (e.activeBounties || 0) + " Bounties · " + (e.activeGiveaways || 0) + " GW";
@@ -2342,11 +3062,13 @@ async function loadCharacters(q) {
   $("charSelect").innerHTML = (data.characters || [])
     .map((c) => '<option value="' + esc(c.id) + '">' + esc(c.name) + ' — ' + esc(c.series) + '</option>')
     .join("");
+  syncCustomSelect($("charSelect"));
 }
 function populateCosmeticPresets() {
   if (!catalog) return;
   const list = $("cosType").value === "aura" ? catalog.auras : catalog.frames;
   $("cosPreset").innerHTML = list.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.name) + '</option>').join("");
+  syncCustomSelect($("cosPreset"));
 }
 
 function updateLiveClock() {
@@ -2371,6 +3093,7 @@ async function bootApp() {
   catalog = await api("/api/admin/catalog");
   $("itemSlug").innerHTML = catalog.items.map((i) => '<option value="' + esc(i.slug) + '">' + esc(i.name) + ' (' + esc(i.slug) + ')</option>').join("");
   populateCosmeticPresets();
+  upgradeAllSelects();
   updateLiveClock();
   await Promise.all([loadCharacters(""), refreshTelemetry(), refreshGlobeAndPlayers(), refreshAudit()]);
 
@@ -2412,7 +3135,10 @@ $("scopeAllBtn").onclick = () => {
   selectedGuildId = "all";
   knownMemberIds = null;
   selectedMemberId = null;
-  if ($("guildScopeSelect")) $("guildScopeSelect").value = "all";
+  if ($("guildScopeSelect")) {
+    $("guildScopeSelect").value = "all";
+    syncCustomSelect($("guildScopeSelect"));
+  }
   Promise.all([refreshTelemetry(), refreshGlobeAndPlayers(false)]);
 };
 $("playerRefreshBtn").onclick = () => refreshGlobeAndPlayers();
@@ -2497,13 +3223,39 @@ $("backupNowBtn").onclick = async () => {
 };
 $("refreshSrvBtn").onclick = () => Promise.all([refreshTelemetry(), refreshAudit()]);
 
+let oauthInfo = { googleConfigured: false, githubConfigured: false, googleCallbackUrl: "", githubCallbackUrl: "" };
+$("googleLoginBtn").onclick = () => {
+  if (oauthInfo.googleConfigured) {
+    location.href = "/api/admin/auth/google";
+    return;
+  }
+  const h = $("oauthSetupHint");
+  h.innerHTML = '<b style="color:var(--gold);">Enable Google (Gmail) Sign-In in .env:</b><br/>GOOGLE_CLIENT_ID=...<br/>GOOGLE_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_EMAILS=you@gmail.com<br/><span style="color:var(--muted);">Redirect URI: ' + esc(oauthInfo.googleCallbackUrl) + '</span>';
+  h.style.display = "block";
+};
+$("githubLoginBtn").onclick = () => {
+  if (oauthInfo.githubConfigured) {
+    location.href = "/api/admin/auth/github";
+    return;
+  }
+  const h = $("oauthSetupHint");
+  h.innerHTML = '<b style="color:var(--gold);">Enable GitHub Sign-In in .env:</b><br/>GITHUB_CLIENT_ID=...<br/>GITHUB_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_GITHUB=your_github_username<br/><span style="color:var(--muted);">Callback URL: ' + esc(oauthInfo.githubCallbackUrl) + '</span>';
+  h.style.display = "block";
+};
+
 initWebGLEarth();
 resizeEarthStage();
 requestAnimationFrame(renderSpaceAndEarth);
 
 (async () => {
   try {
+    const authErr = new URLSearchParams(location.search).get("auth_error");
+    if (authErr) {
+      showToast(authErr, true);
+      history.replaceState({}, "", "/");
+    }
     const s = await api("/api/admin/session");
+    if (s.oauth) oauthInfo = s.oauth;
     if (s.authenticated) await bootApp();
     else $("loginView").style.display = "flex";
   } catch {
