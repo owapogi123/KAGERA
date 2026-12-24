@@ -512,7 +512,7 @@ app.post("/api/admin/backup", requireFounderAuth, async (_req: Request, res: Res
   }
 });
 
-// ---- KAGERA Tactile Hardware Bento + WebGL Photorealistic 3D Earth Command Console ----
+// ---- KAGERA Monochrome Liquid-Glass Hardware Console + WebGL Photorealistic 3D Earth ----
 const DASHBOARD_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -521,20 +521,19 @@ const DASHBOARD_HTML = `<!doctype html>
 <title>KAGERA · Founder Command</title>
 <style>
   :root {
-    --void: #030406;
-    --card-core: rgba(9, 11, 14, 0.84);
-    --line: rgba(255, 255, 255, 0.09);
-    --line-hi: rgba(255, 255, 255, 0.17);
-    --text: #f3f5f8;
-    --muted: #8b95a5;
-    --crimson: #d92638;
-    --amber: #df6b24;
+    --void: #050507;
+    --glass: rgba(18, 18, 20, 0.72);
+    --glass-hi: rgba(255, 255, 255, 0.065);
+    --line: rgba(255, 255, 255, 0.11);
+    --line-soft: rgba(255, 255, 255, 0.07);
+    --line-hi: rgba(255, 255, 255, 0.22);
+    --text: #f5f5f7;
+    --muted: rgba(255, 255, 255, 0.46);
+    --dim: rgba(255, 255, 255, 0.28);
     --gold: #e8bc54;
-    --jade: #35d499;
-    --pine: #1e9e68;
-    --olive: #9fb852;
-    --mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-    --sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --danger: #e56b73;
+    --mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, monospace;
+    --sans: 'Inter', -apple-system, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
   * { box-sizing: border-box; }
@@ -547,6 +546,7 @@ const DASHBOARD_HTML = `<!doctype html>
     font-family: var(--sans);
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
@@ -555,12 +555,12 @@ const DASHBOARD_HTML = `<!doctype html>
     position: fixed;
     inset: 0;
     z-index: 0;
-    background: radial-gradient(ellipse 68% 72% at 50% 52%, #131b26 0%, #070a0f 58%, #020305 100%);
+    background: radial-gradient(ellipse 72% 72% at 50% 52%, #151a22 0%, #090b0f 56%, #040406 100%);
     transition: opacity 0.5s var(--ease), filter 0.5s var(--ease);
   }
   .earth-viewport.dimmed {
-    opacity: 0.16;
-    filter: saturate(0.55) blur(4px);
+    opacity: 0.24;
+    filter: saturate(0.45) blur(10px);
   }
   #spaceCanvas, #earthWebGL, #earthOverlay {
     position: absolute;
@@ -573,118 +573,124 @@ const DASHBOARD_HTML = `<!doctype html>
   #earthOverlay:active { cursor: grabbing; }
 
   /* =========================================================================
-     KAGERA TACTILE HARDWARE BENTO CARDS (Soft Ambient Edge Glows · 26px Radius)
+     ACHROMATIC LIQUID-GLASS HARDWARE TILES (Zero Colored Glows · Zero AI Slop)
      ========================================================================= */
   .bento {
     position: relative;
     border-radius: 26px;
-    background: var(--card-core);
+    background:
+      linear-gradient(168deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.016) 28%, rgba(15, 15, 17, 0.72) 66%, rgba(11, 11, 13, 0.80) 100%);
     border: 1px solid var(--line);
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
+    backdrop-filter: blur(28px) saturate(145%);
+    -webkit-backdrop-filter: blur(28px) saturate(145%);
     overflow: hidden;
     box-shadow:
-      0 22px 54px rgba(0, 0, 0, 0.58),
-      inset 0 1px 0 rgba(255, 255, 255, 0.10);
-    transition: transform 0.35s var(--ease), border-color 0.3s var(--ease), box-shadow 0.35s var(--ease);
+      0 22px 48px rgba(0, 0, 0, 0.46),
+      inset 0 1px 0 rgba(255, 255, 255, 0.17),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+    transition: transform 0.34s var(--ease), border-color 0.26s var(--ease), box-shadow 0.34s var(--ease);
+  }
+  .bento::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 46%;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, transparent 100%);
+    pointer-events: none;
   }
   .bento:hover {
     border-color: rgba(255, 255, 255, 0.18);
   }
+  .bento.interactive { cursor: pointer; }
   .bento.interactive:hover {
     transform: translateY(-2px);
-    box-shadow: 0 28px 60px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    box-shadow:
+      0 28px 56px rgba(0, 0, 0, 0.54),
+      inset 0 1px 0 rgba(255, 255, 255, 0.23),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.05);
   }
-
-  /* Velvety Ambient Inner-Edge Light Pools (Strictly KAGERA Palette — Zero Neon Slop!) */
-  .bento.glow-crimson {
-    background:
-      radial-gradient(115% 65% at 50% -8%, rgba(217, 38, 56, 0.44) 0%, rgba(120, 16, 30, 0.12) 48%, transparent 72%),
-      radial-gradient(110% 55% at 50% 108%, rgba(217, 38, 56, 0.24) 0%, transparent 64%),
-      rgba(9, 8, 11, 0.86);
-    border-color: rgba(235, 92, 112, 0.22);
-  }
-  .bento.glow-copper {
-    background:
-      radial-gradient(125% 75% at 50% 112%, rgba(223, 107, 36, 0.56) 0%, rgba(145, 56, 14, 0.22) 52%, transparent 78%),
-      radial-gradient(100% 50% at 50% -10%, rgba(168, 66, 20, 0.26) 0%, transparent 65%),
-      rgba(12, 8, 6, 0.86);
-    border-color: rgba(242, 148, 82, 0.24);
-  }
-  .bento.glow-jade {
-    background:
-      radial-gradient(115% 65% at 50% -10%, rgba(30, 158, 104, 0.46) 0%, rgba(16, 78, 52, 0.14) 50%, transparent 74%),
-      radial-gradient(115% 60% at 50% 110%, rgba(159, 184, 82, 0.34) 0%, transparent 68%),
-      rgba(7, 11, 9, 0.86);
-    border-color: rgba(88, 214, 154, 0.22);
-  }
-  .bento.glow-forest {
-    background:
-      radial-gradient(130% 60% at 50% 108%, rgba(24, 128, 88, 0.36) 0%, rgba(10, 52, 38, 0.16) 54%, transparent 78%),
-      radial-gradient(110% 45% at 50% -8%, rgba(22, 108, 76, 0.28) 0%, transparent 68%),
-      rgba(6, 11, 10, 0.88);
-    border-color: rgba(68, 184, 138, 0.20);
-  }
-  .bento.glow-gold {
-    background:
-      radial-gradient(115% 65% at 0% 0%, rgba(178, 198, 78, 0.36) 0%, rgba(92, 110, 34, 0.12) 48%, transparent 74%),
-      radial-gradient(105% 65% at 100% 100%, rgba(232, 188, 84, 0.22) 0%, transparent 68%),
-      rgba(10, 11, 8, 0.86);
-    border-color: rgba(228, 194, 96, 0.22);
-  }
-  .bento.glow-obsidian {
-    background:
-      radial-gradient(120% 50% at 50% -12%, rgba(255, 255, 255, 0.07) 0%, transparent 62%),
-      rgba(10, 12, 16, 0.84);
-    border-color: rgba(255, 255, 255, 0.11);
-  }
+  .bento.allow-overflow { overflow: visible; }
+  .bento.allow-overflow::before { border-radius: 26px 26px 0 0; }
 
   .bento-pad { padding: 18px 20px; }
   .bento-top {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
   }
   .bento-title {
-    font-size: 14.5px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: rgba(245, 248, 252, 0.94);
-    line-height: 1.2;
+    font-size: 18px;
+    font-weight: 400;
+    letter-spacing: -0.025em;
+    color: var(--text);
+    line-height: 1.15;
   }
+  .bento-title.lg { font-size: 21px; }
+  .bento-title.sm { font-size: 16px; }
   .bento-sub {
-    font-size: 11px;
-    color: rgba(210, 220, 232, 0.56);
-    margin-top: 3px;
-  }
-  .bento-orb-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.09);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.82);
-    display: grid;
-    place-items: center;
     font-size: 12px;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: background 0.2s var(--ease), transform 0.2s var(--ease);
+    font-weight: 400;
+    color: var(--muted);
+    margin-top: 3px;
+    line-height: 1.25;
   }
-  .bento-orb-btn:hover { background: rgba(255, 255, 255, 0.18); transform: scale(1.06); }
 
-  .dot-readout {
-    display: inline-flex;
-    align-items: flex-end;
-    gap: 8px;
+  /* Hardware Stat Row: Pure White Dot-Matrix + Vertical Micro-Badge Capsule */
+  .hw-stat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 12px 0 10px;
+    min-height: 36px;
+  }
+  .hw-stat-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .hw-badge {
+    width: 30px;
+    padding: 6px 0;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-shrink: 0;
+    color: rgba(255, 255, 255, 0.90);
+  }
+  .hw-badge svg { width: 12px; height: 12px; display: block; }
+  .hw-badge span {
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: rgba(255, 255, 255, 0.62);
     line-height: 1;
   }
-  .dot-unit {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: rgba(235, 240, 248, 0.64);
-    padding-bottom: 2px;
+
+  /* Hardware Instrument Chart Slot */
+  .hw-chart { width: 100%; margin-top: auto; }
+  .hw-chart-sm { height: 42px; }
+  .hw-chart-md { height: 50px; }
+  .hw-chart-wide { height: 108px; margin-top: 8px; }
+
+  .hw-axis {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
 
   /* Glossy Liquid-Glass Login Gate (Floating over Live 3D Earth!) */
@@ -696,25 +702,25 @@ const DASHBOARD_HTML = `<!doctype html>
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: radial-gradient(circle at 50% 48%, rgba(8, 12, 18, 0.28), rgba(2, 4, 7, 0.72) 75%);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: radial-gradient(circle at 50% 48%, rgba(8, 10, 14, 0.28), rgba(4, 5, 7, 0.72) 75%);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
   .gloss-login {
     position: relative;
     width: 100%;
     max-width: 392px;
-    padding: 46px 28px 34px;
+    padding: 44px 28px 34px;
     border-radius: 34px;
     background:
-      linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 26%, rgba(10, 13, 18, 0.68) 62%, rgba(7, 9, 13, 0.84) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.18);
+      linear-gradient(155deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.025) 28%, rgba(14, 14, 16, 0.72) 64%, rgba(9, 9, 11, 0.84) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.17);
     backdrop-filter: blur(40px) saturate(145%);
     -webkit-backdrop-filter: blur(40px) saturate(145%);
     box-shadow:
       0 34px 80px rgba(0, 0, 0, 0.72),
-      inset 0 1px 0 rgba(255, 255, 255, 0.30),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.07);
     overflow: hidden;
     animation: fadeUp 0.55s var(--ease) both;
   }
@@ -723,21 +729,21 @@ const DASHBOARD_HTML = `<!doctype html>
     position: absolute;
     inset: -30% -20% auto -20%;
     height: 62%;
-    background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.16), transparent 68%);
+    background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.14), transparent 68%);
     pointer-events: none;
   }
   .gloss-title {
     margin: 0;
     text-align: center;
     font-size: 27px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-weight: 600;
+    letter-spacing: -0.03em;
     color: #ffffff;
   }
   .gloss-sub {
     text-align: center;
     font-size: 13px;
-    color: rgba(232, 238, 246, 0.58);
+    color: var(--muted);
     margin: 7px 0 30px;
   }
   .gloss-input-pill {
@@ -754,17 +760,17 @@ const DASHBOARD_HTML = `<!doctype html>
   }
   .gloss-input-pill:focus-within {
     background: rgba(255, 255, 255, 0.085);
-    border-color: rgba(53, 212, 153, 0.55);
-    box-shadow: 0 0 0 3px rgba(53, 212, 153, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.36);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   }
   .gloss-input-col { flex: 1; min-width: 0; }
   .gloss-input-lbl {
     display: block;
     font-size: 10px;
     font-weight: 500;
-    color: rgba(232, 238, 246, 0.52);
+    color: rgba(255, 255, 255, 0.48);
     margin: 0 0 2px;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.01em;
     text-transform: none;
     font-family: var(--sans);
   }
@@ -785,16 +791,16 @@ const DASHBOARD_HTML = `<!doctype html>
     height: 38px;
     border-radius: 50%;
     border: none;
-    background: linear-gradient(135deg, #35d499 0%, #1ea86e 100%);
-    color: #04150d;
+    background: #ffffff;
+    color: #09090b;
     display: grid;
     place-items: center;
     cursor: pointer;
     flex-shrink: 0;
-    box-shadow: 0 6px 18px rgba(53, 212, 153, 0.36);
-    transition: transform 0.22s var(--ease), filter 0.22s var(--ease);
+    box-shadow: 0 6px 18px rgba(255, 255, 255, 0.18);
+    transition: transform 0.22s var(--ease), opacity 0.22s var(--ease);
   }
-  .gloss-go-btn:hover { transform: scale(1.06); filter: brightness(1.08); }
+  .gloss-go-btn:hover { transform: scale(1.06); }
   .gloss-go-btn:active { transform: scale(0.96); }
   .gloss-or {
     display: flex;
@@ -802,9 +808,9 @@ const DASHBOARD_HTML = `<!doctype html>
     gap: 12px;
     margin: 20px 6px;
     font-size: 10.5px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: 0.12em;
-    color: rgba(232, 238, 246, 0.42);
+    color: rgba(255, 255, 255, 0.36);
   }
   .gloss-or::before, .gloss-or::after {
     content: "";
@@ -824,7 +830,7 @@ const DASHBOARD_HTML = `<!doctype html>
     background: rgba(255, 255, 255, 0.055);
     border: 1px solid rgba(255, 255, 255, 0.13);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-    color: rgba(243, 246, 250, 0.92);
+    color: rgba(245, 245, 247, 0.92);
     font-family: var(--sans);
     font-size: 13.5px;
     font-weight: 500;
@@ -845,7 +851,7 @@ const DASHBOARD_HTML = `<!doctype html>
     border: 1px solid rgba(255, 255, 255, 0.10);
     display: grid;
     place-items: center;
-    color: rgba(243, 246, 250, 0.78);
+    color: rgba(245, 245, 247, 0.80);
     transition: background 0.22s var(--ease), transform 0.22s var(--ease);
   }
   .gloss-oauth-btn:hover .gloss-arrow-orb { background: rgba(255, 255, 255, 0.16); transform: translateX(2px); }
@@ -854,23 +860,23 @@ const DASHBOARD_HTML = `<!doctype html>
     margin-top: 10px;
     padding: 12px 14px;
     border-radius: 16px;
-    background: rgba(12, 16, 23, 0.88);
-    border: 1px solid rgba(232, 188, 84, 0.34);
+    background: rgba(16, 16, 18, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     font-family: var(--mono);
     font-size: 10.5px;
     line-height: 1.55;
-    color: rgba(235, 240, 248, 0.85);
+    color: rgba(245, 245, 247, 0.85);
     word-break: break-all;
   }
   .gloss-footer {
     text-align: center;
     margin-top: 20px;
     font-size: 11.5px;
-    color: rgba(232, 238, 246, 0.44);
+    color: rgba(255, 255, 255, 0.42);
   }
-  .gloss-footer b { color: rgba(243, 246, 250, 0.82); font-weight: 600; }
+  .gloss-footer b { color: rgba(255, 255, 255, 0.84); font-weight: 500; }
 
-  /* Custom Frosted-Glass Dropdowns (Replaces ALL Native OS Select Popups!) */
+  /* Custom Monochrome Liquid-Glass Dropdowns (Replaces ALL Native OS Select Popups!) */
   .kselect-native-hidden {
     position: absolute !important;
     width: 1px !important;
@@ -879,73 +885,75 @@ const DASHBOARD_HTML = `<!doctype html>
     pointer-events: none !important;
   }
   .kselect { position: relative; width: 100%; }
-  .kselect.pill-scope { width: auto; min-width: 158px; max-width: 224px; }
+  .kselect.pill-scope { width: auto; min-width: 146px; max-width: 210px; }
   .kselect-trigger {
     width: 100%;
+    height: 40px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px;
-    border-radius: 14px;
-    background: rgba(8, 11, 16, 0.84);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 0 14px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     color: var(--text);
     font-family: var(--sans);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 400;
     cursor: pointer;
     text-align: left;
-    transition: border-color 0.22s var(--ease), background 0.22s var(--ease), box-shadow 0.22s var(--ease);
+    transition: border-color 0.22s var(--ease), background 0.22s var(--ease);
   }
   .kselect-trigger:hover {
-    background: rgba(16, 20, 28, 0.92);
-    border-color: rgba(255, 255, 255, 0.26);
+    background: rgba(255, 255, 255, 0.085);
+    border-color: rgba(255, 255, 255, 0.20);
   }
   .kselect.open .kselect-trigger {
-    border-color: rgba(232, 188, 84, 0.62);
-    box-shadow: 0 0 0 3px rgba(232, 188, 84, 0.14);
+    background: rgba(255, 255, 255, 0.095);
+    border-color: rgba(255, 255, 255, 0.30);
   }
   .kselect.pill-scope .kselect-trigger {
-    padding: 6px 12px 6px 14px;
-    border-radius: 999px;
-    background: rgba(12, 15, 21, 0.88);
-    border-color: rgba(232, 188, 84, 0.36);
-    color: var(--gold);
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 700;
+    height: 34px;
+    padding: 0 11px 0 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 500;
   }
   .kselect-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .kselect-chev {
-    width: 14px;
-    height: 14px;
+    width: 13px;
+    height: 13px;
     flex-shrink: 0;
-    opacity: 0.72;
-    transition: transform 0.26s var(--ease);
+    opacity: 0.60;
+    transition: transform 0.26s var(--ease), opacity 0.2s var(--ease);
   }
   .kselect.open .kselect-chev { transform: rotate(180deg); opacity: 1; }
   .kselect-menu {
     position: absolute;
-    top: calc(100% + 6px);
+    top: calc(100% + 7px);
     left: 0;
     min-width: 100%;
     max-width: 340px;
     max-height: 256px;
     overflow-y: auto;
     padding: 6px;
-    border-radius: 18px;
-    background: rgba(11, 14, 20, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    backdrop-filter: blur(28px) saturate(140%);
-    -webkit-backdrop-filter: blur(28px) saturate(140%);
-    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    z-index: 120;
+    border-radius: 16px;
+    background: rgba(16, 16, 18, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    backdrop-filter: blur(32px) saturate(145%);
+    -webkit-backdrop-filter: blur(32px) saturate(145%);
+    box-shadow: 0 24px 54px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    z-index: 140;
     opacity: 0;
-    transform: translateY(-6px) scale(0.97);
+    transform: translateY(-6px) scale(0.975);
     pointer-events: none;
-    transition: opacity 0.22s var(--ease), transform 0.26s var(--ease);
+    transition: opacity 0.2s var(--ease), transform 0.24s var(--ease);
   }
   .kselect.open .kselect-menu {
     opacity: 1;
@@ -953,7 +961,7 @@ const DASHBOARD_HTML = `<!doctype html>
     pointer-events: auto;
   }
   .kselect-menu::-webkit-scrollbar { width: 5px; }
-  .kselect-menu::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+  .kselect-menu::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
   .kselect-opt {
     width: 100%;
     display: flex;
@@ -962,84 +970,32 @@ const DASHBOARD_HTML = `<!doctype html>
     gap: 10px;
     padding: 8px 11px;
     border: none;
-    border-radius: 11px;
+    border-radius: 10px;
     background: transparent;
-    color: rgba(238, 242, 248, 0.86);
+    color: rgba(255, 255, 255, 0.72);
     font-family: var(--sans);
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: 400;
     cursor: pointer;
     text-align: left;
     transition: background 0.16s var(--ease), color 0.16s var(--ease);
   }
-  .kselect.pill-scope .kselect-opt { font-family: var(--mono); font-size: 11px; }
   .kselect-opt:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
   .kselect-opt.active {
-    background: rgba(232, 188, 84, 0.14);
-    color: var(--gold);
-    font-weight: 700;
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-weight: 500;
   }
-  .kselect-check { font-size: 11px; color: var(--gold); flex-shrink: 0; }
+  .kselect-check { font-size: 11px; color: #ffffff; flex-shrink: 0; }
 
-  /* Realistic SVG Live Telemetry Animations */
-  @keyframes sonarPulse {
-    0% { transform: scale(0.85); opacity: 0.55; }
-    60% { transform: scale(1.65); opacity: 0.08; }
-    100% { transform: scale(0.85); opacity: 0.55; }
+  /* Subtle live frontier breath (opacity-only, safe inside backdrop-filter SVG) */
+  @keyframes hwBreath {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
   }
-  @keyframes sparkDraw {
-    from { stroke-dashoffset: 360; }
-    to { stroke-dashoffset: 0; }
+  .hw-live-breath {
+    animation: hwBreath 2.2s ease-in-out infinite;
   }
-  @keyframes dotFrontierGlow {
-    0%, 100% { transform: scale(1); filter: brightness(1); }
-    50% { transform: scale(1.38); filter: brightness(1.45); }
-  }
-  @keyframes barGrow {
-    from { transform: scaleY(0); }
-    to { transform: scaleY(1); }
-  }
-  .spark-path-anim {
-    stroke-dasharray: 360;
-    stroke-dashoffset: 0;
-    animation: sparkDraw 0.9s var(--ease) both;
-  }
-  .orb-sonar {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: sonarPulse 2.4s ease-in-out infinite;
-  }
-  .dot-eq i.frontier { animation: dotFrontierGlow 1.9s ease-in-out infinite; }
-  .div-bar-up { transform-box: fill-box; transform-origin: bottom; animation: barGrow 0.65s var(--ease) both; }
-  .div-bar-dn { transform-box: fill-box; transform-origin: top; animation: barGrow 0.65s var(--ease) both; }
-  .kagera-emblem {
-    display: inline-flex;
-    align-items: center;
-    gap: 9px;
-    font-weight: 800;
-    font-size: 16px;
-    letter-spacing: 0.08em;
-    color: var(--text);
-  }
-  .kagera-seal {
-    width: 30px;
-    height: 30px;
-    border-radius: 10px;
-    background: linear-gradient(135deg, #d92638 0%, #df6b24 100%);
-    display: grid;
-    place-items: center;
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 900;
-    color: #fff;
-    box-shadow: 0 6px 18px rgba(217, 38, 56, 0.38);
-  }
-  .live-dot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--jade);
-    box-shadow: 0 0 10px var(--jade);
-    animation: pulseSoft 2.2s infinite;
-  }
-  .live-dot.off { background: var(--crimson); box-shadow: 0 0 10px var(--crimson); }
 
   /* Main App Shell */
   .hud-shell {
@@ -1050,113 +1006,177 @@ const DASHBOARD_HTML = `<!doctype html>
     flex-direction: column;
     pointer-events: none;
     padding: 14px 20px 14px;
+    gap: 14px;
   }
   .hud-shell > * { pointer-events: auto; }
 
-  /* Floating Top Bar */
+  /* =========================================================================
+     UNIFIED ARCHITECTURAL LIQUID-GLASS NAVBAR (1fr auto 1fr · Exact 34px Grid)
+     ========================================================================= */
   .top-header {
+    height: 54px;
     display: grid;
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
     gap: 14px;
-    padding: 2px 2px 12px;
+    padding: 0 10px 0 16px;
+    border-radius: 18px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(16, 16, 18, 0.74) 100%);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(28px) saturate(145%);
+    -webkit-backdrop-filter: blur(28px) saturate(145%);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    flex-shrink: 0;
+    position: relative;
+    z-index: 40;
+  }
+  .nav-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand-wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 34px;
+    white-space: nowrap;
+  }
+  .brand-dots {
+    width: 16px;
+    height: 16px;
+    display: block;
     flex-shrink: 0;
   }
-  .brand-lockup { display: flex; align-items: center; gap: 11px; white-space: nowrap; }
-  .brand-sub { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.12em; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
-  .guild-scope-select {
-    width: auto;
-    min-width: 148px;
-    max-width: 210px;
-    padding: 5px 11px;
-    border-radius: 999px;
-    background: rgba(14, 17, 23, 0.88);
-    border: 1px solid rgba(232, 188, 84, 0.34);
-    color: var(--gold);
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 700;
-    cursor: pointer;
+  .brand-name {
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
+    color: var(--text);
+  }
+  .status-pip {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #ffffff;
+    opacity: 0.92;
+    transition: opacity 0.3s ease;
+  }
+  .status-pip.off { opacity: 0.24; }
+  .nav-rule {
+    width: 1px;
+    height: 18px;
+    background: rgba(255, 255, 255, 0.10);
+    flex-shrink: 0;
   }
 
-  /* Smooth Sliding Tactile Pill Navigation */
+  /* Monochrome Segmented Navigation Track (Exact 34px Height) */
   .nav-pills {
     position: relative;
     display: inline-flex;
     align-items: center;
-    justify-self: center;
-    gap: 2px;
-    padding: 4px;
-    border-radius: 999px;
-    background: rgba(11, 13, 17, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    backdrop-filter: blur(20px);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    height: 34px;
+    padding: 3px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.075);
   }
   .nav-slider {
     position: absolute;
-    top: 4px; left: 4px; bottom: 4px;
-    border-radius: 999px;
-    background: linear-gradient(135deg, rgba(217, 38, 56, 0.34), rgba(223, 107, 36, 0.28));
-    border: 1px solid rgba(242, 168, 108, 0.45);
+    top: 3px; left: 3px; bottom: 3px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.13);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
     pointer-events: none;
-    transition: transform 0.38s var(--ease), width 0.38s var(--ease);
+    transition: transform 0.36s var(--ease), width 0.36s var(--ease);
     z-index: 0;
   }
   .nav-btn {
     position: relative;
     z-index: 1;
+    height: 28px;
     background: transparent;
     border: none;
     color: var(--muted);
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 600;
-    padding: 7px 17px;
-    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 0 14px;
+    border-radius: 8px;
     cursor: pointer;
-    transition: color 0.25s var(--ease);
+    transition: color 0.22s var(--ease);
     white-space: nowrap;
   }
-  .nav-btn:hover { color: var(--text); }
+  .nav-btn:hover { color: rgba(255, 255, 255, 0.86); }
   .nav-btn.active { color: #ffffff; }
 
-  /* Single-Line Wispbyte Top Telemetry Pill Strip */
-  .top-telemetry {
-    display: inline-flex;
+  /* Right Telemetry Readout + Aligned Lock Button (Exact 34px Height) */
+  .nav-right {
+    display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 12px;
-    padding: 6px 12px 6px 16px;
-    border-radius: 999px;
-    background: rgba(11, 13, 17, 0.80);
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    backdrop-filter: blur(20px);
     white-space: nowrap;
   }
-  .tele-chip { display: inline-flex; align-items: baseline; gap: 5px; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
-  .tele-chip .k { font-size: 9px; color: var(--muted); letter-spacing: 0.1em; }
-  .tele-chip .v { font-weight: 700; color: var(--text); }
-  .tele-chip .v.jade { color: var(--jade); }
-  .tele-chip .v.amber { color: var(--amber); }
-  .tele-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.12); }
+  .tele-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    height: 34px;
+    padding: 0 2px;
+  }
+  .tele-chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .tele-chip .k { font-size: 9.5px; color: var(--muted); letter-spacing: 0.08em; }
+  .tele-chip .v { font-weight: 500; color: var(--text); }
+  .tele-sep { width: 1px; height: 11px; background: rgba(255, 255, 255, 0.10); }
+  .nav-lock-btn {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    color: rgba(255, 255, 255, 0.86);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.2s var(--ease), border-color 0.2s var(--ease), color 0.2s var(--ease);
+  }
+  .nav-lock-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
 
   /* Stage Views */
   .stage-main { flex: 1; min-height: 0; position: relative; pointer-events: none; }
   .tab-view { position: absolute; inset: 0; display: none; pointer-events: none; }
   .tab-view.active { display: flex; animation: viewFade 0.42s var(--ease) both; }
-  .tab-view.active .stagger { animation: fadeUp 0.48s var(--ease) both; }
-  .tab-view.active .stagger:nth-child(2) { animation-delay: 50ms; }
-  .tab-view.active .stagger:nth-child(3) { animation-delay: 100ms; }
-  .tab-view.active .stagger:nth-child(4) { animation-delay: 150ms; }
-  .tab-view.active .stagger:nth-child(5) { animation-delay: 200ms; }
-  .tab-view.active .stagger:nth-child(6) { animation-delay: 250ms; }
+  .tab-view.active .stagger { animation: fadeUp 0.46s var(--ease) both; }
+  .tab-view.active .stagger:nth-child(2) { animation-delay: 45ms; }
+  .tab-view.active .stagger:nth-child(3) { animation-delay: 90ms; }
+  .tab-view.active .stagger:nth-child(4) { animation-delay: 135ms; }
+  .tab-view.active .stagger:nth-child(5) { animation-delay: 180ms; }
+  .tab-view.active .stagger:nth-child(6) { animation-delay: 225ms; }
 
-  /* TAB 1: COMMAND SCREEN (Floating Bento Rails + Giant Center WebGL 3D Earth) */
+  /* TAB 1: COMMAND SCREEN (Monochrome Liquid-Glass Rails + Giant Center WebGL 3D Earth) */
   .command-layout {
     width: 100%;
     height: 100%;
     display: grid;
-    grid-template-columns: 336px 1fr 352px;
+    grid-template-columns: 344px 1fr 358px;
     gap: 16px;
     pointer-events: none;
   }
@@ -1172,62 +1192,61 @@ const DASHBOARD_HTML = `<!doctype html>
     flex-direction: column;
     justify-content: space-between;
     align-items: center;
-    padding: 2px 0 4px;
+    padding: 0 0 2px;
   }
   .globe-pill {
     pointer-events: auto;
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 14px;
+    height: 34px;
+    padding: 0 6px 0 14px;
     border-radius: 999px;
-    background: rgba(10, 13, 18, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    backdrop-filter: blur(16px);
+    background: rgba(16, 16, 18, 0.72);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
     font-family: var(--mono);
     font-size: 10.5px;
     color: var(--muted);
   }
-  .globe-pill b { color: var(--gold); }
+  .globe-pill b { color: var(--text); font-weight: 600; }
 
-  /* Bottom Floating Selected Member Bento Pill */
+  /* Bottom Floating Selected Member Liquid-Glass Spotlight */
   .member-spotlight {
     pointer-events: auto;
     width: 100%;
-    max-width: 530px;
-    padding: 13px 18px;
-    border-radius: 26px;
+    max-width: 536px;
+    padding: 13px 16px;
+    border-radius: 22px;
     display: grid;
-    grid-template-columns: 50px 1fr auto;
+    grid-template-columns: 46px 1fr auto;
     align-items: center;
     gap: 14px;
   }
   .spot-av {
-    width: 50px; height: 50px; border-radius: 50%;
-    border: 2px solid var(--gold);
-    background: #141923;
+    width: 46px; height: 46px; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: #141417;
     overflow: hidden; display: grid; place-items: center;
-    font-family: var(--mono); font-weight: 800; color: var(--gold); font-size: 15px;
+    font-family: var(--mono); font-weight: 600; color: var(--text); font-size: 14px;
   }
   .spot-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .spot-name { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .spot-name { font-size: 14.5px; font-weight: 500; display: flex; align-items: center; gap: 8px; }
   .spot-id {
-    font-family: var(--mono); font-size: 10px; color: var(--gold);
-    background: rgba(232, 188, 84, 0.14); border: 1px solid rgba(232, 188, 84, 0.34);
+    font-family: var(--mono); font-size: 10px; color: rgba(255, 255, 255, 0.76);
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14);
     padding: 2px 8px; border-radius: 999px; cursor: pointer;
   }
   .spot-meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 10px; }
-  .spot-meta span b { color: var(--text); font-weight: 600; }
+  .spot-meta span b { color: var(--text); font-weight: 500; }
 
-  /* Micro Visual Elements inside Bento Cards */
-  .hbar-row { display: grid; grid-template-columns: 56px 1fr 34px; align-items: center; gap: 8px; margin-bottom: 7px; }
-  .hbar-lbl { font-family: var(--mono); font-size: 10px; color: var(--muted); }
-  .hbar-track { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
-  .hbar-fill { height: 100%; border-radius: 999px; transition: width 0.65s var(--ease); }
+  /* Monochrome Horizontal Rarity Bars */
+  .hbar-row { display: grid; grid-template-columns: 52px 1fr 34px; align-items: center; gap: 9px; margin-bottom: 7px; }
+  .hbar-lbl { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .hbar-track { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+  .hbar-fill { height: 100%; border-radius: 999px; background: #ffffff; transition: width 0.65s var(--ease); }
   .hbar-val { font-family: var(--mono); font-size: 10.5px; text-align: right; color: var(--text); }
-
-  .dot-eq { display: flex; align-items: center; gap: 5px; margin-top: 14px; }
-  .dot-eq i { width: 6px; height: 6px; border-radius: 50%; display: block; transition: opacity 0.3s ease; }
 
   /* Sub-Tab Bento Workspaces (Players / Controls / Server & Audit) */
   .subtab-scroll {
@@ -1235,100 +1254,112 @@ const DASHBOARD_HTML = `<!doctype html>
     height: 100%;
     overflow-y: auto;
     pointer-events: auto;
-    padding: 6px 4px 20px;
+    padding: 2px 2px 20px;
   }
   .subtab-scroll::-webkit-scrollbar, .rail-grow-body::-webkit-scrollbar { width: 5px; }
   .subtab-scroll::-webkit-scrollbar-thumb, .rail-grow-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 999px; }
-  .bento-container { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .bento-container { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 
-  /* Exact Asymmetric Reference Bento Grid (Players & Server Tabs!) */
-  .bento-asym-top {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1.85fr;
-    gap: 16px;
-  }
-  .bento-asym-bot {
-    display: grid;
-    grid-template-columns: 1.85fr 1fr 1fr;
-    gap: 16px;
-  }
+  /* Reference 2-Up / Wide / 2-Up Hardware Matrix Grid */
+  .hw-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .hw-grid-players { display: grid; grid-template-columns: 1fr 1fr 1.65fr; gap: 16px; }
   .bento-tile-tall {
     min-height: 204px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
   }
+  .bento-tile-wide {
+    min-height: 214px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
   .ctrl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 
-  /* Clean Rounded Tables inside Bento Cards */
+  /* Clean Monochrome Tables inside Liquid-Glass Cards */
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   thead th {
     position: sticky; top: 0;
-    background: rgba(12, 14, 19, 0.92);
+    background: rgba(15, 15, 17, 0.94);
     color: var(--muted);
     font-family: var(--mono);
     font-size: 9.5px;
-    font-weight: 600;
+    font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.09em;
     padding: 9px 12px;
     text-align: left;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--line-soft);
   }
-  tbody td { padding: 9px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+  tbody td { padding: 9px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
   tbody tr.pick { cursor: pointer; transition: background 0.18s var(--ease); }
-  tbody tr.pick:hover, tbody tr.pick.selected { background: rgba(232, 188, 84, 0.09); }
+  tbody tr.pick:hover, tbody tr.pick.selected { background: rgba(255, 255, 255, 0.065); }
   .mini-av {
     width: 24px; height: 24px; border-radius: 50%;
-    border: 1px solid rgba(232, 188, 84, 0.55);
-    background: #171c26; overflow: hidden; display: inline-grid; place-items: center;
-    font-family: var(--mono); font-size: 9px; color: var(--gold); font-weight: 700; flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    background: #17171a; overflow: hidden; display: inline-grid; place-items: center;
+    font-family: var(--mono); font-size: 9px; color: var(--text); font-weight: 600; flex-shrink: 0;
   }
   .mini-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-  /* Tactile Pill Inputs & Buttons */
-  label { display: block; font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin: 11px 0 5px; }
+  /* Tactile Monochrome Inputs & Buttons */
+  label { display: block; font-family: var(--mono); font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin: 12px 0 6px; }
   input, select {
     width: 100%;
-    background: rgba(5, 7, 10, 0.78);
+    height: 40px;
+    background: rgba(255, 255, 255, 0.045);
     color: var(--text);
-    border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 14px;
-    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0 14px;
     font-size: 13px;
     font-family: var(--sans);
     outline: none;
-    transition: border-color 0.22s var(--ease), box-shadow 0.22s var(--ease);
+    transition: border-color 0.22s var(--ease), background 0.22s var(--ease);
   }
-  input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(232, 188, 84, 0.14); }
+  input:focus, select:focus {
+    background: rgba(255, 255, 255, 0.075);
+    border-color: rgba(255, 255, 255, 0.34);
+  }
   .btn {
-    background: linear-gradient(135deg, #f3f5f8 0%, #dce2ec 100%);
-    color: #080a0e;
-    border: none;
-    border-radius: 999px;
-    padding: 9px 16px;
+    height: 36px;
+    background: #ffffff;
+    color: #09090b;
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 10px;
+    padding: 0 16px;
     font-family: var(--sans);
-    font-size: 11.5px;
-    font-weight: 700;
+    font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
-    transition: transform 0.2s var(--ease), filter 0.2s var(--ease);
+    transition: transform 0.2s var(--ease), background 0.2s var(--ease), opacity 0.2s var(--ease);
   }
-  .btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
-  .btn.accent { background: linear-gradient(135deg, #df6b24 0%, #d92638 100%); color: #fff; }
-  .btn.jade { background: linear-gradient(135deg, #35d499 0%, #1e9e68 100%); color: #04120c; }
-  .btn.sec { background: rgba(255, 255, 255, 0.08); color: var(--text); border: 1px solid rgba(255, 255, 255, 0.14); }
-  .btn.sec:hover { background: rgba(255, 255, 255, 0.14); }
-  .btn.danger { background: rgba(217, 38, 56, 0.22); color: #ff8e9b; border: 1px solid rgba(217, 38, 56, 0.45); }
-  .btn.sm { padding: 6px 12px; font-size: 10.5px; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 11px; }
+  .btn:hover { opacity: 0.9; transform: translateY(-1px); }
+  .btn.sec {
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .btn.sec:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.24); opacity: 1; }
+  .btn.danger {
+    background: rgba(229, 107, 115, 0.12);
+    color: #f4a4aa;
+    border: 1px solid rgba(229, 107, 115, 0.32);
+  }
+  .btn.danger:hover { background: rgba(229, 107, 115, 0.20); opacity: 1; }
+  .btn.sm { height: 28px; padding: 0 11px; font-size: 11px; border-radius: 8px; }
+  .btn.pill { border-radius: 999px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
 
   .globe-tip {
     position: fixed;
     pointer-events: none;
     z-index: 50;
-    background: rgba(9, 12, 17, 0.94);
-    border: 1px solid rgba(232, 188, 84, 0.6);
-    border-radius: 16px;
+    background: rgba(15, 15, 17, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    backdrop-filter: blur(20px);
+    border-radius: 14px;
     padding: 10px 13px;
     font-family: var(--mono);
     font-size: 11px;
@@ -1338,31 +1369,31 @@ const DASHBOARD_HTML = `<!doctype html>
   }
   .toast {
     position: fixed; bottom: 20px; right: 20px; z-index: 90;
-    background: rgba(11, 14, 19, 0.96); border: 1px solid var(--jade); color: var(--text);
-    padding: 12px 18px; border-radius: 999px; font-family: var(--mono); font-size: 12px;
-    display: none; max-width: 440px; box-shadow: 0 14px 34px rgba(0,0,0,0.7);
+    background: rgba(16, 16, 18, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(24px);
+    color: var(--text);
+    padding: 11px 18px; border-radius: 14px; font-family: var(--mono); font-size: 11.5px;
+    display: none; max-width: 440px; box-shadow: 0 16px 36px rgba(0,0,0,0.72);
     animation: fadeUp 0.28s var(--ease) both;
   }
-  .toast.err { border-color: var(--crimson); }
+  .toast.err { border-color: rgba(229, 107, 115, 0.55); color: #f6b3b8; }
 
-  @keyframes pulseSoft {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.8); }
-  }
   @keyframes viewFade {
-    from { opacity: 0; transform: translateY(10px) scale(0.992); }
+    from { opacity: 0; transform: translateY(8px) scale(0.994); }
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes fadeUp {
-    from { opacity: 0; transform: translateY(12px); }
+    from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: translateY(0); }
   }
 
   @media (max-width: 1180px) {
     html, body { overflow: auto; }
     .hud-shell { position: relative; min-height: 100vh; }
-    .top-header { grid-template-columns: 1fr; justify-items: start; }
-    .command-layout, .bento-asym-top, .bento-asym-bot, .ctrl-grid { grid-template-columns: 1fr; height: auto; }
+    .top-header { height: auto; padding: 10px 14px; grid-template-columns: 1fr; justify-items: start; }
+    .nav-right { width: 100%; justify-content: space-between; }
+    .command-layout, .hw-grid-2, .hw-grid-players, .ctrl-grid { grid-template-columns: 1fr; height: auto; }
     .center-stage { min-height: 440px; }
   }
 </style>
@@ -1380,9 +1411,13 @@ const DASHBOARD_HTML = `<!doctype html>
 <!-- GLOSSY LIQUID-GLASS LOGIN GATE (Floating over Live Photorealistic 3D Earth!) -->
 <div id="loginView" class="login-stage" style="display:none;">
   <div class="gloss-login">
-    <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:22px;">
-      <span class="kagera-seal" style="width:26px;height:26px;font-size:10px;border-radius:8px;">KG</span>
-      <span class="mono" style="font-size:10.5px;letter-spacing:0.14em;color:rgba(243,246,250,0.78);">KAGERA // ${LIVE_CLOUD_MODE ? "LIVE" : "LOCAL"}</span>
+    <div style="display:flex;align-items:center;justify-content:center;gap:9px;margin-bottom:22px;">
+      <svg class="brand-dots" viewBox="0 0 18 18" fill="#ffffff" aria-hidden="true">
+        <circle cx="3" cy="3" r="1.6"/><circle cx="9" cy="3" r="1.6" opacity="0.35"/><circle cx="15" cy="3" r="1.6"/>
+        <circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="15" cy="9" r="1.6" opacity="0.35"/>
+        <circle cx="3" cy="15" r="1.6"/><circle cx="9" cy="15" r="1.6" opacity="0.35"/><circle cx="15" cy="15" r="1.6"/>
+      </svg>
+      <span class="mono" style="font-size:10.5px;letter-spacing:0.18em;color:rgba(255,255,255,0.72);">KAGERA · ${LIVE_CLOUD_MODE ? "LIVE" : "LOCAL"}</span>
     </div>
     <h1 class="gloss-title">Welcome back</h1>
     <div class="gloss-sub">Sign in to Founder Command</div>
@@ -1393,7 +1428,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <input id="secretInput" type="password" placeholder="Enter KAGERA_ADMIN_SECRET" autocomplete="current-password" />
       </div>
       <button id="loginBtn" class="gloss-go-btn" title="Sign in">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
       </button>
     </div>
 
@@ -1433,17 +1468,20 @@ const DASHBOARD_HTML = `<!doctype html>
 
 <!-- MAIN COMMAND SHELL -->
 <div id="appView" class="hud-shell" style="display:none;">
+  <!-- UNIFIED MONOCHROME LIQUID-GLASS ARCHITECTURAL NAVBAR -->
   <header class="top-header">
-      <div class="brand-lockup">
-      <span class="kagera-seal">KG</span>
-      <div>
-        <div style="font-size:14.5px;font-weight:700;display:flex;align-items:center;gap:8px;">
-          <span>KAGERA Command</span>
-          <span id="onlineDot" class="live-dot"></span>
-        </div>
-        <div class="brand-sub"><span id="onlineLabel">SYNCING</span> · <span id="hostNodeLabel">WISPBYTE</span></div>
+    <div class="nav-left">
+      <div class="brand-wordmark">
+        <svg class="brand-dots" viewBox="0 0 18 18" fill="#ffffff" aria-hidden="true">
+          <circle cx="3" cy="3" r="1.6"/><circle cx="9" cy="3" r="1.6" opacity="0.32"/><circle cx="15" cy="3" r="1.6"/>
+          <circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="15" cy="9" r="1.6" opacity="0.32"/>
+          <circle cx="3" cy="15" r="1.6"/><circle cx="9" cy="15" r="1.6" opacity="0.32"/><circle cx="15" cy="15" r="1.6"/>
+        </svg>
+        <span class="brand-name">KAGERA</span>
+        <span id="onlineDot" class="status-pip" title="Live Discord Connection"></span>
       </div>
-      <select id="guildScopeSelect" class="guild-scope-select" title="Switch Discord server scope">
+      <span class="nav-rule"></span>
+      <select id="guildScopeSelect" title="Switch Discord server scope">
         <option value="${PRIMARY_KAGERA_GUILD_ID}">Kagera (Main)</option>
         <option value="all">All Servers</option>
       </select>
@@ -1457,72 +1495,94 @@ const DASHBOARD_HTML = `<!doctype html>
       <button class="nav-btn" data-tab="server">Server &amp; Audit</button>
     </nav>
 
-    <div class="top-telemetry">
-      <div class="tele-chip"><span class="k">TIME</span><span id="topClock" class="v">--:--:--</span></div>
-      <span class="tele-sep"></span>
-      <div class="tele-chip"><span class="k">CPU</span><span id="topCpu" class="v jade">0.0%</span></div>
-      <span class="tele-sep"></span>
-      <div class="tele-chip"><span class="k">RAM</span><span id="topRam" class="v">0/512M</span></div>
-      <span class="tele-sep"></span>
-      <div class="tele-chip"><span class="k">UP</span><span id="topUptime" class="v">0m 0s</span></div>
-      <button id="logoutBtn" class="btn sec sm">Lock</button>
+    <div class="nav-right">
+      <div class="tele-group">
+        <div class="tele-chip"><span id="topClock" class="v">--:--:--</span></div>
+        <span class="tele-sep"></span>
+        <div class="tele-chip"><span class="k">CPU</span><span id="topCpu" class="v">0.0%</span></div>
+        <span class="tele-sep"></span>
+        <div class="tele-chip"><span class="k">RAM</span><span id="topRam" class="v">0M</span></div>
+        <span class="tele-sep"></span>
+        <div class="tele-chip"><span class="k">UP</span><span id="topUptime" class="v">0m 0s</span></div>
+      </div>
+      <span class="nav-rule"></span>
+      <button id="logoutBtn" class="nav-lock-btn">Lock</button>
     </div>
   </header>
 
   <main class="stage-main">
-    <!-- TAB 1: COMMAND CENTER (KAGERA Tactile Bento Rails + Full-Bleed WebGL 3D Earth) -->
+    <!-- TAB 1: COMMAND CENTER (Monochrome Liquid-Glass Hardware Rails + 3D Earth) -->
     <section id="tab-command" class="tab-view active">
       <div class="command-layout">
-        <!-- LEFT FLOATING BENTO RAIL -->
+        <!-- LEFT FLOATING LIQUID-GLASS RAIL -->
         <div class="rail">
           <div class="rail-2col">
-            <div class="bento glow-crimson interactive bento-pad stagger" style="min-height:164px;display:flex;flex-direction:column;justify-content:space-between;">
-              <div class="bento-top">
-                <div><div class="bento-title">Members</div><div class="bento-sub">Tracked</div></div>
-                <button class="bento-orb-btn" onclick="switchTab('players')" title="Open Players">›</button>
+            <div class="bento interactive bento-pad stagger" onclick="switchTab('players')" style="min-height:172px;display:flex;flex-direction:column;">
+              <div>
+                <div class="bento-title sm">Members</div>
+                <div id="cmdMemSub" class="bento-sub">tracked live</div>
               </div>
-              <div id="cmdSparkMembers" style="height:46px;margin:4px 0;"></div>
-              <div class="dot-readout"><span id="dotMembers"></span><span class="dot-unit">users</span></div>
+              <div class="hw-stat-row">
+                <span id="dotMembers"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+                  <span>usr</span>
+                </div>
+              </div>
+              <div id="cmdChartMembers" class="hw-chart hw-chart-sm"></div>
             </div>
 
-            <div class="bento glow-jade interactive bento-pad stagger" style="min-height:164px;display:flex;flex-direction:column;justify-content:space-between;">
-              <div class="bento-top">
-                <div><div class="bento-title">Cards</div><div class="bento-sub">Minted</div></div>
-                <button class="bento-orb-btn" onclick="switchTab('controls')" title="Mint Card">›</button>
+            <div class="bento interactive bento-pad stagger" onclick="switchTab('controls')" style="min-height:172px;display:flex;flex-direction:column;">
+              <div>
+                <div class="bento-title sm">Cards</div>
+                <div id="cmdCardsSub" class="bento-sub">minted</div>
               </div>
-              <div id="cmdArcCards" style="height:46px;margin:4px 0;"></div>
-              <div class="dot-readout"><span id="dotCards"></span><span class="dot-unit">total</span></div>
+              <div class="hw-stat-row">
+                <span id="dotCards"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="6" width="14" height="12" rx="2"/><rect x="19" y="9" width="2" height="6" rx="1"/></svg>
+                  <span>tot</span>
+                </div>
+              </div>
+              <div id="cmdChartCards" class="hw-chart hw-chart-sm"></div>
             </div>
           </div>
 
-          <div class="bento glow-copper bento-pad stagger">
-            <div class="bento-top" style="margin-bottom:10px;">
-              <div><div class="bento-title">Vault Gold Supply</div><div class="bento-sub">Live Economy Circulation</div></div>
-              <span class="bento-orb-btn" style="cursor:default;">◈</span>
+          <div class="bento bento-pad stagger" style="min-height:152px;display:flex;flex-direction:column;">
+            <div>
+              <div class="bento-title">Vault Gold</div>
+              <div class="bento-sub">economy circulation</div>
             </div>
-            <div class="dot-readout"><span id="dotGold"></span><span class="dot-unit">Gold</span></div>
+            <div class="hw-stat-row" style="margin:10px 0 8px;">
+              <span id="dotGold"></span>
+              <div class="hw-badge">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 15a5 5 0 1 1 5-5 5 5 0 0 1-5 5z"/></svg>
+                <span>g</span>
+              </div>
+            </div>
+            <div id="cmdChartGold" class="hw-chart hw-chart-sm"></div>
           </div>
 
-          <div class="bento glow-forest bento-pad rail-grow stagger">
-            <div class="bento-top" style="margin-bottom:12px;">
-              <div><div class="bento-title">Rarity &amp; Regions</div><div class="bento-sub">Live SQLite Breakdown</div></div>
-              <span class="bento-orb-btn" style="cursor:default;">✦</span>
+          <div class="bento bento-pad rail-grow stagger" style="display:flex;flex-direction:column;">
+            <div style="margin-bottom:12px;">
+              <div class="bento-title">Rarity Split</div>
+              <div class="bento-sub">sqlite card grades</div>
             </div>
             <div id="starBarsBox"></div>
-            <div id="cmdDotEq" class="dot-eq" style="margin-top:auto;"></div>
+            <div id="cmdChartRarity" class="hw-chart hw-chart-sm" style="margin-top:auto;"></div>
           </div>
         </div>
 
         <!-- CENTER OPEN SPACE OVER PHOTOREALISTIC 3D EARTH -->
         <div class="center-stage">
           <div class="globe-pill">
-            <span><b id="beaconCountText">0</b> YELLOW JOIN BEACONS</span>
+            <span><b id="beaconCountText">0</b> BEACONS</span>
             <span>·</span>
             <span id="coordReadout">14.6°N 121.0°E</span>
-            <button id="toggleSpinBtn" class="btn sec sm" style="padding:3px 10px;">Pause</button>
+            <button id="toggleSpinBtn" class="btn sec sm pill" style="height:24px;padding:0 10px;">Pause</button>
           </div>
 
-          <div id="memberSpotlight" class="bento glow-gold member-spotlight">
+          <div id="memberSpotlight" class="bento member-spotlight">
             <div id="spotAvatar" class="spot-av">KG</div>
             <div style="min-width:0;">
               <div class="spot-name">
@@ -1536,25 +1596,37 @@ const DASHBOARD_HTML = `<!doctype html>
                 <span>Gold: <b id="spotGold">0</b></span>
               </div>
             </div>
-            <button id="spotManageBtn" class="btn sm">Manage ›</button>
+            <button id="spotManageBtn" class="btn sm">Manage</button>
           </div>
         </div>
 
-        <!-- RIGHT FLOATING BENTO RAIL -->
+        <!-- RIGHT FLOATING LIQUID-GLASS RAIL -->
         <div class="rail">
-          <div class="bento glow-obsidian bento-pad stagger">
-            <div class="bento-top" style="margin-bottom:6px;">
-              <div><div class="bento-title">10-Day Activity Flow</div><div class="bento-sub">Drops (Copper Up) · Joins (Jade Down)</div></div>
-              <div class="dot-readout"><span id="dotFlow"></span></div>
+          <div class="bento bento-pad stagger" style="min-height:218px;display:flex;flex-direction:column;">
+            <div class="bento-top">
+              <div>
+                <div class="bento-title">Activity Flow</div>
+                <div class="bento-sub">drops &amp; joins · 10d</div>
+              </div>
+              <div class="hw-stat-right">
+                <span id="dotFlow"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l3-7 4 14 3-7h6"/></svg>
+                  <span>act</span>
+                </div>
+              </div>
             </div>
-            <div id="divergingChart" style="width:100%;height:152px;"></div>
+            <div id="cmdFlowChart" class="hw-chart hw-chart-wide"></div>
           </div>
 
-          <div class="bento glow-obsidian rail-grow stagger" style="display:flex;flex-direction:column;">
-            <div class="bento-pad" style="padding-bottom:10px;border-bottom:1px solid var(--line);">
-              <div class="bento-top">
-                <div><div class="bento-title">Live Member Join Feed</div><div class="bento-sub">Click player to slew 3D Earth</div></div>
-                <button class="bento-orb-btn" onclick="switchTab('players')" title="All Players">›</button>
+          <div class="bento rail-grow stagger" style="display:flex;flex-direction:column;">
+            <div class="bento-pad" style="padding-bottom:12px;border-bottom:1px solid var(--line-soft);">
+              <div class="bento-top" style="align-items:center;">
+                <div>
+                  <div class="bento-title sm">Live Join Feed</div>
+                  <div class="bento-sub">select player to focus earth</div>
+                </div>
+                <button class="btn sec sm" onclick="switchTab('players')">All</button>
               </div>
             </div>
             <div class="rail-grow-body">
@@ -1568,48 +1640,68 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
     </section>
 
-    <!-- TAB 2: PLAYERS & TELEMETRY DIRECTORY (Full KAGERA Tactile Bento Layout!) -->
+    <!-- TAB 2: PLAYERS & TELEMETRY DIRECTORY (Monochrome Liquid-Glass Hardware Cards!) -->
     <section id="tab-players" class="tab-view">
       <div class="subtab-scroll">
         <div class="bento-container">
-          <div class="bento-asym-top">
-            <div class="bento glow-crimson bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Tracked Members</div><div class="bento-sub">Joined Server</div></div>
-                <span class="bento-orb-btn">◈</span>
+          <div class="hw-grid-players">
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div>
+                <div class="bento-title lg">Members</div>
+                <div id="plMemSub" class="bento-sub">in server</div>
               </div>
-              <div id="plSparkMembers" style="height:54px;"></div>
-              <div class="dot-readout"><span id="plDotMembers"></span><span class="dot-unit">Profiles</span></div>
+              <div class="hw-stat-row">
+                <span id="plDotMembers"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+                  <span>usr</span>
+                </div>
+              </div>
+              <div id="plChartMembers" class="hw-chart hw-chart-md"></div>
             </div>
 
-            <div class="bento glow-jade bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Active Collectors</div><div class="bento-sub">Holding Cards</div></div>
-                <span class="bento-orb-btn">✦</span>
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div>
+                <div class="bento-title lg">Collectors</div>
+                <div id="plColSub" class="bento-sub">holding cards</div>
               </div>
-              <div id="plArcCollectors" style="height:54px;"></div>
-              <div class="dot-readout"><span id="plDotCollectors"></span><span class="dot-unit">Active</span></div>
+              <div class="hw-stat-row">
+                <span id="plDotCollectors"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="6" width="14" height="12" rx="2"/><rect x="19" y="9" width="2" height="6" rx="1"/></svg>
+                  <span>act</span>
+                </div>
+              </div>
+              <div id="plChartCollectors" class="hw-chart hw-chart-md"></div>
             </div>
 
-            <div class="bento glow-copper bento-pad bento-tile-tall stagger">
+            <div class="bento bento-pad bento-tile-tall stagger">
               <div class="bento-top">
-                <div><div class="bento-title">Community Vault Economy</div><div class="bento-sub">Total Gold &amp; Tickets Held Across Server</div></div>
-                <span class="bento-orb-btn">◆</span>
+                <div>
+                  <div class="bento-title lg">Vault Economy</div>
+                  <div id="plEconSub" class="bento-sub">gold &amp; tickets</div>
+                </div>
+                <div class="hw-stat-right">
+                  <span id="plDotGold"></span>
+                  <div class="hw-badge">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l3-7 4 14 3-7h6"/></svg>
+                    <span>g</span>
+                  </div>
+                </div>
               </div>
-              <div class="dot-readout" style="margin:8px 0;"><span id="plDotGold"></span><span class="dot-unit">Gold</span></div>
-              <div id="plDotEq" class="dot-eq" style="margin-top:0;"></div>
+              <div id="plChartFlow" class="hw-chart hw-chart-wide" style="height:102px;"></div>
             </div>
           </div>
 
-          <div class="bento glow-obsidian stagger">
-            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);">
+          <div class="bento stagger">
+            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line-soft);">
               <div>
                 <div class="bento-title">Server Member Directory</div>
-                <div class="bento-sub">Real Discord Avatars · IDs · Locales · Live Vault Balances</div>
+                <div class="bento-sub">live discord avatars · ids · locales · vault balances</div>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
-                <input id="playerSearchInput" placeholder="Search name, Discord ID, or region..." style="width:270px;padding:8px 14px;" />
-                <button id="playerRefreshBtn" class="btn sec sm">Refresh</button>
+                <input id="playerSearchInput" placeholder="Search name, Discord ID, or region..." style="width:260px;height:34px;font-size:12px;" />
+                <button id="playerRefreshBtn" class="btn sec sm" style="height:34px;padding:0 13px;">Refresh</button>
               </div>
             </div>
             <div style="overflow-x:auto;">
@@ -1635,30 +1727,29 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
     </section>
 
-    <!-- TAB 3: FOUNDER ADMIN CONTROLS (KAGERA Tactile Power Bento Grid!) -->
+    <!-- TAB 3: FOUNDER ADMIN CONTROLS (Monochrome Liquid-Glass Power Grid!) -->
     <section id="tab-controls" class="tab-view">
       <div class="subtab-scroll">
         <div class="bento-container">
-          <div class="bento glow-copper bento-pad stagger">
+          <div class="bento bento-pad stagger">
             <div class="bento-top" style="margin-bottom:12px;">
               <div>
                 <div class="bento-title">Active Target Collector</div>
-                <div class="bento-sub">Paste any Discord User ID or click Manage on any beacon / player</div>
+                <div class="bento-sub">paste any discord user id or click manage on any beacon</div>
               </div>
-              <span class="bento-orb-btn">◎</span>
             </div>
             <div class="row" style="margin-top:0;">
               <input id="targetUserInput" class="mono" placeholder="Discord User ID (e.g. 1353346349680300032)" style="flex:1;min-width:260px;" />
-              <button id="inspectTargetBtn" class="btn">Inspect Wallet</button>
+              <button id="inspectTargetBtn" class="btn" style="height:40px;">Inspect Wallet</button>
             </div>
-            <div id="targetInspectResult" class="mono" style="margin-top:12px;font-size:11.5px;color:rgba(243,245,248,0.82);"></div>
+            <div id="targetInspectResult" class="mono" style="margin-top:12px;font-size:11.5px;color:rgba(255,255,255,0.78);"></div>
           </div>
 
           <div class="ctrl-grid">
-            <div class="bento glow-jade bento-pad stagger">
-              <div class="bento-top" style="margin-bottom:6px;">
-                <div><div class="bento-title">Currency &amp; Items</div><div class="bento-sub">Atomic SQLite Balance Edit</div></div>
-                <span class="bento-orb-btn">+</span>
+            <div class="bento allow-overflow bento-pad stagger">
+              <div style="margin-bottom:6px;">
+                <div class="bento-title">Currency &amp; Items</div>
+                <div class="bento-sub">atomic sqlite balance edit</div>
               </div>
               <label>Item / Currency</label>
               <select id="itemSlug"></select>
@@ -1678,7 +1769,7 @@ const DASHBOARD_HTML = `<!doctype html>
               </div>
               <label>Audit Reason (Optional)</label>
               <input id="itemReason" placeholder="e.g. giveaway prize / testing" />
-              <div class="row"><button id="itemSubmitBtn" class="btn jade" style="flex:1;">Apply Adjustment</button></div>
+              <div class="row"><button id="itemSubmitBtn" class="btn" style="flex:1;">Apply Adjustment</button></div>
               <div class="row" style="margin-top:10px;">
                 <button class="btn sec sm quick-grant" data-slug="gold" data-amt="10000">+10k Gold</button>
                 <button class="btn sec sm quick-grant" data-slug="tickets" data-amt="50">+50 Tickets</button>
@@ -1688,10 +1779,10 @@ const DASHBOARD_HTML = `<!doctype html>
               </div>
             </div>
 
-            <div class="bento glow-crimson bento-pad stagger">
-              <div class="bento-top" style="margin-bottom:6px;">
-                <div><div class="bento-title">Mint Character Card</div><div class="bento-sub">Instant Print # Assignment</div></div>
-                <span class="bento-orb-btn">★</span>
+            <div class="bento allow-overflow bento-pad stagger">
+              <div style="margin-bottom:6px;">
+                <div class="bento-title">Mint Character Card</div>
+                <div class="bento-sub">instant print # assignment</div>
               </div>
               <label>Search Character</label>
               <input id="charSearch" placeholder="Type name (Gojo, Mahoraga, Rias...)" />
@@ -1705,13 +1796,13 @@ const DASHBOARD_HTML = `<!doctype html>
                 <option value="2">★★☆☆☆ Standard</option>
                 <option value="1">★☆☆☆☆ Worn</option>
               </select>
-              <div class="row" style="margin-top:18px;"><button id="mintSubmitBtn" class="btn accent" style="flex:1;">Mint Card to Target</button></div>
+              <div class="row" style="margin-top:18px;"><button id="mintSubmitBtn" class="btn" style="flex:1;">Mint Card to Target</button></div>
             </div>
 
-            <div class="bento glow-gold bento-pad stagger">
-              <div class="bento-top" style="margin-bottom:6px;">
-                <div><div class="bento-title">Cosmetics &amp; Cooldowns</div><div class="bento-sub">Frames · Optical Glows · Timers</div></div>
-                <span class="bento-orb-btn">❖</span>
+            <div class="bento allow-overflow bento-pad stagger">
+              <div style="margin-bottom:6px;">
+                <div class="bento-title">Cosmetics &amp; Cooldowns</div>
+                <div class="bento-sub">frames · optical glows · timers</div>
               </div>
               <label>Cosmetic Type</label>
               <select id="cosType">
@@ -1724,8 +1815,8 @@ const DASHBOARD_HTML = `<!doctype html>
                 <button id="cosGrantBtn" class="btn" style="flex:1;">Grant</button>
                 <button id="cosRemoveBtn" class="btn danger">Remove</button>
               </div>
-              <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line);">
-                <div class="bento-sub" style="margin-bottom:10px;">Clear Drop · Grab · Daily · Work · Vote · Visit Energy</div>
+              <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line-soft);">
+                <div class="bento-sub" style="margin-bottom:10px;">clear drop · grab · daily · work · vote · visit energy</div>
                 <button id="resetCdBtn" class="btn sec" style="width:100%;">Reset Target Cooldowns</button>
               </div>
             </div>
@@ -1734,77 +1825,103 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
     </section>
 
-    <!-- TAB 4: SERVER HEALTH, WISPBYTE BENTO & AUDIT (Exact 6-Card Asymmetric Tactile Bento Showcase!) -->
+    <!-- TAB 4: SERVER HEALTH & AUDIT (EXACT 2-UP / WIDE PULSE / 2-UP HARDWARE SHOWCASE!) -->
     <section id="tab-server" class="tab-view">
       <div class="subtab-scroll">
         <div class="bento-container">
-          <!-- Row 1: Compact Crimson + Compact Jade + Wide Copper Hero -->
-          <div class="bento-asym-top">
-            <div class="bento glow-crimson bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Wispbyte CPU</div><div class="bento-sub">35% Free Cap</div></div>
-                <span class="bento-orb-btn">›</span>
+          <!-- Row 1: Activity-Style CPU + Sleep-Style Runtime -->
+          <div class="hw-grid-2">
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div>
+                <div class="bento-title lg">Wispbyte CPU</div>
+                <div id="srvCpuSub" class="bento-sub">optimal · 35% cap</div>
               </div>
-              <div id="srvSparkCpu" style="height:56px;"></div>
-              <div class="dot-readout"><span id="srvDotCpu"></span><span class="dot-unit">% load</span></div>
+              <div class="hw-stat-row">
+                <span id="srvDotCpu"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+                  <span>%</span>
+                </div>
+              </div>
+              <div id="srvChartCpu" class="hw-chart hw-chart-md"></div>
             </div>
 
-            <div class="bento glow-jade bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Memory RSS</div><div id="srvRamSub" class="bento-sub">of 512 MB</div></div>
-                <span class="bento-orb-btn">›</span>
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div>
+                <div class="bento-title lg">Bot Runtime</div>
+                <div id="srvStatusBadge" class="bento-sub">online · wispbyte</div>
               </div>
-              <div id="srvArcRam" style="height:56px;"></div>
-              <div class="dot-readout"><span id="srvDotRam"></span><span class="dot-unit">MB</span></div>
-            </div>
-
-            <div class="bento glow-copper bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Bot Runtime Uptime</div><div id="srvStatusBadge" class="bento-sub">Wispbyte Live Telemetry</div></div>
-                <span class="bento-orb-btn">⚡</span>
+              <div class="hw-stat-row">
+                <span id="srvDotUptime"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                  <span>live</span>
+                </div>
               </div>
-              <div class="dot-readout" style="margin:auto 0;"><span id="srvDotUptime"></span><span class="dot-unit">Live</span></div>
-              <div class="bento-sub mono" id="srvHostMeta">Node: -- · Guilds: 1</div>
+              <div id="srvChartUptime" class="hw-chart hw-chart-md"></div>
             </div>
           </div>
 
-          <!-- Row 2: Wide Forest DB Card w/ Equalizer Dots + Compact Forest Ping + Compact Gold Health Dial -->
-          <div class="bento-asym-bot">
-            <div class="bento glow-forest bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">SQLite Vault Database</div><div class="bento-sub">WAL Live Snapshot Storage</div></div>
-                <button id="backupNowBtn" class="btn jade sm">Backup Now</button>
+          <!-- Row 2: Wide Heart-Rate-Style Live Gateway Ping Pulse Chart -->
+          <div class="bento bento-pad bento-tile-wide stagger">
+            <div class="bento-top">
+              <div>
+                <div class="bento-title lg">Gateway Ping</div>
+                <div id="srvPingSub" class="bento-sub">resting · discord ws</div>
               </div>
-              <div class="dot-readout" style="margin-top:10px;"><span id="srvDotDb"></span><span class="dot-unit">KB</span></div>
-              <div id="backupStatusText" class="mono" style="font-size:10.5px;color:var(--muted);margin-top:4px;">Ready for instant compressed backup</div>
-              <div id="srvDbEq" class="dot-eq"></div>
+              <div class="hw-stat-right">
+                <span id="srvDotPing"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                  <span>ms</span>
+                </div>
+              </div>
+            </div>
+            <div id="srvChartPing" class="hw-chart hw-chart-wide"></div>
+          </div>
+
+          <!-- Row 3: Stress-Style SQLite Vault + Energy-Style Memory RSS -->
+          <div class="hw-grid-2">
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div class="bento-top">
+                <div>
+                  <div class="bento-title lg">SQLite Vault</div>
+                  <div id="backupStatusText" class="bento-sub">wal live snapshot</div>
+                </div>
+                <button id="backupNowBtn" class="btn sec sm">Backup</button>
+              </div>
+              <div class="hw-stat-row">
+                <span id="srvDotDb"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg>
+                  <span>kb</span>
+                </div>
+              </div>
+              <div id="srvDbChart" class="hw-chart hw-chart-md"></div>
             </div>
 
-            <div class="bento glow-forest bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Discord Ping</div><div class="bento-sub">Gateway WS</div></div>
-                <span class="bento-orb-btn">◎</span>
+            <div class="bento bento-pad bento-tile-tall stagger">
+              <div>
+                <div class="bento-title lg">Memory RSS</div>
+                <div id="srvRamSub" class="bento-sub">of 512 mb</div>
               </div>
-              <div class="dot-readout" style="margin-top:6px;"><span id="srvDotPing"></span><span class="dot-unit">ms</span></div>
-              <div id="srvSparkPing" style="height:54px;margin-top:auto;"></div>
-            </div>
-
-            <div class="bento glow-gold bento-pad bento-tile-tall stagger">
-              <div class="bento-top">
-                <div><div class="bento-title">Live Economy</div><div class="bento-sub">Active Events</div></div>
-                <span class="bento-orb-btn">✦</span>
+              <div class="hw-stat-row">
+                <span id="srvDotRam"></span>
+                <div class="hw-badge">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="7" width="15" height="10" rx="2"/><rect x="19" y="10" width="2" height="4" rx="1"/></svg>
+                  <span>mb</span>
+                </div>
               </div>
-              <div id="srvDialEcon" style="height:106px;display:grid;place-items:center;"></div>
-              <div id="srvEconSub" class="bento-sub mono" style="text-align:center;">0 Auctions · 0 Bounties</div>
+              <div id="srvChartRam" class="hw-chart hw-chart-md"></div>
             </div>
           </div>
 
           <!-- Connected Discord Servers Transparency Card -->
-          <div class="bento glow-obsidian stagger">
-            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);">
+          <div class="bento stagger">
+            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line-soft);">
               <div>
                 <div class="bento-title">Connected Discord Servers</div>
-                <div id="connectedGuildsSub" class="bento-sub">Live servers where Kagera#1768 is active</div>
+                <div id="connectedGuildsSub" class="bento-sub">live servers where kagera#1768 is active</div>
               </div>
               <button id="scopeAllBtn" class="btn sec sm">View All Global</button>
             </div>
@@ -1816,12 +1933,12 @@ const DASHBOARD_HTML = `<!doctype html>
             </div>
           </div>
 
-          <!-- Full-Width Rounded Audit Log Bento Card -->
-          <div class="bento glow-obsidian stagger">
-            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);">
+          <!-- Full-Width Audit Trail Card -->
+          <div class="bento stagger">
+            <div class="bento-pad" style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line-soft);">
               <div>
                 <div class="bento-title">Founder Audit Trail</div>
-                <div id="auditCountSub" class="bento-sub">0 Recorded Events</div>
+                <div id="auditCountSub" class="bento-sub">0 recorded events</div>
               </div>
               <button id="refreshSrvBtn" class="btn sec sm">Refresh</button>
             </div>
@@ -1996,109 +2113,277 @@ function animateDotCounter(elId, targetNum, dotSize, opts) {
   state.raf = requestAnimationFrame(step);
 }
 
-const sparkCache = new Map();
-function updateSparkCurve(containerId, values, color, glowColor) {
-  const el = $(containerId);
-  if (!el) return;
-  const raw = Array.isArray(values) ? values.filter((v) => typeof v === "number" && Number.isFinite(v)) : [];
-  const sig = raw.join(",") + "|" + color;
-  if (sparkCache.get(containerId) === sig) return;
-  sparkCache.set(containerId, sig);
+/* =========================================================================
+   5 MONOCHROME HARDWARE INSTRUMENT CHART RENDERERS (100% SQL / Live Data!)
+   Smooth requestAnimationFrame Physics — Zero Broken SVG CSS Keyframes!
+   Matches Activity · Sleep Time · Heart Rate · Stress · Energy Aesthetic
+   ========================================================================= */
+const chartCache = new Map();
+const chartRafMap = new Map();
 
-  // Measure actual container aspect ratio so glowing orb is ALWAYS a 100% perfect circle (never oval!)
-  const rect = el.getBoundingClientRect();
-  const W = Math.max(120, Math.round(rect.width || 168));
-  const H = Math.max(44, Math.round(rect.height || 52));
-  const pts = raw.length >= 2 ? raw : raw.length === 1 ? [raw[0], raw[0]] : [0, 0];
-  const maxV = Math.max(...pts);
-  const minV = Math.min(...pts);
-  const flat = maxV === minV;
-  const span = Math.max(0.0001, maxV - minV);
-  const padX = 12, padY = 12;
-  const coords = pts.map((v, i) => [
-    padX + (i / Math.max(1, pts.length - 1)) * (W - padX * 2 - 4),
-    flat ? H * 0.56 : H - padY - ((v - minV) / span) * (H - padY * 2),
-  ]);
-  let d = "M" + coords[0][0].toFixed(1) + "," + coords[0][1].toFixed(1);
-  for (let i = 1; i < coords.length; i++) {
-    const px = coords[i - 1][0], py = coords[i - 1][1];
-    const cx = coords[i][0], cy = coords[i][1];
-    const mx = (px + cx) / 2;
-    d += " C" + mx.toFixed(1) + "," + py.toFixed(1) + " " + mx.toFixed(1) + "," + cy.toFixed(1) + " " + cx.toFixed(1) + "," + cy.toFixed(1);
+function runChartAnim(containerId, durationMs, drawFn) {
+  const prevRaf = chartRafMap.get(containerId);
+  if (prevRaf) cancelAnimationFrame(prevRaf);
+  const start = performance.now();
+  function frame(now) {
+    const t = Math.min(1, (now - start) / durationMs);
+    const ease = 1 - Math.pow(1 - t, 3);
+    drawFn(ease);
+    if (t < 1) {
+      chartRafMap.set(containerId, requestAnimationFrame(frame));
+    } else {
+      chartRafMap.delete(containerId);
+    }
   }
-  const last = coords[coords.length - 1];
-  const uid = containerId + "_" + Math.random().toString(36).slice(2, 6);
-  el.innerHTML =
-    '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '">' +
-      '<defs>' +
-        '<linearGradient id="g_' + uid + '" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="' + W + '" y2="0">' +
-          '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.14"/>' +
-          '<stop offset="100%" stop-color="' + color + '" stop-opacity="1"/>' +
-        '</linearGradient>' +
-      '</defs>' +
-      '<path id="p_' + uid + '" class="spark-path-anim" d="' + d + '" fill="none" stroke="url(#g_' + uid + ')" stroke-width="3" stroke-linecap="round"/>' +
-      '<circle r="2.2" fill="#ffffff" opacity="0.72">' +
-        '<animateMotion dur="3.4s" repeatCount="indefinite" keySplines="0.4 0 0.2 1" calcMode="spline"><mpath href="#p_' + uid + '"/></animateMotion>' +
-      '</circle>' +
-      '<circle class="orb-sonar" cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="8.5" fill="' + glowColor + '"/>' +
-      '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.6" fill="#ffffff"/>' +
-    '</svg>';
+  drawFn(0.18);
+  chartRafMap.set(containerId, requestAnimationFrame(frame));
 }
 
-const arcSpringState = new Map();
-function updateAnimatedArc(containerId, targetPct, color) {
+function resampleSeries(values, targetLen) {
+  const src = Array.isArray(values) && values.length > 0 ? values.map((v) => Number(v) || 0) : [0];
+  if (src.length === targetLen) return src;
+  if (src.length === 1) return Array(targetLen).fill(src[0]);
+  const out = [];
+  for (let i = 0; i < targetLen; i++) {
+    const pos = (i / Math.max(1, targetLen - 1)) * (src.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.min(src.length - 1, Math.ceil(pos));
+    const f = pos - lo;
+    out.push(src[lo] * (1 - f) + src[hi] * f);
+  }
+  return out;
+}
+
+// 1. ACTIVITY STYLE: Fine vertical tick ruler + solid pure-white active blocks
+function renderBlockActivityStrip(containerId, values, leftLbl, rightLbl) {
   const el = $(containerId);
   if (!el) return;
-  const target = Math.max(0.02, Math.min(0.98, Number.isFinite(targetPct) ? targetPct : 0));
-  const prev = arcSpringState.get(containerId);
-  if (prev && Math.abs(prev.target - target) < 0.004 && prev.settled) return;
-  if (prev && prev.raf) cancelAnimationFrame(prev.raf);
+  const raw = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
+  const sig = "blk|" + raw.join(",") + "|" + leftLbl + "|" + rightLbl;
+  if (chartCache.get(containerId) === sig) return;
+  chartCache.set(containerId, sig);
 
-  const state = { current: prev ? prev.current : 0.02, target, settled: false, raf: 0 };
-  arcSpringState.set(containerId, state);
+  const slots = 16;
+  const arr = resampleSeries(raw, slots);
+  const maxV = Math.max(0.0001, ...arr);
+  const hasSignal = arr.some((v) => v > 0);
+  const W = 200, H = 22;
+  const step = W / slots;
 
-  const W = 180, H = 58, cx = 90, cy = 88, r = 74;
-  const startA = Math.PI * 1.15;
-  const endA = Math.PI * 1.85;
-  const pt = (a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
-  const s = pt(startA), e = pt(endA);
-
-  function drawFrame() {
-    state.current += (state.target - state.current) * 0.14;
-    if (Math.abs(state.target - state.current) < 0.002) {
-      state.current = state.target;
-      state.settled = true;
+  runChartAnim(containerId, 580, (p) => {
+    let svg = "";
+    for (let i = 0; i < slots; i++) {
+      const cx = i * step + step * 0.5;
+      svg += '<line x1="' + cx.toFixed(1) + '" y1="5" x2="' + cx.toFixed(1) + '" y2="19" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>';
+      const norm = hasSignal ? arr[i] / maxV : 0;
+      if (norm > 0.12) {
+        const localP = Math.max(0, Math.min(1, (p * 1.35) - (i / slots) * 0.35));
+        const bw = Math.max(4.2, Math.min(step * 0.72, 3.6 + norm * (step * 0.48)));
+        const bh = Math.max(2, (7 + norm * 11) * localP);
+        const y = 19 - bh;
+        const op = (0.58 + norm * 0.42).toFixed(2);
+        svg += '<rect x="' + (cx - bw / 2).toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="1" fill="#ffffff" opacity="' + op + '"/>';
+      }
     }
-    const curA = startA + (endA - startA) * state.current;
-    const c = pt(curA);
+    if (!hasSignal) {
+      const cx = (slots - 1) * step + step * 0.5;
+      svg += '<rect class="hw-live-breath" x="' + (cx - 2.5).toFixed(1) + '" y="' + (19 - 5 * p).toFixed(1) + '" width="5" height="' + (5 * p).toFixed(1) + '" rx="1" fill="#ffffff" opacity="0.72"/>';
+    }
     el.innerHTML =
-      '<svg width="100%" height="100%" viewBox="0 0 ' + W + ' ' + H + '">' +
-        '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + e[0].toFixed(1) + ',' + e[1].toFixed(1) + '" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="5.5" stroke-linecap="round"/>' +
-        '<path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' A' + r + ',' + r + ' 0 0 1 ' + c[0].toFixed(1) + ',' + c[1].toFixed(1) + '" fill="none" stroke="' + color + '" stroke-width="5.8" stroke-linecap="round"/>' +
-        '<circle class="orb-sonar" cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="9.5" fill="' + color + '"/>' +
-        '<circle cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="4" fill="#ffffff"/>' +
-      '</svg>';
-    if (!state.settled) {
-      state.raf = requestAnimationFrame(drawFrame);
-    }
-  }
-  state.raf = requestAnimationFrame(drawFrame);
+      '<svg width="100%" height="22" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="display:block;">' + svg + '</svg>' +
+      '<div class="hw-axis"><span>' + esc(leftLbl) + '</span><span>' + esc(rightLbl) + '</span></div>';
+  });
 }
 
-function renderDotEqualizer(containerId, ratio, count, activeColor) {
+// 2. SLEEP-TIME STYLE: Solid white stepped histogram silhouette over faint tick ruler
+function renderSteppedAreaStrip(containerId, values, leftLbl, rightLbl) {
   const el = $(containerId);
   if (!el) return;
-  const safeRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
-  const lit = safeRatio <= 0 ? 0 : Math.max(1, Math.min(count, Math.round(safeRatio * count)));
-  let html = "";
-  for (let i = 0; i < count; i++) {
-    const on = i < lit;
-    const isFrontier = on && i === lit - 1;
-    const col = on ? (i > count * 0.72 ? "#e8bc54" : activeColor) : "rgba(255,255,255,0.12)";
-    const op = on ? (0.45 + 0.55 * (i / Math.max(1, lit - 1))).toFixed(2) : "1";
-    html += '<i class="' + (isFrontier ? "frontier" : "") + '" style="background:' + col + ';opacity:' + op + ';box-shadow:' + (on ? "0 0 8px " + col : "none") + ';transition-delay:' + (i * 18) + 'ms;"></i>';
+  const raw = Array.isArray(values) ? values.map((v) => Number(v) || 0) : [];
+  const sig = "step|" + raw.join(",") + "|" + leftLbl + "|" + rightLbl;
+  if (chartCache.get(containerId) === sig) return;
+  chartCache.set(containerId, sig);
+
+  const slots = 14;
+  const arr = resampleSeries(raw, slots);
+  const maxV = Math.max(0.0001, ...arr);
+  const hasSignal = arr.some((v) => v > 0);
+  const W = 200, H = 22;
+  const step = W / slots;
+  let ticks = "";
+  for (let i = 0; i < slots; i++) {
+    const cx = i * step + step * 0.5;
+    ticks += '<line x1="' + cx.toFixed(1) + '" y1="7" x2="' + cx.toFixed(1) + '" y2="20" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>';
   }
-  el.innerHTML = html;
+  const innerL = 12, innerR = W - 12;
+  const segW = (innerR - innerL) / slots;
+
+  runChartAnim(containerId, 640, (p) => {
+    let d = "M " + innerL + ",20";
+    for (let i = 0; i < slots; i++) {
+      const norm = hasSignal ? arr[i] / maxV : 0.08;
+      const h = (3.5 + norm * 14.5) * p;
+      const y = (20 - h).toFixed(1);
+      const x0 = (innerL + i * segW).toFixed(1);
+      const x1 = (innerL + (i + 1) * segW).toFixed(1);
+      d += " L " + x0 + "," + y + " L " + x1 + "," + y;
+    }
+    d += " L " + innerR + ",20 Z";
+    el.innerHTML =
+      '<svg width="100%" height="22" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="display:block;">' +
+        ticks +
+        '<path d="' + d + '" fill="#ffffff" opacity="0.96"/>' +
+      '</svg>' +
+      '<div class="hw-axis"><span>' + esc(leftLbl) + '</span><span>' + esc(rightLbl) + '</span></div>';
+  });
+}
+
+// 3. HEART-RATE STYLE: Left Y-axis scale + floating vertical white pill bars + dotted ruler
+function renderPulseRangeChart(containerId, values, leftLbl, midLbl, rightLbl) {
+  const el = $(containerId);
+  if (!el) return;
+  const raw = Array.isArray(values) && values.length > 0 ? values.map((v) => Number(v) || 0) : [0, 0];
+  const sig = "pulse|" + raw.join(",") + "|" + leftLbl + "|" + midLbl + "|" + rightLbl;
+  if (chartCache.get(containerId) === sig) return;
+  chartCache.set(containerId, sig);
+
+  const rect = el.getBoundingClientRect();
+  const W = Math.max(260, Math.round(rect.width || 380));
+  const H = 86;
+  const padL = 32, padR = 6, padT = 8, padB = 14;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const minRaw = Math.min(...raw);
+  const maxRaw = Math.max(...raw);
+  const yMin = minRaw === maxRaw ? Math.max(0, Math.floor(minRaw * 0.7)) : Math.floor(minRaw * 0.9);
+  const yMax = minRaw === maxRaw ? Math.max(10, Math.ceil(maxRaw * 1.3 + 4)) : Math.ceil(maxRaw * 1.12);
+  const yMid = Math.round((yMin + yMax) / 2);
+  const span = Math.max(1, yMax - yMin);
+
+  const count = Math.max(24, Math.min(48, Math.floor(plotW / 9.5)));
+  const sampled = resampleSeries(raw, count);
+  const barStep = plotW / count;
+  const barW = Math.max(2.3, Math.min(3.1, barStep * 0.36));
+
+  const yLabels =
+    '<text x="0" y="' + (padT + 4) + '" fill="rgba(255,255,255,0.44)" font-size="10" font-family="Inter,system-ui,sans-serif">' + fmtCompact(yMax) + '</text>' +
+    '<text x="0" y="' + (padT + plotH * 0.52) + '" fill="rgba(255,255,255,0.44)" font-size="10" font-family="Inter,system-ui,sans-serif">' + fmtCompact(yMid) + '</text>' +
+    '<text x="0" y="' + (padT + plotH) + '" fill="rgba(255,255,255,0.44)" font-size="10" font-family="Inter,system-ui,sans-serif">' + fmtCompact(yMin) + '</text>';
+
+  let dots = "";
+  const barSpecs = [];
+  for (let i = 0; i < count; i++) {
+    const x = padL + i * barStep + barStep * 0.5;
+    const v = sampled[i];
+    const prevV = sampled[Math.max(0, i - 1)];
+    const nextV = sampled[Math.min(count - 1, i + 1)];
+    const hiV = Math.max(v, (v + Math.max(prevV, nextV)) * 0.5);
+    const loV = Math.min(v, (v + Math.min(prevV, nextV)) * 0.5);
+
+    const yTop = padT + (1 - (hiV - yMin) / span) * plotH;
+    const yBot = padT + (1 - (loV - yMin) / span) * plotH;
+    const bh = Math.max(5.5, Math.min(22, (yBot - yTop) + 6.5));
+    const cy = Math.max(padT + bh / 2, Math.min(padT + plotH - bh / 2, (yTop + yBot) / 2));
+    barSpecs.push({ x, cy, bh, isLast: i === count - 1, op: i === count - 1 ? 1 : 0.72 + 0.26 * (i / count) });
+    dots += '<circle cx="' + x.toFixed(1) + '" cy="' + (H - 4) + '" r="0.9" fill="rgba(255,255,255,0.22)"/>';
+  }
+
+  runChartAnim(containerId, 680, (p) => {
+    let bars = "";
+    for (let i = 0; i < barSpecs.length; i++) {
+      const b = barSpecs[i];
+      const localP = Math.max(0.08, Math.min(1, p * 1.4 - (i / barSpecs.length) * 0.4));
+      const curH = b.bh * localP;
+      const curY = padT + plotH - (padT + plotH - b.cy) * localP - curH / 2;
+      bars += '<rect' + (b.isLast ? ' class="hw-live-breath"' : '') + ' x="' + (b.x - barW / 2).toFixed(1) + '" y="' + curY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + curH.toFixed(1) + '" rx="' + (barW / 2).toFixed(1) + '" fill="#ffffff" opacity="' + (b.op * localP).toFixed(2) + '"/>';
+    }
+    el.innerHTML =
+      '<svg width="100%" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="display:block;">' +
+        yLabels + dots + bars +
+      '</svg>' +
+      '<div class="hw-axis" style="padding-left:32px;"><span>' + esc(leftLbl) + '</span><span>' + esc(midLbl) + '</span><span>' + esc(rightLbl) + '</span></div>';
+  });
+}
+
+// 4. STRESS STYLE: Vertical tick ruler + variable-diameter pure white circles
+function renderDotPulseStrip(containerId, values, leftLbl, rightLbl) {
+  const el = $(containerId);
+  if (!el) return;
+  const raw = Array.isArray(values) && values.length > 0 ? values.map((v) => Number(v) || 0) : [0];
+  const sig = "dots|" + raw.join(",") + "|" + leftLbl + "|" + rightLbl;
+  if (chartCache.get(containerId) === sig) return;
+  chartCache.set(containerId, sig);
+
+  const slots = 14;
+  const arr = resampleSeries(raw, slots);
+  const maxV = Math.max(0.0001, ...arr);
+  let peakIdx = 0;
+  for (let i = 1; i < arr.length; i++) if (arr[i] > arr[peakIdx]) peakIdx = i;
+
+  const rect = el.getBoundingClientRect();
+  const W = Math.max(140, Math.round(rect.width || 180));
+  const H = 22;
+  const step = W / slots;
+
+  runChartAnim(containerId, 580, (p) => {
+    let svg = "";
+    for (let i = 0; i < slots; i++) {
+      const cx = i * step + step * 0.5;
+      const norm = arr[i] / maxV;
+      svg += '<line x1="' + cx.toFixed(1) + '" y1="6" x2="' + cx.toFixed(1) + '" y2="16" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>';
+      if (norm > 0.06) {
+        const localP = Math.max(0.12, Math.min(1, p * 1.38 - (i / slots) * 0.38));
+        const r = (1.5 + norm * 3.1) * localP;
+        const isPeak = i === peakIdx;
+        svg += '<circle' + (isPeak ? ' class="hw-live-breath"' : '') + ' cx="' + cx.toFixed(1) + '" cy="11" r="' + r.toFixed(2) + '" fill="#ffffff" opacity="' + (0.62 + norm * 0.38).toFixed(2) + '"/>';
+      }
+    }
+    el.innerHTML =
+      '<svg width="100%" height="22" viewBox="0 0 ' + W + ' ' + H + '" style="display:block;">' + svg + '</svg>' +
+      '<div class="hw-axis"><span>' + esc(leftLbl) + '</span><span>' + esc(rightLbl) + '</span></div>';
+  });
+}
+
+// 5. ENERGY STYLE: Stepped ascending pure-white progress fill over tick ruler
+function renderSteppedMeterStrip(containerId, ratio, leftLbl, rightLbl) {
+  const el = $(containerId);
+  if (!el) return;
+  const pct = Math.max(0.08, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+  const sig = "meter|" + pct.toFixed(3) + "|" + leftLbl + "|" + rightLbl;
+  if (chartCache.get(containerId) === sig) return;
+  chartCache.set(containerId, sig);
+
+  const slots = 16;
+  const W = 200, H = 22;
+  const step = W / slots;
+  let ticks = "";
+  for (let i = 0; i < slots; i++) {
+    const cx = i * step + step * 0.5;
+    ticks += '<line x1="' + cx.toFixed(1) + '" y1="6" x2="' + cx.toFixed(1) + '" y2="19" stroke="rgba(255,255,255,0.15)" stroke-width="1"/>';
+  }
+  const targetFillW = Math.max(20, Math.round(pct * (W - 12)));
+
+  runChartAnim(containerId, 640, (p) => {
+    const fillW = Math.max(8, targetFillW * p);
+    const segs = 4;
+    const segW = fillW / segs;
+    let d = "M 6,19";
+    for (let s = 0; s < segs; s++) {
+      const h = 4 + ((s + 1) / segs) * 9.5;
+      const y = (19 - h).toFixed(1);
+      const x0 = (6 + s * segW).toFixed(1);
+      const x1 = (6 + (s + 1) * segW).toFixed(1);
+      d += " L " + x0 + "," + y + " L " + x1 + "," + y;
+    }
+    d += " L " + (6 + fillW).toFixed(1) + ",19 Z";
+    el.innerHTML =
+      '<svg width="100%" height="22" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="display:block;">' +
+        ticks +
+        '<path d="' + d + '" fill="#ffffff" opacity="0.96"/>' +
+      '</svg>' +
+      '<div class="hw-axis"><span>' + esc(leftLbl) + '</span><span>' + esc(rightLbl) + '</span></div>';
+  });
 }
 
 /* =========================================================================
@@ -2187,20 +2472,7 @@ function upgradeAllSelects() {
   document.querySelectorAll("select").forEach((s) => syncCustomSelect(s));
 }
 
-function renderPrecisionDial(containerId, numStr, color) {
-  const el = $(containerId);
-  if (!el) return;
-  el.innerHTML =
-    '<div style="position:relative;width:102px;height:102px;display:grid;place-items:center;">' +
-      '<svg width="102" height="102" viewBox="0 0 102 102" style="position:absolute;inset:0;">' +
-        '<circle cx="51" cy="51" r="45" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>' +
-        '<circle cx="51" cy="51" r="45" fill="none" stroke="' + color + '" stroke-width="2.4" stroke-dasharray="195 95" stroke-linecap="round" transform="rotate(-115 51 51)"/>' +
-      '</svg>' +
-      '<div>' + renderDotMatrix(numStr, 2.7) + '</div>' +
-    '</div>';
-}
-
-/* ---- Smooth Sliding Pill Tabs ---- */
+/* ---- Smooth Sliding Monochrome Nav Tabs ---- */
 function positionNavSlider(btn) {
   const slider = $("navSlider");
   const parent = $("navPills");
@@ -2208,7 +2480,7 @@ function positionNavSlider(btn) {
   const pr = parent.getBoundingClientRect();
   const br = btn.getBoundingClientRect();
   slider.style.width = br.width + "px";
-  slider.style.transform = "translateX(" + (br.left - pr.left - 4) + "px)";
+  slider.style.transform = "translateX(" + (br.left - pr.left - 3) + "px)";
 }
 function switchTab(tabName) {
   document.querySelectorAll(".nav-btn").forEach((b) => {
@@ -2220,9 +2492,8 @@ function switchTab(tabName) {
     v.classList.toggle("active", v.id === "tab-" + tabName);
   });
   $("earthViewport").classList.toggle("dimmed", tabName !== "command");
-  // Re-measure sparklines & replay spring sweep cleanly on the newly visible tab!
   requestAnimationFrame(() => {
-    sparkCache.clear();
+    chartCache.clear();
     if (lastTelemetry) refreshTelemetry();
   });
 }
@@ -2635,7 +2906,7 @@ function renderSpaceAndEarth(t) {
 
   for (let i = 0; i < labelCandidates.length; i++) {
     const c = labelCandidates[i];
-    const tagText = String(c.member.displayName || c.member.username).slice(0, 14);
+    const tagText = String(c.member.displayName || c.member.username).slice(0, 18);
     const coordText = Math.abs(c.ll[0]).toFixed(1) + (c.ll[0] >= 0 ? "°N " : "°S ") + Math.abs(c.ll[1]).toFixed(1) + (c.ll[1] >= 0 ? "°E" : "°W");
     ctx.font = "600 " + (11 * dpr) + "px Inter, Segoe UI, sans-serif";
     const tw = Math.max(76 * dpr, ctx.measureText(tagText).width + 26 * dpr);
@@ -2679,7 +2950,7 @@ function renderSpaceAndEarth(t) {
     ctx.lineWidth = (c.isSel ? 1.4 : 1) * dpr;
     ctx.stroke();
 
-    ctx.fillStyle = c.isSel ? "#35d499" : "#e8bc54";
+    ctx.fillStyle = c.isSel ? "#ffffff" : "#e8bc54";
     ctx.beginPath();
     ctx.arc(bx + 11 * dpr, by + th / 2, 3 * dpr, 0, Math.PI * 2);
     ctx.fill();
@@ -2725,10 +2996,10 @@ function renderSpaceAndEarth(t) {
     if (hit) {
       hoveredBeaconId = hit.member.userId;
       tip.innerHTML =
-        '<div style="color:var(--gold);font-weight:700;font-size:12px;">' + esc(hit.member.displayName) + '</div>' +
+        '<div style="color:#ffffff;font-weight:600;font-size:12px;">' + esc(hit.member.displayName) + '</div>' +
         '<div style="color:var(--muted);font-size:10px;">ID: ' + esc(hit.member.userId) + '</div>' +
-        '<div style="margin-top:4px;font-size:10.5px;">' + esc(hit.member.regionLabel) + '</div>' +
-        '<div style="color:var(--jade);font-size:10.5px;margin-top:2px;">' + fmtNum(hit.member.cardCount) + ' Cards · ' + fmtNum(hit.member.gold) + ' Gold</div>';
+        '<div style="margin-top:4px;font-size:10.5px;color:rgba(255,255,255,0.78);">' + esc(hit.member.regionLabel) + '</div>' +
+        '<div style="color:#ffffff;font-size:10.5px;margin-top:2px;">' + fmtNum(hit.member.cardCount) + ' Cards · ' + fmtNum(hit.member.gold) + ' Gold</div>';
       tip.style.left = Math.min(window.innerWidth - 220, e.clientX + 16) + "px";
       tip.style.top = Math.max(12, e.clientY - 14) + "px";
       tip.style.display = "block";
@@ -2743,43 +3014,20 @@ function renderSpaceAndEarth(t) {
   });
 })();
 
-/* ---- Charts & Data Rendering ---- */
+/* ---- Monochrome Rarity Bars ---- */
 function renderHorizontalBars(containerId, rows) {
   const el = $(containerId);
   if (!el) return;
   const maxV = Math.max(1, ...rows.map((r) => r.value));
-  el.innerHTML = rows.map((r) => {
+  el.innerHTML = rows.map((r, idx) => {
     const pct = Math.max(r.value > 0 ? 5 : 0, Math.round((r.value / maxV) * 100));
+    const op = (1 - idx * 0.14).toFixed(2);
     return '<div class="hbar-row">' +
       '<div class="hbar-lbl">' + esc(r.label) + '</div>' +
-      '<div class="hbar-track"><div class="hbar-fill" style="width:' + pct + '%;background:' + r.color + ';"></div></div>' +
+      '<div class="hbar-track"><div class="hbar-fill" style="width:' + pct + '%;opacity:' + op + ';"></div></div>' +
       '<div class="hbar-val">' + fmtCompact(r.value) + '</div>' +
     '</div>';
   }).join("");
-}
-
-function renderDivergingChart(series) {
-  const el = $("divergingChart");
-  if (!el || !series || !series.length) return;
-  const W = 312, H = 152, midY = 86;
-  const maxUp = Math.max(4, ...series.map((s) => s.drops));
-  const maxDn = Math.max(2, ...series.map((s) => s.joins));
-  const padL = 8, padR = 8;
-  const step = (W - padL - padR) / series.length;
-  const barW = Math.max(8, Math.min(14, step * 0.5));
-  let bars = "";
-  series.forEach((s, i) => {
-    const x = padL + i * step + (step - barW) / 2;
-    const cx = x + barW / 2;
-    const upH = s.drops > 0 ? Math.max(5, (s.drops / maxUp) * 62) : 2;
-    const dnH = s.joins > 0 ? Math.max(5, (s.joins / maxDn) * 40) : 2;
-    bars += '<rect class="div-bar-up" style="animation-delay:' + (i * 38) + 'ms" x="' + x.toFixed(1) + '" y="' + (midY - upH).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + upH.toFixed(1) + '" fill="#df6b24" rx="3"/>';
-    bars += '<rect class="div-bar-dn" style="animation-delay:' + (i * 38) + 'ms" x="' + x.toFixed(1) + '" y="' + (midY + 2).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + dnH.toFixed(1) + '" fill="#35d499" rx="3"/>';
-    if (s.drops > 0) bars += '<text x="' + cx.toFixed(1) + '" y="' + (midY - upH - 4).toFixed(1) + '" text-anchor="middle" fill="#f3a877" font-size="8.5" font-family="monospace">' + s.drops + '</text>';
-    if (s.joins > 0) bars += '<text x="' + cx.toFixed(1) + '" y="' + (midY + dnH + 10).toFixed(1) + '" text-anchor="middle" fill="#7be8be" font-size="8.5" font-family="monospace">' + s.joins + '</text>';
-    bars += '<text x="' + cx.toFixed(1) + '" y="146" text-anchor="middle" fill="#7f8ea3" font-size="8.5" font-family="monospace">' + esc(s.day) + '</text>';
-  });
-  el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '"><line x1="6" y1="' + midY + '" x2="' + (W - 6) + '" y2="' + midY + '" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>' + bars + '</svg>';
 }
 
 function avatarHtml(m) {
@@ -2838,11 +3086,11 @@ function syncGuildDropdown(guilds, totalGlobal) {
     $("connectedGuildsSub").textContent = guilds.length + " Discord server" + (guilds.length === 1 ? "" : "s") + " connected · " + fmtNum(totalGlobal) + " total human members";
     tbody.innerHTML = guilds.map((g) =>
       '<tr class="pick' + (g.id === selectedGuildId ? " selected" : "") + '">' +
-        '<td style="font-weight:600;">' + esc(g.name) + (g.id === "${PRIMARY_KAGERA_GUILD_ID}" ? ' <span class="mono" style="font-size:10px;color:var(--gold);margin-left:6px;">MAIN</span>' : "") + '</td>' +
+        '<td style="font-weight:500;">' + esc(g.name) + (g.id === "${PRIMARY_KAGERA_GUILD_ID}" ? ' <span class="mono" style="font-size:9.5px;color:rgba(255,255,255,0.72);background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;margin-left:6px;">MAIN</span>' : "") + '</td>' +
         '<td class="mono" style="color:var(--muted);">' + esc(g.id) + '</td>' +
-        '<td class="mono" style="color:var(--jade);font-weight:700;">' + fmtNum(g.humanCount) + '</td>' +
-        '<td class="mono">' + fmtNum(g.memberCount) + '</td>' +
-        '<td><button class="btn sec sm focus-guild-btn" data-gid="' + esc(g.id) + '">' + (g.id === selectedGuildId ? "Active" : "Focus ›") + '</button></td>' +
+        '<td class="mono" style="color:#ffffff;font-weight:600;">' + fmtNum(g.humanCount) + '</td>' +
+        '<td class="mono" style="color:rgba(255,255,255,0.72);">' + fmtNum(g.memberCount) + '</td>' +
+        '<td><button class="btn sec sm focus-guild-btn" data-gid="' + esc(g.id) + '">' + (g.id === selectedGuildId ? "Active" : "Focus") + '</button></td>' +
       '</tr>'
     ).join("") || '<tr><td colspan="5" class="mono" style="color:var(--muted);padding:14px;">Waiting for bot guild heartbeat...</td></tr>';
 
@@ -2884,65 +3132,94 @@ async function refreshTelemetry() {
     const cpuSeries = serverCpuHist.length >= liveCpuSamples.length ? serverCpuHist : liveCpuSamples;
     const pingSeries = serverPingHist.length >= livePingSamples.length ? serverPingHist : livePingSamples;
 
-    $("onlineDot").className = h.online ? "live-dot" : "live-dot off";
-    $("onlineLabel").textContent = h.online ? "LIVE DISCORD" : "LOCAL SQLITE";
-    $("hostNodeLabel").textContent = String(h.hostNode || "HOST").slice(0, 16).toUpperCase();
+    $("onlineDot").className = h.online ? "status-pip" : "status-pip off";
 
     $("topCpu").textContent = h.cpuPct.toFixed(1) + "%";
-    $("topCpu").className = "v " + (h.cpuPct >= 22 ? "amber" : "jade");
-    $("topRam").textContent = h.rssMb + "/" + h.memLimitMb + "M";
+    $("topRam").textContent = h.rssMb + "M";
     $("topUptime").textContent = fmtUptime(h.uptimeMs);
 
-    // Tab 1: Animated Real Discord Server Members + Real SQLite Cards Minted
-    const liveServerMembers = h.memberCount > 0 ? h.memberCount : Math.max(e.totalMembersTracked, e.totalUsers);
-    animateDotCounter("dotMembers", liveServerMembers, 2.5);
-    animateDotCounter("dotCards", e.totalCards, 2.5);
-    animateDotCounter("dotGold", e.totalGold, 3.1);
-
+    const dayStart = series.length ? series[0].day : "10D";
+    const dayMid = series.length ? series[Math.floor(series.length / 2)].day : "5D";
+    const dayEnd = series.length ? series[series.length - 1].day : "NOW";
     const joinVals = series.map((s) => s.joins);
-    updateSparkCurve("cmdSparkMembers", joinVals, "#e85d75", "#d92638");
+    const dropVals = series.map((s) => s.drops);
+    const flowVals = series.map((s) => s.drops + s.joins);
+    const starArr = [stars["1"] || 0, stars["2"] || 0, stars["3"] || 0, stars["4"] || 0, stars["5"] || 0];
+
+    // Tab 1: Command — Strictly Monochrome Hardware Instrument Tiles (Live SQLite & Discord)
+    const liveServerMembers = h.memberCount > 0 ? h.memberCount : Math.max(e.totalMembersTracked, e.totalUsers);
+    $("cmdMemSub").textContent = h.online ? "synced live" : "sqlite local";
+    animateDotCounter("dotMembers", liveServerMembers, 2.7);
+    renderBlockActivityStrip("cmdChartMembers", joinVals, dayStart, dayEnd);
+
     const highRatio = e.totalCards > 0 ? ((stars["5"] || 0) + (stars["4"] || 0)) / e.totalCards : 0;
-    updateAnimatedArc("cmdArcCards", highRatio, "#35d499");
+    $("cmdCardsSub").textContent = Math.round(highRatio * 100) + "% high grade";
+    animateDotCounter("dotCards", e.totalCards, 2.7);
+    renderSteppedMeterStrip("cmdChartCards", e.totalCards > 0 ? Math.min(1, Math.max(0.14, highRatio)) : 0.08, "0%", "100%");
+
+    animateDotCounter("dotGold", e.totalGold, 3.0);
+    const hasDrops = dropVals.some((v) => v > 0);
+    renderSteppedAreaStrip("cmdChartGold", hasDrops ? dropVals : starArr, hasDrops ? dayStart : "1★", hasDrops ? dayEnd : "5★");
 
     renderHorizontalBars("starBarsBox", [
-      { label: "5★ Mint", value: stars["5"] || 0, color: "#e8bc54" },
-      { label: "4★ Fine", value: stars["4"] || 0, color: "#35d499" },
-      { label: "3★ Good", value: stars["3"] || 0, color: "#52a8ff" },
-      { label: "2★ Std", value: stars["2"] || 0, color: "#8b95a5" },
-      { label: "1★ Worn", value: stars["1"] || 0, color: "#df6b24" },
+      { label: "5★ Mint", value: stars["5"] || 0 },
+      { label: "4★ Fine", value: stars["4"] || 0 },
+      { label: "3★ Good", value: stars["3"] || 0 },
+      { label: "2★ Std", value: stars["2"] || 0 },
+      { label: "1★ Worn", value: stars["1"] || 0 },
     ]);
-    renderDotEqualizer("cmdDotEq", e.totalCards > 0 ? Math.min(1, e.totalCards / 1000) : 0, 22, "#35d499");
+    renderDotPulseStrip("cmdChartRarity", starArr, "1★", "5★");
 
     const flowTotal = series.reduce((a, s) => a + s.drops + s.joins, 0);
-    animateDotCounter("dotFlow", flowTotal, 2.0);
-    renderDivergingChart(series);
+    animateDotCounter("dotFlow", flowTotal, 2.5);
+    renderPulseRangeChart("cmdFlowChart", flowVals, dayStart, dayMid, dayEnd);
 
-    // Tab 2: Players Asymmetric Bento KPIs (Animated Real SQLite & Discord)
-    animateDotCounter("plDotMembers", liveServerMembers, 3.0);
-    updateSparkCurve("plSparkMembers", joinVals, "#e85d75", "#d92638");
+    // Tab 2: Players — Monochrome Hardware Instrument Row
+    $("plMemSub").textContent = (h.guildCount || 1) + " guild" + ((h.guildCount || 1) === 1 ? "" : "s") + " linked";
+    animateDotCounter("plDotMembers", liveServerMembers, 3.3);
+    renderBlockActivityStrip("plChartMembers", joinVals, dayStart, dayEnd);
+
     const activeCol = e.activeCollectors || 0;
-    animateDotCounter("plDotCollectors", activeCol, 3.0);
-    updateAnimatedArc("plArcCollectors", liveServerMembers > 0 ? activeCol / liveServerMembers : 0, "#35d499");
-    animateDotCounter("plDotGold", e.totalGold, 3.8);
-    renderDotEqualizer("plDotEq", e.totalTickets > 0 ? Math.min(1, e.totalTickets / 1000) : 0, 28, "#e8bc54");
+    const colPct = liveServerMembers > 0 ? Math.round((activeCol / liveServerMembers) * 100) : 0;
+    $("plColSub").textContent = colPct + "% active rate";
+    animateDotCounter("plDotCollectors", activeCol, 3.3);
+    renderSteppedMeterStrip("plChartCollectors", liveServerMembers > 0 ? activeCol / liveServerMembers : 0, "0%", "100%");
 
-    // Tab 4: Server & Audit Asymmetric 6-Tile Tactile Bento (Animated Real Host Telemetry)
-    $("srvStatusBadge").textContent = (h.online ? "Bot Online · " : "Admin Local · ") + String(h.hostNode || "Wispbyte");
-    $("srvHostMeta").textContent = "Node: " + String(h.hostNode || "HOST") + " · Guilds: " + h.guildCount + " · Roster: " + fmtNum(e.rosterSize);
-    animateDotCounter("srvDotCpu", h.cpuPct, 3.0, { decimals: 1 });
-    updateSparkCurve("srvSparkCpu", cpuSeries, "#e85d75", "#d92638");
-    $("srvRamSub").textContent = "of " + h.memLimitMb + " MB";
-    animateDotCounter("srvDotRam", h.rssMb, 3.0);
-    updateAnimatedArc("srvArcRam", h.rssMb / Math.max(1, h.memLimitMb), "#35d499");
-    $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(h.uptimeMs), 3.8);
-    animateDotCounter("srvDotDb", h.dbSizeKb, 3.6, { decimals: 1 });
-    renderDotEqualizer("srvDbEq", Math.min(1, h.dbSizeKb / 2048), 28, "#35d499");
-    if (h.pingMs != null) animateDotCounter("srvDotPing", h.pingMs, 2.8);
-    else $("srvDotPing").innerHTML = renderDotMatrix("--", 2.8);
-    updateSparkCurve("srvSparkPing", pingSeries, "#35d499", "#35d499");
-    const activeTotal = (e.activeAuctions || 0) + (e.activeBounties || 0) + (e.activeGiveaways || 0) + (e.activeMarket || 0);
-    renderPrecisionDial("srvDialEcon", String(activeTotal), "#9fb852");
-    $("srvEconSub").textContent = (e.activeAuctions || 0) + " Auctions · " + (e.activeBounties || 0) + " Bounties · " + (e.activeGiveaways || 0) + " GW";
+    $("plEconSub").textContent = fmtNum(e.totalTickets) + " tickets · " + fmtNum(e.totalGems) + " gems";
+    animateDotCounter("plDotGold", e.totalGold, 3.1);
+    renderPulseRangeChart("plChartFlow", dropVals.some((v) => v > 0) ? dropVals : flowVals, dayStart, dayMid, dayEnd);
+
+    // Tab 4: Server & Audit — Exact 2-Up / Wide Pulse / 2-Up Nothing Hardware Showcase
+    $("srvCpuSub").textContent = (h.cpuPct >= 22 ? "elevated" : "optimal") + " · 35% cap";
+    animateDotCounter("srvDotCpu", h.cpuPct, 3.4, { decimals: 1 });
+    renderBlockActivityStrip("srvChartCpu", cpuSeries.length ? cpuSeries : [h.cpuPct], "T-" + Math.max(1, cpuSeries.length), "NOW");
+
+    $("srvStatusBadge").textContent = (h.online ? "online · " : "local · ") + String(h.hostNode || "wispbyte").toLowerCase();
+    $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(h.uptimeMs), 3.3);
+    const uptimeCurve = cpuSeries.length ? cpuSeries.map((c) => Math.max(1, 35 - c)) : [Math.max(1, 35 - h.cpuPct)];
+    renderSteppedAreaStrip("srvChartUptime", uptimeCurve, "BOOT", "LIVE");
+
+    const activeEvents = (e.activeAuctions || 0) + (e.activeBounties || 0) + (e.activeGiveaways || 0) + (e.activeMarket || 0);
+    $("srvPingSub").textContent = (h.pingMs != null && h.pingMs < 180 ? "resting" : "active") + " · discord ws · " + activeEvents + " live events";
+    if (h.pingMs != null) animateDotCounter("srvDotPing", h.pingMs, 3.4);
+    else $("srvDotPing").innerHTML = renderDotMatrix("--", 3.4);
+    renderPulseRangeChart("srvChartPing", pingSeries.length ? pingSeries : [h.pingMs || 0], "T-" + Math.max(1, pingSeries.length), "MID", "LIVE");
+
+    animateDotCounter("srvDotDb", h.dbSizeKb, 3.3, { decimals: 1 });
+    const dbPulseVals = [
+      Math.max(1, e.totalUsers),
+      Math.max(1, e.totalCards),
+      Math.max(1, e.activeAuctions + 1),
+      Math.max(1, e.activeBounties + 1),
+      Math.max(1, e.rosterSize / 50),
+      Math.max(1, h.dbSizeKb / 80),
+    ];
+    renderDotPulseStrip("srvDbChart", dbPulseVals, "WAL", "SYNCED");
+
+    const ramRatio = h.rssMb / Math.max(1, h.memLimitMb);
+    $("srvRamSub").textContent = Math.round(ramRatio * 100) + "% of " + h.memLimitMb + " mb";
+    animateDotCounter("srvDotRam", h.rssMb, 3.4);
+    renderSteppedMeterStrip("srvChartRam", ramRatio, "0 MB", h.memLimitMb + " MB");
   } catch (err) {
     console.warn("Telemetry refresh failed:", err);
   }
@@ -2981,9 +3258,9 @@ async function refreshGlobeAndPlayers(isBackgroundPoll) {
   $("joinManifestBody").innerHTML = globeMembers.slice(0, 35).map((m) =>
     '<tr class="pick' + (m.userId === selectedMemberId ? " selected" : "") + '" data-uid="' + esc(m.userId) + '">' +
       '<td class="mono" style="color:var(--muted);">' + esc(fmtTimeShort(m.joinedAt)) + '</td>' +
-      '<td><div style="display:flex;align-items:center;gap:7px;"><span class="mini-av">' + avatarHtml(m) + '</span><span style="font-weight:600;max-width:105px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.displayName) + '</span></div></td>' +
-      '<td class="mono" style="font-size:10px;color:var(--muted);max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.regionLabel.replace(/\\s*\\([^)]*\\)/, "")) + '</td>' +
-      '<td class="mono" style="text-align:right;color:var(--jade);font-weight:700;">' + fmtNum(m.cardCount) + '</td>' +
+      '<td><div style="display:flex;align-items:center;gap:7px;"><span class="mini-av">' + avatarHtml(m) + '</span><span style="font-weight:500;max-width:105px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.displayName) + '</span></div></td>' +
+      '<td class="mono" style="font-size:10px;color:var(--muted);max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.regionLabel.startsWith("Discord Privacy") ? "Private" : m.regionLabel.replace(/\\s*\\([^)]*\\)/, "")) + '</td>' +
+      '<td class="mono" style="text-align:right;color:#ffffff;font-weight:500;">' + fmtNum(m.cardCount) + '</td>' +
     '</tr>'
   ).join("") || '<tr><td colspan="4" class="mono" style="color:var(--muted);padding:14px;">No members recorded yet.</td></tr>';
 
@@ -2996,15 +3273,15 @@ async function refreshGlobeAndPlayers(isBackgroundPoll) {
 
   $("playersDirBody").innerHTML = globeMembers.map((m) =>
     '<tr class="pick" data-uid="' + esc(m.userId) + '">' +
-      '<td><div style="display:flex;align-items:center;gap:9px;"><span class="mini-av" style="width:28px;height:28px;">' + avatarHtml(m) + '</span><div><div style="font-weight:600;">' + esc(m.displayName) + '</div><div class="mono" style="font-size:10px;color:var(--muted);">@' + esc(m.username) + '</div></div></div></td>' +
-      '<td class="mono" style="color:var(--gold);">' + esc(m.userId) + '</td>' +
-      '<td class="mono" style="font-size:11px;">' + esc(m.regionLabel) + '</td>' +
+      '<td><div style="display:flex;align-items:center;gap:9px;"><span class="mini-av" style="width:28px;height:28px;">' + avatarHtml(m) + '</span><div><div style="font-weight:500;">' + esc(m.displayName) + '</div><div class="mono" style="font-size:10px;color:var(--muted);">@' + esc(m.username) + '</div></div></div></td>' +
+      '<td class="mono" style="color:rgba(255,255,255,0.72);">' + esc(m.userId) + '</td>' +
+      '<td class="mono" style="font-size:11px;color:rgba(255,255,255,0.76);">' + esc(m.regionLabel) + '</td>' +
       '<td class="mono" style="font-size:11px;color:var(--muted);">' + esc(fmtDate(m.joinedAt)) + '</td>' +
-      '<td class="mono" style="color:var(--jade);font-weight:700;">' + fmtNum(m.cardCount) + '</td>' +
+      '<td class="mono" style="color:#ffffff;font-weight:600;">' + fmtNum(m.cardCount) + '</td>' +
       '<td class="mono">' + fmtNum(m.gold) + '</td>' +
       '<td class="mono">' + fmtNum(m.tickets) + '</td>' +
       '<td class="mono">' + fmtNum(m.gems) + '</td>' +
-      '<td><button class="btn sec sm manage-row-btn" data-uid="' + esc(m.userId) + '">Manage ›</button></td>' +
+      '<td><button class="btn sec sm manage-row-btn" data-uid="' + esc(m.userId) + '">Manage</button></td>' +
     '</tr>'
   ).join("") || '<tr><td colspan="9" class="mono" style="color:var(--muted);padding:16px;">No players found.</td></tr>';
 
@@ -3027,14 +3304,14 @@ async function refreshGlobeAndPlayers(isBackgroundPoll) {
 async function refreshAudit() {
   const data = await api("/api/admin/audit");
   const list = data.entries || [];
-  $("auditCountSub").textContent = list.length + " Recent Events";
+  $("auditCountSub").textContent = list.length + " recent events";
   $("auditTableBody").innerHTML = list.map((e) =>
     '<tr>' +
       '<td class="mono" style="font-size:11px;color:var(--muted);">' + esc(fmtDate(e.createdAt)) + '</td>' +
       '<td class="mono" style="font-size:11px;">' + esc(e.actor) + '</td>' +
-      '<td class="mono" style="color:var(--jade);font-weight:700;">' + esc(e.action) + '</td>' +
-      '<td class="mono">' + esc(e.targetUserId) + '</td>' +
-      '<td class="mono" style="font-size:11px;">' + esc(JSON.stringify(e.details)) + '</td>' +
+      '<td class="mono" style="color:#ffffff;font-weight:600;">' + esc(e.action) + '</td>' +
+      '<td class="mono" style="color:rgba(255,255,255,0.78);">' + esc(e.targetUserId) + '</td>' +
+      '<td class="mono" style="font-size:11px;color:rgba(255,255,255,0.72);">' + esc(JSON.stringify(e.details)) + '</td>' +
       '<td style="color:var(--muted);">' + esc(e.reason || "—") + '</td>' +
     '</tr>'
   ).join("") || '<tr><td colspan="6" class="mono" style="color:var(--muted);padding:16px;">No admin audit entries recorded yet.</td></tr>';
@@ -3047,13 +3324,13 @@ async function inspectTargetUser() {
     const d = await api("/api/admin/user/" + encodeURIComponent(uid));
     const inv = d.inventory || {};
     $("targetInspectResult").innerHTML =
-      'CARDS <b style="color:var(--jade);">' + fmtNum(d.cardCount) + '</b> · ' +
-      'COSMETICS <b>' + fmtNum(d.cosmeticCount) + '</b> · ' +
-      'GOLD <b style="color:var(--gold);">' + fmtNum(inv.gold || 0) + '</b> · ' +
-      'TICKETS <b>' + fmtNum(inv.tickets || 0) + '</b> · ' +
-      'GEMS <b>' + fmtNum(inv.gems || 0) + '</b> · ' +
-      'GLASS STARS <b>' + fmtNum(inv.glass_star_entity || 0) + '</b> · ' +
-      'MYSTIC DYES <b>' + fmtNum(inv.mystic_dye || 0) + '</b>';
+      'CARDS <b style="color:#ffffff;">' + fmtNum(d.cardCount) + '</b> · ' +
+      'COSMETICS <b style="color:#ffffff;">' + fmtNum(d.cosmeticCount) + '</b> · ' +
+      'GOLD <b style="color:#ffffff;">' + fmtNum(inv.gold || 0) + '</b> · ' +
+      'TICKETS <b style="color:#ffffff;">' + fmtNum(inv.tickets || 0) + '</b> · ' +
+      'GEMS <b style="color:#ffffff;">' + fmtNum(inv.gems || 0) + '</b> · ' +
+      'GLASS STARS <b style="color:#ffffff;">' + fmtNum(inv.glass_star_entity || 0) + '</b> · ' +
+      'MYSTIC DYES <b style="color:#ffffff;">' + fmtNum(inv.mystic_dye || 0) + '</b>';
   } catch (err) { showToast(err.message, true); }
 }
 
@@ -3077,7 +3354,7 @@ function updateLiveClock() {
   const est = liveUptimeBaseMs + (Date.now() - liveUptimeSyncedAt);
   $("topUptime").textContent = fmtUptime(est);
   if ($("srvDotUptime") && lastTelemetry) {
-    $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(est), 3.8);
+    $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(est), 3.3);
   }
 }
 
@@ -3230,7 +3507,7 @@ $("googleLoginBtn").onclick = () => {
     return;
   }
   const h = $("oauthSetupHint");
-  h.innerHTML = '<b style="color:var(--gold);">Enable Google (Gmail) Sign-In in .env:</b><br/>GOOGLE_CLIENT_ID=...<br/>GOOGLE_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_EMAILS=you@gmail.com<br/><span style="color:var(--muted);">Redirect URI: ' + esc(oauthInfo.googleCallbackUrl) + '</span>';
+  h.innerHTML = '<b style="color:#ffffff;">Enable Google (Gmail) Sign-In in .env:</b><br/>GOOGLE_CLIENT_ID=...<br/>GOOGLE_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_EMAILS=you@gmail.com<br/><span style="color:var(--muted);">Redirect URI: ' + esc(oauthInfo.googleCallbackUrl) + '</span>';
   h.style.display = "block";
 };
 $("githubLoginBtn").onclick = () => {
@@ -3239,7 +3516,7 @@ $("githubLoginBtn").onclick = () => {
     return;
   }
   const h = $("oauthSetupHint");
-  h.innerHTML = '<b style="color:var(--gold);">Enable GitHub Sign-In in .env:</b><br/>GITHUB_CLIENT_ID=...<br/>GITHUB_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_GITHUB=your_github_username<br/><span style="color:var(--muted);">Callback URL: ' + esc(oauthInfo.githubCallbackUrl) + '</span>';
+  h.innerHTML = '<b style="color:#ffffff;">Enable GitHub Sign-In in .env:</b><br/>GITHUB_CLIENT_ID=...<br/>GITHUB_CLIENT_SECRET=...<br/>ADMIN_ALLOWED_GITHUB=your_github_username<br/><span style="color:var(--muted);">Callback URL: ' + esc(oauthInfo.githubCallbackUrl) + '</span>';
   h.style.display = "block";
 };
 
