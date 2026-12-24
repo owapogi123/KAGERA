@@ -245,8 +245,54 @@ export function grantUserTitleInternal(
  * Syncs automatic milestone titles (Collector, Low-Print Hunter, Mint Sovereign,
  * Server Booster, and any existing Weekly Event / Series Codex titles) into `user_titles`.
  */
-export const TESTER_XMAS_TITLE = "Christmas Tester";
+export const TESTER_XMAS_TITLE = "Tester";
 export const TESTER_XMAS_FRAME_ID = "lim_arcane_jinx" as const;
+/** Exact 12:00:00 AM Christmas Midnight (Dec 25, 2026 00:00:00 UTC+8 / PH Time) */
+export const TESTER_XMAS_UNLOCK_AT = Date.UTC(2026, 11, 24, 16, 0, 0);
+
+export function hasClaimedTesterChristmasGift(db: KageraDatabase, userId: string): boolean {
+  const row = db
+    .prepare(`SELECT value FROM global_meta WHERE key = ?`)
+    .get(`tester_xmas_2026_claim:${userId}`) as { value?: string } | undefined;
+  return Boolean(row?.value);
+}
+
+export function grantTesterMidnightTitlesBatchTx(
+  db: KageraDatabase,
+  userIds: readonly string[],
+  now: number = Date.now()
+): { grantedCount: number; alreadyDispatched: boolean } {
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(`SELECT value FROM global_meta WHERE key = 'tester_xmas_2026_auto_titles_at'`)
+      .get() as { value?: string } | undefined;
+    if (existing?.value) {
+      return { grantedCount: 0, alreadyDispatched: true };
+    }
+
+    let grantedCount = 0;
+    const uniqueIds = Array.from(new Set(userIds.map((u) => u.trim()).filter(Boolean)));
+    for (const uid of uniqueIds) {
+      ensureUserExists(db, uid, now);
+      grantUserTitleInternal(db, uid, TESTER_XMAS_TITLE, "tester_xmas_2026", now);
+      const userRow = db
+        .prepare(`SELECT event_title FROM users WHERE user_id = ?`)
+        .get(uid) as { event_title: string | null } | undefined;
+      if (!userRow?.event_title) {
+        db.prepare(`UPDATE users SET event_title = ? WHERE user_id = ?`).run(TESTER_XMAS_TITLE, uid);
+      }
+      grantedCount += 1;
+    }
+
+    db.prepare(
+      `INSERT INTO global_meta (key, value) VALUES ('tester_xmas_2026_auto_titles_at', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(String(now));
+
+    return { grantedCount, alreadyDispatched: false };
+  });
+  return tx();
+}
 
 export function syncAndListUserTitlesTx(
   db: KageraDatabase,
@@ -311,7 +357,7 @@ export function syncAndListUserTitlesTx(
     if (options.isServerBooster) {
       grantUserTitleInternal(db, userId, "Server Booster", "booster", now);
     }
-    if (options.isTesterRole) {
+    if (options.isTesterRole && now >= TESTER_XMAS_UNLOCK_AT) {
       grantUserTitleInternal(db, userId, TESTER_XMAS_TITLE, "tester_xmas_2026", now);
     }
 
@@ -392,10 +438,18 @@ export function claimTesterChristmasGiftTx(
   const frameMeta = getFrameById(TESTER_XMAS_FRAME_ID);
   const claimKey = `tester_xmas_2026_claim:${userId}`;
 
+  if (now < TESTER_XMAS_UNLOCK_AT) {
+    const unlockSec = Math.floor(TESTER_XMAS_UNLOCK_AT / 1000);
+    throw new EconomyError(
+      403,
+      `The limited **Arcane · Jinx** frame unlocks at **12:00 AM** (<t:${unlockSec}:R>). Come back at midnight! 🎄`
+    );
+  }
+
   if (!options.isTesterRole) {
     throw new EconomyError(
       403,
-      `This Advance Christmas reward is exclusively reserved for members with the **tester** role.`
+      `This limited **Arcane · Jinx** frame is exclusively reserved for members with the **tester** role.`
     );
   }
 

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { EmbedBuilder } from "discord.js";
 import {
   CHARACTERS,
@@ -5,6 +7,11 @@ import {
   KAGERA_DEC_2026_ID,
   getCharacterById,
 } from "../web/data/characters";
+import {
+  TESTER_XMAS_TITLE,
+  TESTER_XMAS_UNLOCK_AT,
+  hasClaimedTesterChristmasGift,
+} from "./codexProfileService";
 import type { KageraDatabase } from "./db";
 import type {
   DiscordButtonSpec,
@@ -301,7 +308,17 @@ export function handleTransferHistoryCommand(
 // 3. WEEKLY SERVER EVENTS & WEEKEND 2× BOOSTS (`kevent` / `/event`)
 // ===========================================================================
 
-export type WeeklyEventTab = "drops" | "duels" | "winners";
+export type WeeklyEventTab = "drops" | "duels" | "winners" | "xmas";
+
+const CHRISTMAS_TESTER_MESSAGE = [
+  "Merry Christmas, guys. 🎄",
+  "",
+  "I’m dedicating this limited Jinx frame to every single one of you who stayed and helped me test this bot from the ground up. I’ve loved Jinx since before she’s chaotic, broken, and still tries so hard to be loved by the people around her. Kind of reminds me of pouring my heart into this project and hoping someone out there actually cared enough to stay. And you guys did.",
+  "",
+  "More than anything tonight, I hope you truly feel Christmas not just the lights or the noise, but the warmth of being around people who love you. Please put your phones down for a bit, hug your family a little tighter, and cherish every second with the people who matter most, because you never really know how precious those quiet moments are until they’re gone.",
+  "",
+  "Thank you for being here with me. Have the warmest, happiest Christmas.",
+].join("\n");
 
 function isLimitedDec2026Claimable(db: KageraDatabase, userId: string, now: number): boolean {
   const ch = getCharacterById(KAGERA_DEC_2026_ID);
@@ -320,6 +337,68 @@ function buildWeeklyEventReply(
   tab: WeeklyEventTab,
   now: number
 ): DiscordCommandReply {
+  if (tab === "xmas") {
+    const unlocked = now >= TESTER_XMAS_UNLOCK_AT;
+    const alreadyClaimed = hasClaimedTesterChristmasGift(db, userId);
+    const unlockSec = Math.floor(TESTER_XMAS_UNLOCK_AT / 1000);
+    const statusLine = alreadyClaimed
+      ? `✓ **Claimed** · Equip with \`kuseframe <code> jinx\` · Title: **✦ ${TESTER_XMAS_TITLE}**`
+      : unlocked
+        ? `✦ **Unlocked Now** · Click below to claim **Arcane · Jinx** & **✦ ${TESTER_XMAS_TITLE}**`
+        : `🔒 Unlocks at **<t:${unlockSec}:t>** (<t:${unlockSec}:R>) · Auto-grants **✦ ${TESTER_XMAS_TITLE}** title at 12:00 AM`;
+
+    const frameFilePath = path.resolve(process.cwd(), "public", "frames", "lim_arcane_jinx.png");
+    const hasPreview = fs.existsSync(frameFilePath);
+    const attachment = hasPreview
+      ? { filename: "arcane_jinx_frame.png", buffer: fs.readFileSync(frameFilePath) }
+      : undefined;
+
+    const embed = new EmbedBuilder()
+      .setColor(0xf72585)
+      .setTitle("🎄 Christmas Dedication · Arcane Jinx")
+      .setDescription(`${CHRISTMAS_TESTER_MESSAGE}\n\n${statusLine}`)
+      .setFooter({ text: "Tester Role Exclusive · Never sold in Shop or Relics" });
+
+    if (hasPreview) {
+      embed.setImage("attachment://arcane_jinx_frame.png");
+    }
+
+    const buttons: DiscordButtonSpec[] = [
+      {
+        customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:drops`,
+        label: "Drop Race",
+        disabled: false,
+        style: "secondary",
+      },
+      {
+        customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:duels`,
+        label: "Duel Race",
+        disabled: false,
+        style: "secondary",
+      },
+      {
+        customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:winners`,
+        label: "Last Winners",
+        disabled: false,
+        style: "secondary",
+      },
+      {
+        customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:xmas`,
+        label: "🎄",
+        disabled: true,
+        style: "primary",
+      },
+      {
+        customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:claim_xmas`,
+        label: alreadyClaimed ? "✓ Claimed" : unlocked ? "🎄 Claim Jinx Frame" : "🔒 Unlocks 12:00 AM",
+        disabled: alreadyClaimed || !unlocked,
+        style: unlocked && !alreadyClaimed ? "success" : "secondary",
+      },
+    ];
+
+    return { embed, buttons, attachment };
+  }
+
   const snap = getWeeklyEventSnapshot(db, userId, now);
   const resetSec = Math.floor(snap.week.endsAt / 1000);
 
@@ -425,6 +504,12 @@ function buildWeeklyEventReply(
       disabled: tab === "winners",
       style: tab === "winners" ? "primary" : "secondary",
     },
+    {
+      customId: `${WEEKLY_EVENT_BUTTON_PREFIX}:${userId}:xmas`,
+      label: "🎄",
+      disabled: false,
+      style: "secondary",
+    },
   ];
 
   if (isLimitedDec2026Claimable(db, userId, now)) {
@@ -465,7 +550,9 @@ export function handleWeeklyEventCommand(
       ? "duels"
       : sub === "winner" || sub === "winners" || sub === "history" || sub === "last"
         ? "winners"
-        : "drops";
+        : sub === "xmas" || sub === "christmas" || sub === "jinx" || sub === "tester" || sub === "🎄"
+          ? "xmas"
+          : "drops";
   return buildWeeklyEventReply(db, userId, tab, now);
 }
 
@@ -474,7 +561,7 @@ export function handleWeeklyEventTabButton(
   actorUserId: string,
   customId: string,
   options: { now?: number } = {}
-): DiscordInteractiveButtonResult & { claimLimited?: boolean } {
+): DiscordInteractiveButtonResult & { claimLimited?: boolean; claimTesterXmas?: boolean } {
   const parts = customId.split(":");
   if (parts.length !== 3 || parts[0] !== WEEKLY_EVENT_BUTTON_PREFIX) {
     return { ok: false, ephemeralMessage: "Invalid event button." };
@@ -489,7 +576,10 @@ export function handleWeeklyEventTabButton(
   if (action === "limited") {
     return { ok: true, claimLimited: true };
   }
-  if (action !== "drops" && action !== "duels" && action !== "winners") {
+  if (action === "claim_xmas") {
+    return { ok: true, claimTesterXmas: true };
+  }
+  if (action !== "drops" && action !== "duels" && action !== "winners" && action !== "xmas") {
     return { ok: false, ephemeralMessage: "Unknown event tab." };
   }
   const now = options.now ?? Date.now();

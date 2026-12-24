@@ -277,6 +277,10 @@ import {
   getTradeById,
   setTradeMessageRef,
 } from "./server/socialService";
+import {
+  TESTER_XMAS_UNLOCK_AT,
+  grantTesterMidnightTitlesBatchTx,
+} from "./server/codexProfileService";
 import { getFrameRelicById } from "./web/engine/frameGacha";
 import { CHARACTERS } from "./web/data/characters";
 import {
@@ -928,9 +932,26 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         });
         return;
       }
+      if (result.claimTesterXmas) {
+        const isTesterRole = Boolean(
+          interaction.inGuild() && memberHasTesterRole(interaction.member, interaction.guild)
+        );
+        const giftReply = handleTesterGiftCommand(db, interaction.user.id, {
+          isTesterRole,
+          prefix: getEffectiveUserPrefix(db, interaction.user.id),
+        });
+        await interaction.reply({
+          embeds: [giftReply.embed],
+          files: giftReply.attachment ? [toDiscordAttachment(giftReply.attachment)] : [],
+          flags: giftReply.ephemeral ? MessageFlags.Ephemeral : undefined,
+        });
+        return;
+      }
       if (result.reply) {
         await interaction.update({
           embeds: [result.reply.embed],
+          files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+          attachments: result.reply.attachment ? undefined : [],
           components: buildReplyComponents(result.reply),
         });
       }
@@ -3511,6 +3532,37 @@ async function main(): Promise<void> {
   let voiceXpTimer: NodeJS.Timeout | null = null;
   let backupTimer: NodeJS.Timeout | null = null;
   let initialBackupTimeout: NodeJS.Timeout | null = null;
+  let testerMidnightTimeout: NodeJS.Timeout | null = null;
+  let testerMidnightChecked = false;
+
+  const dispatchTesterMidnightTitles = async (clientRef: Client): Promise<void> => {
+    if (testerMidnightChecked || Date.now() < TESTER_XMAS_UNLOCK_AT) return;
+    try {
+      const testerIds: string[] = [];
+      for (const guild of clientRef.guilds.cache.values()) {
+        try {
+          await guild.members.fetch().catch(() => {});
+          for (const member of guild.members.cache.values()) {
+            if (member.user.bot) continue;
+            if (memberHasTesterRole(member, guild)) {
+              testerIds.push(member.id);
+            }
+          }
+        } catch {
+          // Non-fatal guild fetch error
+        }
+      }
+      const res = grantTesterMidnightTitlesBatchTx(db, testerIds, Date.now());
+      testerMidnightChecked = true;
+      if (!res.alreadyDispatched) {
+        console.log(
+          `[KAGERA Christmas] Midnight 12:00 AM auto-granted "Tester" title to ${res.grantedCount} tester(s)!`
+        );
+      }
+    } catch (err) {
+      console.error("[KAGERA Christmas] Midnight Tester title grant error:", err);
+    }
+  };
   let pollingReminders = false;
   let pollingVoiceXp = false;
   let runningBackup = false;
@@ -3841,7 +3893,17 @@ async function main(): Promise<void> {
       });
       reminderTimer = setInterval(() => {
         void dispatchDueReminders();
+        void dispatchTesterMidnightTitles(readyClient);
       }, 30_000);
+      const msUntilMidnight = TESTER_XMAS_UNLOCK_AT - Date.now();
+      if (msUntilMidnight <= 0) {
+        void dispatchTesterMidnightTitles(readyClient);
+      } else {
+        testerMidnightTimeout = setTimeout(() => {
+          void dispatchTesterMidnightTitles(readyClient);
+        }, msUntilMidnight + 500);
+        testerMidnightTimeout.unref();
+      }
       voiceXpTimer = setInterval(() => {
         void dispatchVoiceCallXp();
       }, VOICE_XP_INTERVAL_MS);
@@ -3957,6 +4019,10 @@ async function main(): Promise<void> {
     if (initialBackupTimeout) {
       clearTimeout(initialBackupTimeout);
       initialBackupTimeout = null;
+    }
+    if (testerMidnightTimeout) {
+      clearTimeout(testerMidnightTimeout);
+      testerMidnightTimeout = null;
     }
     for (const contest of activeDropContests.values()) {
       clearTimeout(contest.timer);

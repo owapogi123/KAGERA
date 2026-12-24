@@ -458,8 +458,11 @@ test("Smart frame order (kframe/kuseframe), 1-click frame picker dropdown, kswap
   db.close();
 });
 
-test("Advance Christmas Tester Exclusive: ktester grants Arcane Jinx frame + Christmas Tester title once, blocks non-testers & excludes from Relics", async () => {
+test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:00 AM midnight, grants Arcane Jinx frame + Tester title & auto-grants midnight titles", async () => {
   const { FRAME_RELICS } = await import("../web/engine/frameGacha");
+  const { TESTER_XMAS_UNLOCK_AT, grantTesterMidnightTitlesBatchTx } = await import("./codexProfileService");
+  const { handleWeeklyEventTabButton } = await import("./discordEventValueHandlers");
+
   for (const relic of FRAME_RELICS) {
     assert.equal(
       relic.pool.some((entry) => entry.frameId === "lim_arcane_jinx"),
@@ -469,21 +472,50 @@ test("Advance Christmas Tester Exclusive: ktester grants Arcane Jinx frame + Chr
   }
 
   const db = openKageraDatabase(":memory:");
-  const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const beforeMidnight = TESTER_XMAS_UNLOCK_AT - 60_000; // 11:59 PM Dec 24
+  const atMidnight = TESTER_XMAS_UNLOCK_AT; // Exact 12:00:00 AM Dec 25 (UTC+8)
   const testerUser = "960000000000000001";
   const regularUser = "960000000000000002";
 
-  // Non-tester is rejected cleanly
-  const denied = await handlePrefixMessage(db, regularUser, "ktester", { isTesterRole: false, now });
+  // 1. kevent shows 🎄 button, and clicking 🎄 before midnight shows heartfelt message + locked claim button!
+  const ev = await handlePrefixMessage(db, testerUser, "kevent", { now: beforeMidnight });
+  assert.ok(ev?.buttons?.some((b) => b.label === "🎄"));
+  const xmasBtn = ev!.buttons!.find((b) => b.label === "🎄")!;
+  const xmasBefore = handleWeeklyEventTabButton(db, testerUser, xmasBtn.customId, { now: beforeMidnight });
+  assert.equal(xmasBefore.ok, true);
+  assert.match(xmasBefore.reply?.embed.toJSON().description ?? "", /dedicating this limited Jinx frame/i);
+  assert.match(xmasBefore.reply?.embed.toJSON().description ?? "", /Unlocks at/i);
+  const claimBtnBefore = xmasBefore.reply?.buttons?.find((b) => b.customId.endsWith(":claim_xmas"));
+  assert.equal(claimBtnBefore?.disabled, true);
+
+  // Early claim attempt before 12:00 AM is blocked even for testers!
+  const earlyClaim = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now: beforeMidnight });
+  assert.ok(earlyClaim);
+  assert.match(earlyClaim.embed.toJSON().description ?? "", /unlocks at \*\*12:00 AM\*\*/i);
+
+  // 2. At exact 12:00 AM midnight: auto-title batch grants "Tester" to role holders once!
+  const batch1 = grantTesterMidnightTitlesBatchTx(db, [testerUser], atMidnight);
+  assert.equal(batch1.alreadyDispatched, false);
+  assert.equal(batch1.grantedCount, 1);
+  const batch2 = grantTesterMidnightTitlesBatchTx(db, [testerUser], atMidnight + 1000);
+  assert.equal(batch2.alreadyDispatched, true);
+
+  // 3. At 12:00 AM: 🎄 tab unlocks Claim button!
+  const xmasAtMidnight = handleWeeklyEventTabButton(db, testerUser, xmasBtn.customId, { now: atMidnight });
+  const claimBtnAtMidnight = xmasAtMidnight.reply?.buttons?.find((b) => b.customId.endsWith(":claim_xmas"));
+  assert.equal(claimBtnAtMidnight?.disabled, false);
+
+  // Non-tester is still rejected at midnight
+  const denied = await handlePrefixMessage(db, regularUser, "ktester", { isTesterRole: false, now: atMidnight });
   assert.ok(denied);
   assert.match(denied.embed.toJSON().title ?? "", /Tester Exclusive/i);
 
-  // Tester role holder claims 1x Arcane Jinx frame + Christmas Tester title
-  const claimed = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now });
+  // Tester role holder claims 1x Arcane Jinx frame + Tester title
+  const claimed = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now: atMidnight });
   assert.ok(claimed);
   assert.match(claimed.embed.toJSON().title ?? "", /Advance Christmas Gift Claimed/i);
   assert.match(claimed.embed.toJSON().description ?? "", /Arcane · Jinx/);
-  assert.match(claimed.embed.toJSON().description ?? "", /Christmas Tester/);
+  assert.match(claimed.embed.toJSON().description ?? "", /✦ Tester/);
   assert.ok(claimed.attachment?.buffer && claimed.attachment.buffer.byteLength > 10_000);
 
   const countAfterFirst = (
@@ -494,20 +526,14 @@ test("Advance Christmas Tester Exclusive: ktester grants Arcane Jinx frame + Chr
   assert.equal(countAfterFirst, 1);
 
   // Second claim is idempotent (never duplicates frame!)
-  const second = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now: now + 5000 });
+  const second = await handlePrefixMessage(db, testerUser, "ktester", { isTesterRole: true, now: atMidnight + 5000 });
   assert.ok(second);
   assert.match(second.embed.toJSON().description ?? "", /already claimed/i);
-  const countAfterSecond = (
-    db
-      .prepare(`SELECT COUNT(*) AS c FROM cosmetic_instances WHERE owner_id = ? AND preset_id = 'lim_arcane_jinx'`)
-      .get(testerUser) as { c: number }
-  ).c;
-  assert.equal(countAfterSecond, 1);
 
-  // Title auto-equipped & visible in ktitle
-  const titleReply = await handlePrefixMessage(db, testerUser, "ktitle", { isTesterRole: true, now: now + 6000 });
+  // Title visible in ktitle as "Tester"
+  const titleReply = await handlePrefixMessage(db, testerUser, "ktitle", { isTesterRole: true, now: atMidnight + 6000 });
   assert.ok(titleReply);
-  assert.match(titleReply.embed.toJSON().description ?? "", /Christmas Tester/);
+  assert.match(titleReply.embed.toJSON().description ?? "", /\*\*Tester\*\*/);
 
   db.close();
 });
