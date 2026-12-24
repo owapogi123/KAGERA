@@ -66,7 +66,7 @@ const COOKIE_NAME = "__kgr_sid";
 const GATE_COOKIE_NAME = "__kgr_gate";
 const SESSION_MAX_MS = 4 * 60 * 60 * 1000; // 4h hard session lifetime
 const SESSION_IDLE_MS = 30 * 60 * 1000; // 30m idle timeout
-const GATE_TTL_MS = 10 * 60 * 1000; // 10m stealth entry gate window
+const GATE_TTL_MS = 60 * 60 * 1000; // 60m stealth entry gate window
 
 // Fail-closed startup guard: refuse to boot without a strong private passphrase in .env
 let ADMIN_SECRET: string;
@@ -177,18 +177,37 @@ function buildCookieString(
   return parts.join("; ");
 }
 
+function collectAllowedHosts(req: Request): Set<string> {
+  const allowed = new Set<string>();
+  const addHost = (raw: string | undefined) => {
+    const clean = (raw ?? "").split(",")[0].trim().toLowerCase();
+    if (clean) allowed.add(clean);
+  };
+  addHost(String(req.headers["x-forwarded-host"] ?? ""));
+  addHost(String(req.headers.host ?? ""));
+  for (const candidateUrl of [activeTunnelOrigin, ADMIN_PUBLIC_URL]) {
+    if (!candidateUrl) continue;
+    try {
+      allowed.add(new URL(candidateUrl).host.toLowerCase());
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  return allowed;
+}
+
 function isSameOriginMutation(req: Request): boolean {
   const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
   if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     return false;
   }
-  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0].trim().toLowerCase();
-  if (!host) return false;
+  const allowedHosts = collectAllowedHosts(req);
+  if (allowedHosts.size === 0) return false;
   const origin = String(req.headers.origin ?? "").trim();
   if (origin) {
     try {
       const parsed = new URL(origin);
-      if (parsed.host.toLowerCase() !== host) return false;
+      if (!allowedHosts.has(parsed.host.toLowerCase())) return false;
     } catch {
       return false;
     }
@@ -197,7 +216,7 @@ function isSameOriginMutation(req: Request): boolean {
   if (!origin && referer) {
     try {
       const parsed = new URL(referer);
-      if (parsed.host.toLowerCase() !== host) return false;
+      if (!allowedHosts.has(parsed.host.toLowerCase())) return false;
     } catch {
       return false;
     }
@@ -1105,6 +1124,7 @@ const DASHBOARD_HTML = `<!doctype html>
   }
   .gloss-input-pill input {
     width: 100%;
+    height: 22px;
     padding: 0;
     border: none;
     border-radius: 0;
@@ -1114,6 +1134,17 @@ const DASHBOARD_HTML = `<!doctype html>
     font-weight: 500;
     outline: none;
     box-shadow: none !important;
+  }
+  .gloss-err-msg {
+    display: none;
+    margin: 10px 6px 0;
+    padding: 9px 13px;
+    border-radius: 14px;
+    background: rgba(229, 107, 115, 0.14);
+    border: 1px solid rgba(229, 107, 115, 0.36);
+    color: #f6b3b8;
+    font-size: 12px;
+    text-align: center;
   }
   .gloss-go-btn {
     width: 38px;
@@ -1767,6 +1798,8 @@ const DASHBOARD_HTML = `<!doctype html>
         <input id="totpInput" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit TOTP code" autocomplete="one-time-code" class="mono" />
       </div>
     </div>
+
+    <div id="loginErrMsg" class="gloss-err-msg"></div>
 
     <div class="gloss-or">OR</div>
 
@@ -3732,6 +3765,8 @@ window.addEventListener("resize", () => {
   if (act) positionNavSlider(act);
 });
 $("loginBtn").onclick = async () => {
+  const errBox = $("loginErrMsg");
+  if (errBox) errBox.style.display = "none";
   try {
     const payload = { secret: $("secretInput").value };
     if ($("totpInput") && $("totpPill")?.style.display !== "none") {
@@ -3741,7 +3776,14 @@ $("loginBtn").onclick = async () => {
     $("secretInput").value = "";
     if ($("totpInput")) $("totpInput").value = "";
     await bootApp();
-  } catch (err) { showToast(err.message, true); }
+  } catch (err) {
+    const msg = err && err.message ? err.message : "Sign-in failed.";
+    if (errBox) {
+      errBox.textContent = msg;
+      errBox.style.display = "block";
+    }
+    showToast(msg, true);
+  }
 };
 $("secretInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
 if ($("totpInput")) $("totpInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
