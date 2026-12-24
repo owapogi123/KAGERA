@@ -278,8 +278,13 @@ import {
   setTradeMessageRef,
 } from "./server/socialService";
 import {
+  KAGERA_MAIN_GUILD_ID,
+  KAGERA_TESTER_ROLE_ID,
+  TESTER_XMAS_SNAPSHOT_IDS,
   TESTER_XMAS_UNLOCK_AT,
   grantTesterMidnightTitlesBatchTx,
+  hasDispatchedTesterMidnightRoles,
+  markTesterMidnightRolesDispatched,
 } from "./server/codexProfileService";
 import { getFrameRelicById } from "./web/engine/frameGacha";
 import { CHARACTERS } from "./web/data/characters";
@@ -3534,33 +3539,96 @@ async function main(): Promise<void> {
   let initialBackupTimeout: NodeJS.Timeout | null = null;
   let testerMidnightTimeout: NodeJS.Timeout | null = null;
   let testerMidnightChecked = false;
+  let runningTesterMidnight = false;
 
   const dispatchTesterMidnightTitles = async (clientRef: Client): Promise<void> => {
-    if (testerMidnightChecked || Date.now() < TESTER_XMAS_UNLOCK_AT) return;
+    if (testerMidnightChecked || runningTesterMidnight || Date.now() < TESTER_XMAS_UNLOCK_AT) return;
+    runningTesterMidnight = true;
     try {
-      const testerIds: string[] = [];
+      // 1. Instantly grant the "Tester" in-bot title to all 38 locked snapshot members + any existing @tester holders
+      const testerIds = new Set<string>(TESTER_XMAS_SNAPSHOT_IDS);
       for (const guild of clientRef.guilds.cache.values()) {
         try {
           await guild.members.fetch().catch(() => {});
           for (const member of guild.members.cache.values()) {
             if (member.user.bot) continue;
             if (memberHasTesterRole(member, guild)) {
-              testerIds.push(member.id);
+              testerIds.add(member.id);
             }
           }
         } catch {
           // Non-fatal guild fetch error
         }
       }
-      const res = grantTesterMidnightTitlesBatchTx(db, testerIds, Date.now());
-      testerMidnightChecked = true;
+
+      const res = grantTesterMidnightTitlesBatchTx(db, [...testerIds], Date.now());
       if (!res.alreadyDispatched) {
         console.log(
           `[KAGERA Christmas] Midnight 12:00 AM auto-granted "Tester" title to ${res.grantedCount} tester(s)!`
         );
       }
+
+      // 2. Assign the Discord @tester role once to all 38 locked snapshot human members in Kagera guild
+      if (!hasDispatchedTesterMidnightRoles(db)) {
+        const mainGuild =
+          clientRef.guilds.cache.get(KAGERA_MAIN_GUILD_ID) ??
+          (await clientRef.guilds.fetch(KAGERA_MAIN_GUILD_ID).catch(() => null));
+
+        if (mainGuild) {
+          await mainGuild.roles.fetch().catch(() => {});
+          const testerRole =
+            mainGuild.roles.cache.get(KAGERA_TESTER_ROLE_ID) ??
+            mainGuild.roles.cache.find((r) => r.name.trim().toLowerCase() === "tester") ??
+            null;
+
+          if (testerRole) {
+            await mainGuild.members.fetch().catch(() => {});
+            let assignedCount = 0;
+            let alreadyHadCount = 0;
+            let skippedCount = 0;
+
+            for (const uid of TESTER_XMAS_SNAPSHOT_IDS) {
+              try {
+                const member =
+                  mainGuild.members.cache.get(uid) ??
+                  (await mainGuild.members.fetch(uid).catch(() => null));
+                if (!member || member.user.bot) {
+                  skippedCount += 1;
+                  continue;
+                }
+                if (member.roles.cache.has(testerRole.id)) {
+                  alreadyHadCount += 1;
+                  continue;
+                }
+                await member.roles.add(
+                  testerRole.id,
+                  "KAGERA Christmas 2026 Midnight — Locked Tester Snapshot"
+                );
+                assignedCount += 1;
+                await new Promise((resolve) => setTimeout(resolve, 350));
+              } catch (roleErr) {
+                skippedCount += 1;
+                console.warn(`[KAGERA Christmas] Could not assign @tester role to ${uid}:`, roleErr);
+              }
+            }
+
+            markTesterMidnightRolesDispatched(db, Date.now());
+            console.log(
+              `[KAGERA Christmas] Midnight 12:00 AM @tester role sync complete: +${assignedCount} assigned, ${alreadyHadCount} already had it, ${skippedCount} skipped/left.`
+            );
+          } else {
+            console.warn("[KAGERA Christmas] @tester role not found in main Kagera guild.");
+          }
+        }
+      }
+
+      if (hasDispatchedTesterMidnightRoles(db)) {
+        testerMidnightChecked = true;
+      }
     } catch (err) {
-      console.error("[KAGERA Christmas] Midnight Tester title grant error:", err);
+      console.error("[KAGERA Christmas] Midnight Tester reward grant error:", err);
+    } finally {
+      runningTesterMidnight = false;
     }
   };
   let pollingReminders = false;

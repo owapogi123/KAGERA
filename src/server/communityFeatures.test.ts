@@ -462,10 +462,16 @@ test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:0
   const { FRAME_RELICS } = await import("../web/engine/frameGacha");
   const {
     TESTER_XMAS_EXPIRES_AT,
+    TESTER_XMAS_SNAPSHOT_IDS,
     TESTER_XMAS_UNLOCK_AT,
     grantTesterMidnightTitlesBatchTx,
+    hasDispatchedTesterMidnightRoles,
+    markTesterMidnightRolesDispatched,
   } = await import("./codexProfileService");
   const { handleWeeklyEventTabButton } = await import("./discordEventValueHandlers");
+
+  assert.equal(TESTER_XMAS_SNAPSHOT_IDS.length, 38);
+  assert.equal(new Set(TESTER_XMAS_SNAPSHOT_IDS).size, 38);
 
   for (const relic of FRAME_RELICS) {
     assert.equal(
@@ -566,6 +572,19 @@ test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:0
     now: TESTER_XMAS_EXPIRES_AT + 1000,
   });
   assert.match(alreadyAfterExpiry?.embed.toJSON().description ?? "", /already claimed/i);
+
+  // 5. Locked 38-member snapshot member can claim at exact 12:00 AM immediately even before Discord finishes role add
+  const snapMember = TESTER_XMAS_SNAPSHOT_IDS[0];
+  const snapClaim = await handlePrefixMessage(db, snapMember, "ktester", {
+    isTesterRole: false,
+    now: atMidnight,
+  });
+  assert.match(snapClaim?.embed.toJSON().title ?? "", /Advance Christmas Gift Claimed/i);
+
+  // Midnight role dispatch guard is idempotent
+  assert.equal(hasDispatchedTesterMidnightRoles(db), false);
+  markTesterMidnightRolesDispatched(db, atMidnight);
+  assert.equal(hasDispatchedTesterMidnightRoles(db), true);
 
   db.close();
 });

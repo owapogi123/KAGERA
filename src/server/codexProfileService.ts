@@ -252,6 +252,79 @@ export const TESTER_XMAS_UNLOCK_AT = Date.UTC(2026, 11, 24, 16, 0, 0);
 /** Exact 12:00:00 AM Jan 2, 2027 (UTC+8 / PH Time) — claim window closes */
 export const TESTER_XMAS_EXPIRES_AT = Date.UTC(2027, 0, 1, 16, 0, 0);
 
+/** Main Kagera Discord server + `tester` role for the locked Dec 24 snapshot */
+export const KAGERA_MAIN_GUILD_ID = "1579637612216590439";
+export const KAGERA_TESTER_ROLE_ID = "1585626211969794190";
+
+/**
+ * Option B — Locked snapshot of all 38 human members in the Kagera server
+ * captured on Dec 24, 2026 (4 bots excluded). At exact 12:00:00 AM Dec 25,
+ * these members automatically receive the Discord `@tester` role + `Tester` title.
+ */
+export const TESTER_XMAS_SNAPSHOT_IDS: readonly string[] = [
+  "380001888940195842",
+  "478539271117209621",
+  "612528688793387018",
+  "711476251680047214",
+  "727144084824916041",
+  "742978516274118696",
+  "752139965516873748",
+  "762976273201889291",
+  "821530058975477801",
+  "841919186111954945",
+  "882192789335588904",
+  "905033478968578100",
+  "921075002160316418",
+  "927173754126217256",
+  "937317590521483286",
+  "996772146690928640",
+  "1084836681364025384",
+  "1090113660225077310",
+  "1106963921824395315",
+  "1133682821995712636",
+  "1134825247443529760",
+  "1183294609737129998",
+  "1192042613080068146",
+  "1198520683060265051",
+  "1203140934750179360",
+  "1211657268542709811",
+  "1230168271475572851",
+  "1252686832609529930",
+  "1353346349680300032",
+  "1435922152506523761",
+  "1475917228254695520",
+  "1485905229256986656",
+  "1492406206138941480",
+  "1496349231210823734",
+  "1523700649924231208",
+  "1533106894753890389",
+  "1543044976378642492",
+  "1572159881123733569",
+];
+
+const TESTER_XMAS_SNAPSHOT_SET = new Set<string>(TESTER_XMAS_SNAPSHOT_IDS);
+
+export function isTesterSnapshotEligible(userId: string): boolean {
+  return TESTER_XMAS_SNAPSHOT_SET.has(userId);
+}
+
+export function hasDispatchedTesterMidnightRoles(db: KageraDatabase): boolean {
+  const row = db
+    .prepare(`SELECT value FROM global_meta WHERE key = 'tester_xmas_2026_auto_roles_at'`)
+    .get() as { value?: string } | undefined;
+  return Boolean(row?.value);
+}
+
+export function markTesterMidnightRolesDispatched(
+  db: KageraDatabase,
+  now: number = Date.now()
+): void {
+  db.prepare(
+    `INSERT INTO global_meta (key, value) VALUES ('tester_xmas_2026_auto_roles_at', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(String(now));
+}
+
 export function hasClaimedTesterChristmasGift(db: KageraDatabase, userId: string): boolean {
   const row = db
     .prepare(`SELECT value FROM global_meta WHERE key = ?`)
@@ -359,7 +432,7 @@ export function syncAndListUserTitlesTx(
     if (options.isServerBooster) {
       grantUserTitleInternal(db, userId, "Server Booster", "booster", now);
     }
-    if (options.isTesterRole && now >= TESTER_XMAS_UNLOCK_AT) {
+    if ((options.isTesterRole || isTesterSnapshotEligible(userId)) && now >= TESTER_XMAS_UNLOCK_AT) {
       grantUserTitleInternal(db, userId, TESTER_XMAS_TITLE, "tester_xmas_2026", now);
     }
 
@@ -471,7 +544,7 @@ export function claimTesterChristmasGiftTx(
     );
   }
 
-  if (!options.isTesterRole) {
+  if (!options.isTesterRole && !isTesterSnapshotEligible(userId)) {
     throw new EconomyError(
       403,
       `This limited **Arcane · Jinx** frame is exclusively reserved for members with the **tester** role.`
