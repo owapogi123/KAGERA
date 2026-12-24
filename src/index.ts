@@ -22,7 +22,9 @@ import os from "node:os";
 import { getSharedKageraDatabase } from "./server/db";
 import {
   adminRecordBotRuntimeStats,
+  markMemberLeftGuild,
   sampleCurrentProcessCpuPct,
+  syncGuildMemberPresence,
   upsertMemberTelemetry,
 } from "./admin/adminService";
 import {
@@ -3485,21 +3487,35 @@ async function main(): Promise<void> {
     });
 
     const botStartedAt = Date.now();
+    const runtimeCpuHistory: number[] = [];
+    const runtimePingHistory: number[] = [];
+
     const recordRuntimeHeartbeat = () => {
       try {
-        let totalMembers = 0;
+        let totalHumans = 0;
         for (const g of nextClient.guilds.cache.values()) {
-          totalMembers += g.memberCount || 0;
+          const cachedHumans = g.members.cache.filter((m) => !m.user.bot).size;
+          totalHumans += cachedHumans > 0 ? cachedHumans : Math.max(0, (g.memberCount || 0) - 1);
+        }
+        const cpuNow = sampleCurrentProcessCpuPct();
+        const pingNow = Number.isFinite(nextClient.ws.ping) ? Math.max(0, Math.round(nextClient.ws.ping)) : 0;
+        runtimeCpuHistory.push(cpuNow);
+        if (runtimeCpuHistory.length > 16) runtimeCpuHistory.shift();
+        if (pingNow > 0) {
+          runtimePingHistory.push(pingNow);
+          if (runtimePingHistory.length > 16) runtimePingHistory.shift();
         }
         adminRecordBotRuntimeStats(db, {
           startedAt: botStartedAt,
-          cpuPct: sampleCurrentProcessCpuPct(),
+          cpuPct: cpuNow,
           rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
           memLimitMb: Number(process.env.SERVER_MEMORY) || 512,
-          pingMs: Number.isFinite(nextClient.ws.ping) ? Math.max(0, Math.round(nextClient.ws.ping)) : 0,
+          pingMs: pingNow,
           guildCount: nextClient.guilds.cache.size,
-          memberCount: totalMembers,
+          memberCount: totalHumans,
           hostNode: process.env.P_SERVER_LOCATION || os.hostname(),
+          cpuHistory: [...runtimeCpuHistory],
+          pingHistory: [...runtimePingHistory],
           updatedAt: Date.now(),
         });
       } catch {
@@ -3710,11 +3726,13 @@ async function main(): Promise<void> {
       for (const guild of readyClient.guilds.cache.values()) {
         await ensureGuildLevelRoles(db, guild).catch(() => {});
         await refreshGuildInviteSnapshot(guild).catch(() => {});
-        // Seed real member profiles & avatars into member_telemetry once on boot for the Founder Globe
+        // Sync ALL real human Discord members into member_telemetry on boot (no 100-member cap!)
         try {
-          const members = await guild.members.fetch({ limit: 100 }).catch(() => guild.members.cache);
+          const members = await guild.members.fetch().catch(() => guild.members.cache);
+          const activeHumanIds: string[] = [];
           for (const m of members.values()) {
             if (m.user.bot) continue;
+            activeHumanIds.push(m.id);
             captureMemberTelemetryThrottled(db, {
               userId: m.id,
               guildId: guild.id,
@@ -3724,6 +3742,9 @@ async function main(): Promise<void> {
               joinedAt: m.joinedTimestamp ?? Date.now(),
               force: true,
             });
+          }
+          if (activeHumanIds.length > 0) {
+            syncGuildMemberPresence(db, guild.id, activeHumanIds);
           }
         } catch {
           // Non-fatal if GuildMembers intent is unavailable
@@ -3822,8 +3843,19 @@ async function main(): Promise<void> {
       nextClient.on(Events.GuildMemberAdd, async (member) => {
         try {
           await handleGuildMemberAdd(member);
+          recordRuntimeHeartbeat();
         } catch (err) {
           console.error("Error handling Discord member join welcome:", err);
+        }
+      });
+      nextClient.on(Events.GuildMemberRemove, (member) => {
+        try {
+          if (member.user && !member.user.bot) {
+            markMemberLeftGuild(db, member.id);
+            recordRuntimeHeartbeat();
+          }
+        } catch {
+          // Non-fatal leave tracking
         }
       });
     }

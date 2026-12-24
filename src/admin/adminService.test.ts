@@ -14,6 +14,7 @@ import {
   adminMintCardTx,
   adminRecordBotRuntimeStats,
   adminResetCooldownsTx,
+  markMemberLeftGuild,
   resolveDiscordLocaleGeo,
   upsertMemberTelemetry,
   validateAdminSecret,
@@ -164,6 +165,10 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
     now,
   });
 
+  // Synthetic local/studio IDs must NOT pollute real Discord member counts or globe beacons
+  adminAdjustItemTx(db, { targetUserId: "default_player", itemSlug: "gold", mode: "set", amount: 999_999, now });
+  adminMintCardTx(db, { targetUserId: "default_player", characterQuery: "gojo", stars: 5, now });
+
   adminRecordBotRuntimeStats(db, {
     startedAt: now - 634_000,
     cpuPct: 0.7,
@@ -173,11 +178,14 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
     guildCount: 1,
     memberCount: 28,
     hostNode: "FREE-EU-RO-13",
+    cpuHistory: [0.5, 0.7],
+    pingHistory: [40, 42],
     updatedAt: now - 5_000,
   });
 
   const globe = adminGetGlobeMembers(db, "", 50);
   assert.equal(globe.length, 2);
+  assert.equal(globe.some((m) => m.userId === "default_player"), false);
   const owa = globe.find((m) => m.userId === "1353346349680300032")!;
   assert.equal(owa.displayName, "Owa");
   assert.equal(owa.regionLabel, "Philippines (fil)");
@@ -186,12 +194,21 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
 
   const overview = adminGetTelemetryOverview(db, now);
   assert.equal(overview.economy.totalMembersTracked, 2);
+  assert.equal(overview.economy.totalCards, 0, "default_player test cards must be excluded from Discord vault totals");
+  assert.equal(overview.economy.totalGold, 0, "default_player test gold must be excluded from Discord vault totals");
   assert.equal(overview.dailySeries.length, 10);
   assert.equal(overview.regionBreakdown.length, 2);
   assert.equal(overview.host.online, true);
   assert.equal(overview.host.memLimitMb, 512);
   assert.equal(overview.host.pingMs, 42);
   assert.equal(overview.host.hostNode, "FREE-EU-RO-13");
+  assert.deepEqual(overview.host.cpuHistory, [0.5, 0.7]);
+  assert.deepEqual(overview.host.pingHistory, [40, 42]);
+
+  // Live guild leave updates active globe & member count immediately
+  markMemberLeftGuild(db, "222333444555666777");
+  assert.equal(adminGetGlobeMembers(db, "", 50).length, 1);
+  assert.equal(adminGetTelemetryOverview(db, now).economy.totalMembersTracked, 1);
 
   db.close();
 });

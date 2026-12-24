@@ -1381,13 +1381,16 @@ function renderDotMatrix(text, dotSize) {
 
 function renderSparkCurveSvg(values, color, glowColor) {
   const W = 136, H = 48;
-  const pts = (values && values.length >= 2) ? values : [1, 3, 2, 4, 3, 5];
-  const maxV = Math.max(1, ...pts);
+  const raw = Array.isArray(values) ? values.filter((v) => typeof v === "number" && Number.isFinite(v)) : [];
+  // Honest flat real baseline when fewer than 2 live samples exist yet (ZERO invented numbers!)
+  const pts = raw.length >= 2 ? raw : raw.length === 1 ? [raw[0], raw[0]] : [0, 0];
+  const maxV = Math.max(...pts);
   const minV = Math.min(...pts);
-  const span = Math.max(1, maxV - minV);
+  const flat = maxV === minV;
+  const span = Math.max(0.0001, maxV - minV);
   const coords = pts.map((v, i) => [
-    8 + (i / (pts.length - 1)) * (W - 22),
-    H - 10 - ((v - minV) / span) * (H - 22),
+    8 + (i / Math.max(1, pts.length - 1)) * (W - 22),
+    flat ? H * 0.56 : H - 10 - ((v - minV) / span) * (H - 22),
   ]);
   let d = "M" + coords[0][0].toFixed(1) + "," + coords[0][1].toFixed(1);
   for (let i = 1; i < coords.length; i++) {
@@ -1407,7 +1410,7 @@ function renderSparkCurveSvg(values, color, glowColor) {
 }
 
 function renderRadialArcSvg(pct, color) {
-  const p = Math.max(0.08, Math.min(0.95, pct));
+  const p = Math.max(0.02, Math.min(0.98, Number.isFinite(pct) ? pct : 0));
   const W = 180, H = 58, cx = 90, cy = 88, r = 74;
   const startA = Math.PI * 1.15;
   const endA = Math.PI * 1.85;
@@ -1425,7 +1428,8 @@ function renderRadialArcSvg(pct, color) {
 function renderDotEqualizer(containerId, ratio, count, activeColor) {
   const el = $(containerId);
   if (!el) return;
-  const lit = Math.max(2, Math.min(count, Math.round(ratio * count)));
+  const safeRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+  const lit = safeRatio <= 0 ? 0 : Math.max(1, Math.min(count, Math.round(safeRatio * count)));
   let html = "";
   for (let i = 0; i < count; i++) {
     const on = i < lit;
@@ -2053,8 +2057,9 @@ function selectMember(m, focusGlobe) {
   if (focusGlobe) focusGlobeOnMember(m);
 }
 
-const cpuHistory = [0.8, 1.2, 0.9, 1.5, 1.1];
-const pingHistory = [36, 42, 39, 44, 38];
+const liveCpuSamples = [];
+const livePingSamples = [];
+let knownMemberIds = null;
 
 async function refreshTelemetry() {
   try {
@@ -2067,15 +2072,20 @@ async function refreshTelemetry() {
 
     liveUptimeBaseMs = h.uptimeMs;
     liveUptimeSyncedAt = Date.now();
-    cpuHistory.push(h.cpuPct);
-    if (cpuHistory.length > 10) cpuHistory.shift();
-    if (h.pingMs != null) {
-      pingHistory.push(h.pingMs);
-      if (pingHistory.length > 10) pingHistory.shift();
+    // 100% real CPU & Ping telemetry series from SQLite heartbeat + live samples (ZERO fake defaults!)
+    const serverCpuHist = Array.isArray(h.cpuHistory) && h.cpuHistory.length > 0 ? h.cpuHistory : [];
+    const serverPingHist = Array.isArray(h.pingHistory) && h.pingHistory.length > 0 ? h.pingHistory : [];
+    liveCpuSamples.push(h.cpuPct);
+    if (liveCpuSamples.length > 16) liveCpuSamples.shift();
+    if (h.pingMs != null && h.pingMs > 0) {
+      livePingSamples.push(h.pingMs);
+      if (livePingSamples.length > 16) livePingSamples.shift();
     }
+    const cpuSeries = serverCpuHist.length >= liveCpuSamples.length ? serverCpuHist : liveCpuSamples;
+    const pingSeries = serverPingHist.length >= livePingSamples.length ? serverPingHist : livePingSamples;
 
     $("onlineDot").className = h.online ? "live-dot" : "live-dot off";
-    $("onlineLabel").textContent = h.online ? "ONLINE" : "STANDBY";
+    $("onlineLabel").textContent = h.online ? "LIVE DISCORD" : "LOCAL SQLITE";
     $("hostNodeLabel").textContent = String(h.hostNode || "HOST").slice(0, 16).toUpperCase();
 
     $("topCpu").textContent = h.cpuPct.toFixed(1) + "%";
@@ -2083,17 +2093,16 @@ async function refreshTelemetry() {
     $("topRam").textContent = h.rssMb + "/" + h.memLimitMb + "M";
     $("topUptime").textContent = fmtUptime(h.uptimeMs);
 
-    // Tab 1: Command Left & Right Tactile Bento Metrics
-    const trackedCount = Math.max(e.totalMembersTracked, e.totalUsers);
-    $("dotMembers").innerHTML = renderDotMatrix(fmtNum(trackedCount), 2.5);
+    // Tab 1: Exact real Discord Server Members + Real SQLite Cards Minted
+    const liveServerMembers = h.memberCount > 0 ? h.memberCount : Math.max(e.totalMembersTracked, e.totalUsers);
+    $("dotMembers").innerHTML = renderDotMatrix(fmtNum(liveServerMembers), 2.5);
     $("dotCards").innerHTML = renderDotMatrix(fmtNum(e.totalCards), 2.5);
     $("dotGold").innerHTML = renderDotMatrix(fmtNum(e.totalGold), 3.1);
 
     const joinVals = series.map((s) => s.joins);
-    const dropVals = series.map((s) => s.drops);
-    $("cmdSparkMembers").innerHTML = renderSparkCurveSvg(joinVals.length ? joinVals : [1, 2, 1, 3, 2], "#e85d75", "#d92638");
-    const highRatio = e.totalCards > 0 ? ((stars["5"] || 0) + (stars["4"] || 0)) / e.totalCards : 0.35;
-    $("cmdArcCards").innerHTML = renderRadialArcSvg(Math.max(0.18, highRatio), "#35d499");
+    $("cmdSparkMembers").innerHTML = renderSparkCurveSvg(joinVals, "#e85d75", "#d92638");
+    const highRatio = e.totalCards > 0 ? ((stars["5"] || 0) + (stars["4"] || 0)) / e.totalCards : 0;
+    $("cmdArcCards").innerHTML = renderRadialArcSvg(highRatio, "#35d499");
 
     renderHorizontalBars("starBarsBox", [
       { label: "5★ Mint", value: stars["5"] || 0, color: "#e8bc54" },
@@ -2102,34 +2111,34 @@ async function refreshTelemetry() {
       { label: "2★ Std", value: stars["2"] || 0, color: "#8b95a5" },
       { label: "1★ Worn", value: stars["1"] || 0, color: "#df6b24" },
     ]);
-    renderDotEqualizer("cmdDotEq", Math.min(1, e.totalCards / Math.max(20, e.totalCards + 10)), 22, "#35d499");
+    renderDotEqualizer("cmdDotEq", e.totalCards > 0 ? Math.min(1, e.totalCards / 1000) : 0, 22, "#35d499");
 
     const flowTotal = series.reduce((a, s) => a + s.drops + s.joins, 0);
     $("dotFlow").innerHTML = renderDotMatrix(fmtNum(flowTotal), 2.0);
     renderDivergingChart(series);
 
-    // Tab 2: Players Asymmetric Bento KPIs
-    $("plDotMembers").innerHTML = renderDotMatrix(fmtNum(trackedCount), 3.0);
-    $("plSparkMembers").innerHTML = renderSparkCurveSvg(joinVals.length ? joinVals : [1, 2, 2, 4, 3], "#e85d75", "#d92638");
-    const activeCol = e.activeCollectors || e.totalUsers;
+    // Tab 2: Players Asymmetric Bento KPIs (100% Real Discord & SQLite)
+    $("plDotMembers").innerHTML = renderDotMatrix(fmtNum(liveServerMembers), 3.0);
+    $("plSparkMembers").innerHTML = renderSparkCurveSvg(joinVals, "#e85d75", "#d92638");
+    const activeCol = e.activeCollectors || 0;
     $("plDotCollectors").innerHTML = renderDotMatrix(fmtNum(activeCol), 3.0);
-    $("plArcCollectors").innerHTML = renderRadialArcSvg(activeCol / Math.max(1, trackedCount), "#35d499");
+    $("plArcCollectors").innerHTML = renderRadialArcSvg(liveServerMembers > 0 ? activeCol / liveServerMembers : 0, "#35d499");
     $("plDotGold").innerHTML = renderDotMatrix(fmtNum(e.totalGold), 3.8);
-    renderDotEqualizer("plDotEq", Math.min(1, (e.totalTickets || 1) / Math.max(100, e.totalTickets + 50)), 28, "#e8bc54");
+    renderDotEqualizer("plDotEq", e.totalTickets > 0 ? Math.min(1, e.totalTickets / 1000) : 0, 28, "#e8bc54");
 
-    // Tab 4: Server & Audit Asymmetric 6-Tile Tactile Bento
+    // Tab 4: Server & Audit Asymmetric 6-Tile Tactile Bento (100% Real Host Telemetry)
     $("srvStatusBadge").textContent = (h.online ? "Bot Online · " : "Admin Local · ") + String(h.hostNode || "Wispbyte");
-    $("srvHostMeta").textContent = "Node: " + String(h.hostNode || "HOST") + " · Guilds: " + (h.guildCount || 1) + " · Roster: " + fmtNum(e.rosterSize);
+    $("srvHostMeta").textContent = "Node: " + String(h.hostNode || "HOST") + " · Guilds: " + h.guildCount + " · Roster: " + fmtNum(e.rosterSize);
     $("srvDotCpu").innerHTML = renderDotMatrix(h.cpuPct.toFixed(1), 3.0);
-    $("srvSparkCpu").innerHTML = renderSparkCurveSvg(cpuHistory, "#e85d75", "#d92638");
+    $("srvSparkCpu").innerHTML = renderSparkCurveSvg(cpuSeries, "#e85d75", "#d92638");
     $("srvRamSub").textContent = "of " + h.memLimitMb + " MB";
     $("srvDotRam").innerHTML = renderDotMatrix(String(h.rssMb), 3.0);
     $("srvArcRam").innerHTML = renderRadialArcSvg(h.rssMb / Math.max(1, h.memLimitMb), "#35d499");
     $("srvDotUptime").innerHTML = renderDotMatrix(fmtUptimeColon(h.uptimeMs), 3.8);
     $("srvDotDb").innerHTML = renderDotMatrix(h.dbSizeKb.toFixed(1), 3.6);
-    renderDotEqualizer("srvDbEq", Math.min(1, Math.max(0.25, h.dbSizeKb / 2048)), 28, "#35d499");
+    renderDotEqualizer("srvDbEq", Math.min(1, h.dbSizeKb / 2048), 28, "#35d499");
     $("srvDotPing").innerHTML = renderDotMatrix(h.pingMs != null ? String(h.pingMs) : "--", 2.8);
-    $("srvSparkPing").innerHTML = renderSparkCurveSvg(pingHistory, "#35d499", "#35d499");
+    $("srvSparkPing").innerHTML = renderSparkCurveSvg(pingSeries, "#35d499", "#35d499");
     const activeTotal = (e.activeAuctions || 0) + (e.activeBounties || 0) + (e.activeGiveaways || 0) + (e.activeMarket || 0);
     renderPrecisionDial("srvDialEcon", String(activeTotal), "#9fb852");
     $("srvEconSub").textContent = (e.activeAuctions || 0) + " Auctions · " + (e.activeBounties || 0) + " Bounties · " + (e.activeGiveaways || 0) + " GW";
@@ -2138,11 +2147,32 @@ async function refreshTelemetry() {
   }
 }
 
-async function refreshGlobeAndPlayers() {
+async function refreshGlobeAndPlayers(isBackgroundPoll) {
   const q = ($("playerSearchInput")?.value || "").trim();
   const data = await api("/api/admin/globe" + (q ? "?q=" + encodeURIComponent(q) : ""));
-  globeMembers = data.members || [];
+  const incoming = data.members || [];
+
+  // Live new-member join detection (pops yellow beacon + toast automatically when someone joins Discord!)
+  let newlyJoined = null;
+  if (!q) {
+    if (knownMemberIds !== null) {
+      for (let i = 0; i < incoming.length; i++) {
+        if (!knownMemberIds.has(incoming[i].userId)) {
+          newlyJoined = incoming[i];
+          break;
+        }
+      }
+    }
+    knownMemberIds = new Set(incoming.map((m) => m.userId));
+  }
+
+  globeMembers = incoming;
   $("beaconCountText").textContent = String(globeMembers.length);
+
+  if (newlyJoined && isBackgroundPoll) {
+    showToast("✦ New Member Joined: " + (newlyJoined.displayName || newlyJoined.username));
+    selectMember(newlyJoined, true);
+  }
 
   $("joinManifestBody").innerHTML = globeMembers.slice(0, 35).map((m) =>
     '<tr class="pick' + (m.userId === selectedMemberId ? " selected" : "") + '" data-uid="' + esc(m.userId) + '">' +
@@ -2261,7 +2291,15 @@ async function bootApp() {
   await Promise.all([loadCharacters(""), refreshTelemetry(), refreshGlobeAndPlayers(), refreshAudit()]);
 
   setInterval(updateLiveClock, 1000);
-  setInterval(() => { if (document.visibilityState === "visible") refreshTelemetry(); }, 10000);
+  // True live 5-second sync across Telemetry, 3D Globe Beacons, Join Feed, Players & Audit (ZERO reload!)
+  setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    refreshTelemetry();
+    refreshGlobeAndPlayers(true);
+    if ($("tab-server")?.classList.contains("active")) {
+      refreshAudit();
+    }
+  }, 5000);
 }
 
 /* ---- Event Bindings ---- */

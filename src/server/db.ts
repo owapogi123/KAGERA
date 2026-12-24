@@ -466,6 +466,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       lng REAL,
       invite_code TEXT,
       inviter_id TEXT,
+      is_in_guild INTEGER NOT NULL DEFAULT 1,
       joined_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL
     );
@@ -634,6 +635,13 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   );
   if (!guildSettingsCols.has("backup_channel_id")) {
     db.exec(`ALTER TABLE guild_settings ADD COLUMN backup_channel_id TEXT`);
+  }
+
+  const telemetryCols = new Set(
+    (db.prepare(`PRAGMA table_info(member_telemetry)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (telemetryCols.size > 0 && !telemetryCols.has("is_in_guild")) {
+    db.exec(`ALTER TABLE member_telemetry ADD COLUMN is_in_guild INTEGER NOT NULL DEFAULT 1`);
   }
 
   const duelChallengeTableSql =

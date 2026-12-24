@@ -716,8 +716,8 @@ export function upsertMemberTelemetry(
 
   db.prepare(
     `INSERT INTO member_telemetry
-       (user_id, guild_id, username, display_name, avatar_url, locale, region_label, lat, lng, invite_code, inviter_id, joined_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (user_id, guild_id, username, display_name, avatar_url, locale, region_label, lat, lng, invite_code, inviter_id, is_in_guild, joined_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
        guild_id = COALESCE(excluded.guild_id, member_telemetry.guild_id),
        username = excluded.username,
@@ -732,6 +732,7 @@ export function upsertMemberTelemetry(
        lng = COALESCE(excluded.lng, member_telemetry.lng),
        invite_code = COALESCE(excluded.invite_code, member_telemetry.invite_code),
        inviter_id = COALESCE(excluded.inviter_id, member_telemetry.inviter_id),
+       is_in_guild = 1,
        joined_at = MIN(member_telemetry.joined_at, excluded.joined_at),
        last_seen_at = MAX(member_telemetry.last_seen_at, excluded.last_seen_at)`
   ).run(
@@ -751,6 +752,32 @@ export function upsertMemberTelemetry(
   );
 }
 
+export function markMemberLeftGuild(db: KageraDatabase, userId: string): void {
+  const uid = userId.trim();
+  if (!uid) return;
+  db.prepare(`UPDATE member_telemetry SET is_in_guild = 0 WHERE user_id = ?`).run(uid);
+}
+
+export function syncGuildMemberPresence(
+  db: KageraDatabase,
+  guildId: string,
+  activeUserIds: readonly string[]
+): void {
+  const activeSet = new Set(activeUserIds);
+  const existing = db
+    .prepare(`SELECT user_id FROM member_telemetry WHERE guild_id = ? AND is_in_guild = 1`)
+    .all(guildId) as Array<{ user_id: string }>;
+  const markLeft = db.prepare(`UPDATE member_telemetry SET is_in_guild = 0 WHERE user_id = ?`);
+  const tx = db.transaction(() => {
+    for (const row of existing) {
+      if (!activeSet.has(row.user_id)) {
+        markLeft.run(row.user_id);
+      }
+    }
+  });
+  tx();
+}
+
 export interface BotRuntimeStatsSnapshot {
   startedAt: number;
   cpuPct: number;
@@ -760,6 +787,8 @@ export interface BotRuntimeStatsSnapshot {
   guildCount: number;
   memberCount: number;
   hostNode: string;
+  cpuHistory?: number[];
+  pingHistory?: number[];
   updatedAt: number;
 }
 
@@ -795,21 +824,24 @@ export interface GlobeMemberRecord {
   clanTag: string | null;
 }
 
+// Strict Discord Snowflake SQL predicate (excludes local studio / test non-Discord rows like default_player)
+const REAL_DISCORD_ID_GLOB = "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*";
+
 export function adminGetGlobeMembers(
   db: KageraDatabase,
   query: string = "",
-  limit: number = 150
+  limit: number = 300
 ): GlobeMemberRecord[] {
-  const safeLimit = Math.max(1, Math.min(300, limit));
+  const safeLimit = Math.max(1, Math.min(500, limit));
   const cleaned = query.trim().toLowerCase();
 
-  // Union member_telemetry with users so both newly joined members & existing collectors appear cleanly
+  // Strictly real Discord members (active guild members + Discord-ID collectors, excluding local dev rows)
   const rows = db
     .prepare(
       `SELECT
-         COALESCE(mt.user_id, u.user_id) AS user_id,
-         COALESCE(mt.username, 'Collector #' || substr(COALESCE(mt.user_id, u.user_id), -4)) AS username,
-         COALESCE(mt.display_name, 'Collector #' || substr(COALESCE(mt.user_id, u.user_id), -4)) AS display_name,
+         mt.user_id AS user_id,
+         mt.username AS username,
+         mt.display_name AS display_name,
          mt.avatar_url,
          mt.locale,
          COALESCE(mt.region_label, 'Discord Privacy (Locale Pending)') AS region_label,
@@ -817,12 +849,12 @@ export function adminGetGlobeMembers(
          mt.lng,
          mt.invite_code,
          mt.inviter_id,
-         COALESCE(mt.joined_at, u.created_at, 0) AS joined_at,
-         COALESCE(mt.last_seen_at, u.created_at, 0) AS last_seen_at,
-         (SELECT COUNT(*) FROM cards c WHERE c.owner_id = COALESCE(mt.user_id, u.user_id)) AS card_count,
-         (SELECT cl.tag FROM clan_members cm JOIN clans cl ON cl.id = cm.clan_id WHERE cm.user_id = COALESCE(mt.user_id, u.user_id) LIMIT 1) AS clan_tag
+         mt.joined_at AS joined_at,
+         mt.last_seen_at AS last_seen_at,
+         (SELECT COUNT(*) FROM cards c WHERE c.owner_id = mt.user_id) AS card_count,
+         (SELECT cl.tag FROM clan_members cm JOIN clans cl ON cl.id = cm.clan_id WHERE cm.user_id = mt.user_id LIMIT 1) AS clan_tag
        FROM member_telemetry mt
-       LEFT JOIN users u ON u.user_id = mt.user_id
+       WHERE mt.is_in_guild = 1 AND mt.user_id GLOB '${REAL_DISCORD_ID_GLOB}'
        UNION
        SELECT
          u.user_id,
@@ -840,7 +872,8 @@ export function adminGetGlobeMembers(
          (SELECT COUNT(*) FROM cards c WHERE c.owner_id = u.user_id) AS card_count,
          (SELECT cl.tag FROM clan_members cm JOIN clans cl ON cl.id = cm.clan_id WHERE cm.user_id = u.user_id LIMIT 1) AS clan_tag
        FROM users u
-       WHERE NOT EXISTS (SELECT 1 FROM member_telemetry mt2 WHERE mt2.user_id = u.user_id)
+       WHERE u.user_id GLOB '${REAL_DISCORD_ID_GLOB}'
+         AND NOT EXISTS (SELECT 1 FROM member_telemetry mt2 WHERE mt2.user_id = u.user_id)
        ORDER BY joined_at DESC
        LIMIT ?`
     )
@@ -911,22 +944,32 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
   const countRow = (sql: string): number =>
     ((db.prepare(sql).get() as { c?: number } | undefined)?.c ?? 0) as number;
 
-  const totalUsers = countRow(`SELECT COUNT(*) AS c FROM users`);
-  const totalMembersTracked = countRow(`SELECT COUNT(*) AS c FROM member_telemetry`);
-  const activeCollectors = countRow(`SELECT COUNT(DISTINCT owner_id) AS c FROM cards`);
-  const totalCards = countRow(`SELECT COUNT(*) AS c FROM cards`);
-  const totalCosmetics = countRow(`SELECT COUNT(*) AS c FROM cosmetic_instances`);
+  const totalUsers = countRow(
+    `SELECT COUNT(*) AS c FROM users WHERE user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
+  );
+  const totalMembersTracked = countRow(
+    `SELECT COUNT(*) AS c FROM member_telemetry WHERE is_in_guild = 1 AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
+  );
+  const activeCollectors = countRow(
+    `SELECT COUNT(DISTINCT owner_id) AS c FROM cards WHERE owner_id GLOB '${REAL_DISCORD_ID_GLOB}'`
+  );
+  const totalCards = countRow(
+    `SELECT COUNT(*) AS c FROM cards WHERE owner_id GLOB '${REAL_DISCORD_ID_GLOB}'`
+  );
+  const totalCosmetics = countRow(
+    `SELECT COUNT(*) AS c FROM cosmetic_instances WHERE owner_id GLOB '${REAL_DISCORD_ID_GLOB}'`
+  );
   const totalGold = countRow(
-    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gold'`
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gold' AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
   );
   const totalTickets = countRow(
-    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'tickets'`
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'tickets' AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
   );
   const totalGems = countRow(
-    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gems'`
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'gems' AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
   );
   const totalGlassStars = countRow(
-    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'glass_star_entity'`
+    `SELECT COALESCE(SUM(quantity), 0) AS c FROM user_inventory WHERE item_slug = 'glass_star_entity' AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'`
   );
   const activeAuctions = countRow(`SELECT COUNT(*) AS c FROM card_auctions WHERE status = 'active'`);
   const activeBounties = countRow(`SELECT COUNT(*) AS c FROM card_bounties WHERE status = 'open'`);
@@ -934,9 +977,11 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
   const activeMarket = countRow(`SELECT COUNT(*) AS c FROM market_listings WHERE status = 'active'`);
   const totalAudits = countRow(`SELECT COUNT(*) AS c FROM admin_audit_log`);
 
-  // Real star-tier distribution from SQLite
+  // Real star-tier distribution from SQLite (real Discord players only)
   const starRows = db
-    .prepare(`SELECT stars, COUNT(*) AS c FROM cards GROUP BY stars`)
+    .prepare(
+      `SELECT stars, COUNT(*) AS c FROM cards WHERE owner_id GLOB '${REAL_DISCORD_ID_GLOB}' GROUP BY stars`
+    )
     .all() as Array<{ stars: number; c: number }>;
   const starDistribution: Record<string, number> = { "5": 0, "4": 0, "3": 0, "2": 0, "1": 0 };
   for (const r of starRows) {
@@ -944,11 +989,12 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
     if (key in starDistribution) starDistribution[key] = r.c;
   }
 
-  // Real member region/locale distribution from SQLite
+  // Real member region/locale distribution from SQLite (active guild members)
   const regionBreakdown = db
     .prepare(
       `SELECT COALESCE(region_label, 'Discord Privacy (Locale Pending)') AS region, COUNT(*) AS count
        FROM member_telemetry
+       WHERE is_in_guild = 1 AND user_id GLOB '${REAL_DISCORD_ID_GLOB}'
        GROUP BY COALESCE(region_label, 'Discord Privacy (Locale Pending)')
        ORDER BY count DESC
        LIMIT 6`
@@ -970,14 +1016,16 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
     const drops =
       (
         db
-          .prepare(`SELECT COUNT(*) AS c FROM cards WHERE dropped_at >= ? AND dropped_at < ?`)
+          .prepare(
+            `SELECT COUNT(*) AS c FROM cards WHERE owner_id GLOB '${REAL_DISCORD_ID_GLOB}' AND dropped_at >= ? AND dropped_at < ?`
+          )
           .get(from, to) as { c?: number } | undefined
       )?.c ?? 0;
     const joins =
       (
         db
           .prepare(
-            `SELECT COUNT(*) AS c FROM member_telemetry WHERE joined_at >= ? AND joined_at < ?`
+            `SELECT COUNT(*) AS c FROM member_telemetry WHERE user_id GLOB '${REAL_DISCORD_ID_GLOB}' AND joined_at >= ? AND joined_at < ?`
           )
           .get(from, to) as { c?: number } | undefined
       )?.c ?? 0;
@@ -1025,8 +1073,10 @@ export function adminGetTelemetryOverview(db: KageraDatabase, now: number = Date
     uptimeMs: botFresh ? Math.max(0, now - botStats!.startedAt) : Math.round(process.uptime() * 1000),
     pingMs: botFresh ? botStats!.pingMs : null,
     guildCount: botFresh ? botStats!.guildCount : 0,
-    memberCount: botFresh ? botStats!.memberCount : totalMembersTracked,
+    memberCount: botFresh && botStats!.memberCount > 0 ? botStats!.memberCount : totalMembersTracked,
     hostNode: botStats?.hostNode || os.hostname(),
+    cpuHistory: botFresh && Array.isArray(botStats?.cpuHistory) ? botStats!.cpuHistory : [adminCpuPct],
+    pingHistory: botFresh && Array.isArray(botStats?.pingHistory) ? botStats!.pingHistory : [],
     dbSizeKb,
     serverTimeIso: new Date(now).toISOString(),
   };
