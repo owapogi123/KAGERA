@@ -1,5 +1,7 @@
 import "dotenv/config";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { openKageraDatabase } from "../server/db";
@@ -8,6 +10,18 @@ import { EconomyError } from "../server/economyService";
 import { CHARACTERS } from "../web/data/characters";
 import { AURAS, FRAMES } from "../web/data/cosmetics";
 import { ITEM_CATALOG } from "../web/engine/economy";
+import {
+  FounderSessionManager,
+  SecurityRateFirewall,
+  decodeBase32,
+  detectSuspiciousRequest,
+  extractClientIp,
+  hashIdentifier,
+  normalizeStealthPath,
+  parseIpAllowlist,
+  verifyTotpCode,
+  type ActiveFounderSession,
+} from "./adminSecurity";
 import {
   PRIMARY_KAGERA_GUILD_ID,
   adminAdjustItemTx,
@@ -18,6 +32,7 @@ import {
   adminInspectUser,
   adminListUsers,
   adminMintCardTx,
+  adminRecordSecurityAudit,
   adminRemoveCosmeticTx,
   adminResetCooldownsTx,
   validateAdminSecret,
@@ -33,8 +48,11 @@ const rawAdminPort =
   (LIVE_CLOUD_MODE ? Number(process.env.SERVER_PORT) : 0) ||
   3001;
 const ADMIN_PORT = Math.max(1024, Math.min(65535, rawAdminPort));
-const COOKIE_NAME = "kagera_founder_session";
-const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+const COOKIE_NAME = "__kgr_sid";
+const GATE_COOKIE_NAME = "__kgr_gate";
+const SESSION_MAX_MS = 4 * 60 * 60 * 1000; // 4h hard session lifetime
+const SESSION_IDLE_MS = 30 * 60 * 1000; // 30m idle timeout
+const GATE_TTL_MS = 10 * 60 * 1000; // 10m stealth entry gate window
 
 // Fail-closed startup guard: refuse to boot without a strong private passphrase in .env
 let ADMIN_SECRET: string;
@@ -48,68 +66,258 @@ try {
   process.exit(1);
 }
 
-const SESSION_SIGNING_KEY = crypto.randomBytes(32);
+// Optional Stealth Entry Path (makes "/" return silent empty 404 to all scanners & bots!)
+let ADMIN_STEALTH_PATH: string | null = null;
+try {
+  ADMIN_STEALTH_PATH = normalizeStealthPath(process.env.ADMIN_STEALTH_PATH);
+} catch (err) {
+  console.error("\n[KAGERA Founder Admin] Invalid ADMIN_STEALTH_PATH:");
+  console.error(`  ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+}
 
-function signSessionToken(expiresAt: number): string {
-  const payload = `${expiresAt}.${crypto.randomBytes(12).toString("hex")}`;
-  const sig = crypto.createHmac("sha256", SESSION_SIGNING_KEY).update(payload).digest("hex");
+// Optional RFC 6238 Authenticator App 2FA (Google Authenticator / Authy / 1Password)
+const ADMIN_TOTP_SECRET = (process.env.ADMIN_TOTP_SECRET ?? "").trim();
+if (ADMIN_TOTP_SECRET) {
+  try {
+    const decoded = decodeBase32(ADMIN_TOTP_SECRET);
+    if (decoded.length < 10) throw new Error("ADMIN_TOTP_SECRET must decode to at least 80 bits.");
+  } catch (err) {
+    console.error("\n[KAGERA Founder Admin] Invalid ADMIN_TOTP_SECRET:");
+    console.error(`  ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+}
+
+// Optional Strict IP Allowlist (comma-separated IPs; everyone else gets silent 404)
+const ALLOWED_IPS = parseIpAllowlist(process.env.ADMIN_ALLOWED_IPS);
+
+// Optional Direct TLS Certificate paths (in addition to automatic Cloudflare / Wispbyte HTTPS proxy support)
+const TLS_CERT_PATH = (process.env.ADMIN_TLS_CERT_PATH ?? "").trim();
+const TLS_KEY_PATH = (process.env.ADMIN_TLS_KEY_PATH ?? "").trim();
+const NATIVE_HTTPS = Boolean(TLS_CERT_PATH && TLS_KEY_PATH);
+const ADMIN_PUBLIC_URL = process.env.ADMIN_PUBLIC_URL?.trim().replace(/\/+$/, "") || "";
+
+const IP_HASH_SALT = crypto.randomBytes(32);
+const GATE_SIGNING_KEY = crypto.randomBytes(32);
+const sessionManager = new FounderSessionManager({
+  maxLifetimeMs: SESSION_MAX_MS,
+  idleTimeoutMs: SESSION_IDLE_MS,
+});
+const firewall = new SecurityRateFirewall({ maxReqPerMinute: 140, maxAuthFailures: 5 });
+
+type AuthedRequest = Request & { founderSession?: ActiveFounderSession; clientIp?: string; clientIpHash?: string };
+
+function isHttpsRequest(req: Request): boolean {
+  if (NATIVE_HTTPS || req.secure) return true;
+  const xfProto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim().toLowerCase();
+  if (xfProto === "https") return true;
+  if (ADMIN_PUBLIC_URL.startsWith("https://")) return true;
+  return false;
+}
+
+function signGateToken(expiresAt: number): string {
+  const payload = `${expiresAt}.${crypto.randomBytes(10).toString("hex")}`;
+  const sig = crypto.createHmac("sha256", GATE_SIGNING_KEY).update(payload).digest("hex");
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(rawCookie: string | undefined): boolean {
+function verifyGateToken(rawCookie: string | undefined): boolean {
   if (!rawCookie) return false;
-  const match = new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`).exec(rawCookie);
+  const match = new RegExp(`(?:^|;\\s*)${GATE_COOKIE_NAME}=([^;]+)`).exec(rawCookie);
   if (!match) return false;
-  const parts = decodeURIComponent(match[1]).split(".");
+  let decoded = "";
+  try {
+    decoded = decodeURIComponent(match[1]);
+  } catch {
+    return false;
+  }
+  const parts = decoded.split(".");
   if (parts.length !== 3) return false;
   const [expStr, nonce, sig] = parts;
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || Date.now() > exp) return false;
-  const expectedSig = crypto
-    .createHmac("sha256", SESSION_SIGNING_KEY)
-    .update(`${expStr}.${nonce}`)
-    .digest("hex");
+  const expectedSig = crypto.createHmac("sha256", GATE_SIGNING_KEY).update(`${expStr}.${nonce}`).digest("hex");
   return verifyAdminSecretTimingSafe(sig, expectedSig);
 }
 
-// Brute-force lockout on login attempts (5 failures -> 5 min lockout)
-let failedLogins = 0;
-let lockedUntil = 0;
+function buildCookieString(
+  name: string,
+  value: string,
+  maxAgeSec: number,
+  httpsActive: boolean,
+  sameSite: "Strict" | "Lax" = "Strict"
+): string {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    "HttpOnly",
+    `SameSite=${sameSite}`,
+    "Path=/",
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (httpsActive) parts.push("Secure");
+  return parts.join("; ");
+}
+
+function isSameOriginMutation(req: Request): boolean {
+  const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0].trim().toLowerCase();
+  if (!host) return false;
+  const origin = String(req.headers.origin ?? "").trim();
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.host.toLowerCase() !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  const referer = String(req.headers.referer ?? "").trim();
+  if (!origin && referer) {
+    try {
+      const parsed = new URL(referer);
+      if (parsed.host.toLowerCase() !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 
 const db = openKageraDatabase(process.env.KAGERA_DB_PATH);
 const app = express();
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
-app.use(express.json({ limit: "64kb" }));
+app.disable("etag");
+app.use(express.json({ limit: "24kb", strict: true }));
 
-// Strict security headers on every response (allows local NASA Earth textures & Discord CDN avatars)
+// ---- Layer 1: Silent IP Allowlist, Auto-Ban Firewall, Exploit/SQLi/XSS/Scanner Trap ----
+app.use((req: AuthedRequest, res: Response, next: NextFunction) => {
+  const clientIp = extractClientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], true);
+  const ipHash = hashIdentifier(clientIp, IP_HASH_SALT);
+  req.clientIp = clientIp;
+  req.clientIpHash = ipHash;
+
+  // Fail-closed IP allowlist (silent 404 for unauthorized IPs)
+  if (ALLOWED_IPS.size > 0 && !ALLOWED_IPS.has(clientIp)) {
+    res.status(404).end();
+    return;
+  }
+
+  // Silent drop for banned attackers & automated scanners
+  if (firewall.isBanned(clientIp).banned) {
+    res.status(404).end();
+    return;
+  }
+
+  // Per-IP sliding rate limit
+  const rate = firewall.consumeRequest(clientIp);
+  if (!rate.allowed) {
+    adminRecordSecurityAudit(db, {
+      actor: "firewall",
+      action: "security_rate_ban",
+      details: { ipHash, path: req.path.slice(0, 64), retryAfterSec: rate.retryAfterSec },
+    });
+    res.status(404).end();
+    return;
+  }
+
+  // Block recon scanners (/.env, /wp-admin, /.git), SQLi, XSS, traversal & prototype pollution silently
+  const inspectBody = req.path === "/api/admin/login" ? undefined : req.body;
+  const check = detectSuspiciousRequest(req.path, req.originalUrl, inspectBody);
+  if (check.blocked) {
+    const strike = firewall.recordProbeStrike(clientIp);
+    adminRecordSecurityAudit(db, {
+      actor: "firewall",
+      action: "security_blocked_probe",
+      details: { ipHash, reason: check.reason, path: req.path.slice(0, 64), banSeconds: strike.banSeconds },
+    });
+    res.status(404).end();
+    return;
+  }
+
+  next();
+});
+
+// ---- Layer 2: Stealth Entry Gate (When ADMIN_STEALTH_PATH is configured, "/" returns silent 404!) ----
+app.use((req: AuthedRequest, res: Response, next: NextFunction) => {
+  if (!ADMIN_STEALTH_PATH) {
+    next();
+    return;
+  }
+  const httpsActive = isHttpsRequest(req);
+  if (req.method === "GET" && req.path === ADMIN_STEALTH_PATH) {
+    const gateToken = signGateToken(Date.now() + GATE_TTL_MS);
+    res.setHeader("Set-Cookie", buildCookieString(GATE_COOKIE_NAME, gateToken, Math.floor(GATE_TTL_MS / 1000), httpsActive, "Lax"));
+    res.redirect(302, "/");
+    return;
+  }
+  // OAuth callbacks verify their own single-use 144-bit cryptographic state token
+  if (req.path === "/api/admin/auth/google/callback" || req.path === "/api/admin/auth/github/callback") {
+    next();
+    return;
+  }
+  const hasSession = Boolean(sessionManager.verify(req.headers.cookie, COOKIE_NAME, req.headers["user-agent"]));
+  const hasGate = verifyGateToken(req.headers.cookie);
+  if (!hasSession && !hasGate) {
+    // Completely empty 404 — zero headers or HTML identifying KAGERA
+    res.status(404).end();
+    return;
+  }
+  next();
+});
+
+// ---- Layer 3: Strict Per-Request Nonce CSP, HSTS & Browser Isolation Headers ----
 app.use((req: Request, res: Response, next: NextFunction) => {
+  const cspNonce = crypto.randomBytes(16).toString("base64");
+  res.locals.cspNonce = cspNonce;
+
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
-  if (!req.path.startsWith("/assets/")) {
-    res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  if (isHttpsRequest(req)) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  if (!req.path.startsWith("/assets/")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+  }
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.discordapp.com https://media.discordapp.net; connect-src 'self'; frame-ancestors 'none'"
+    `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.discordapp.com https://media.discordapp.net; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`
   );
   next();
 });
 
 // Serve bundled NASA Blue Marble satellite Earth textures locally (0 external CDN dependencies!)
 const ADMIN_ASSETS_DIR = path.resolve(process.cwd(), "public", "admin");
-app.use("/assets", express.static(ADMIN_ASSETS_DIR, { maxAge: "7d" }));
+app.use("/assets", express.static(ADMIN_ASSETS_DIR, { maxAge: "7d", dotfiles: "deny", index: false }));
 
-function requireFounderAuth(req: Request, res: Response, next: NextFunction): void {
-  if (!verifySessionToken(req.headers.cookie)) {
+function requireFounderAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const session = sessionManager.verify(req.headers.cookie, COOKIE_NAME, req.headers["user-agent"]);
+  if (!session) {
     res.status(401).json({ error: "Founder session required. Please sign in." });
     return;
   }
-  if (req.method !== "GET" && req.headers["x-admin-csrf"] !== "1") {
-    res.status(403).json({ error: "Missing CSRF header." });
-    return;
+  if (req.method !== "GET") {
+    if (req.headers["x-admin-csrf"] !== "1" || !isSameOriginMutation(req)) {
+      adminRecordSecurityAudit(db, {
+        actor: session.actor,
+        action: "security_csrf_blocked",
+        details: { ipHash: req.clientIpHash, path: req.path },
+      });
+      res.status(403).json({ error: "Cross-origin or missing CSRF header rejected." });
+      return;
+    }
   }
+  req.founderSession = session;
   next();
 }
 
@@ -118,7 +326,6 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || "";
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET?.trim() || "";
 const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID?.trim() || "";
 const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET?.trim() || "";
-const ADMIN_PUBLIC_URL = process.env.ADMIN_PUBLIC_URL?.trim().replace(/\/+$/, "") || "";
 
 const ALLOWED_EMAILS = new Set(
   (process.env.ADMIN_ALLOWED_EMAILS || "")
@@ -137,7 +344,7 @@ const pendingOAuthStates = new Map<string, { provider: "google" | "github"; expi
 
 function resolveBaseOrigin(req: Request): string {
   if (ADMIN_PUBLIC_URL) return ADMIN_PUBLIC_URL;
-  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
+  const proto = isHttpsRequest(req) ? "https" : "http";
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || `127.0.0.1:${ADMIN_PORT}`)
     .split(",")[0]
     .trim();
@@ -161,20 +368,42 @@ function consumeOAuthState(state: string, provider: "google" | "github"): boolea
   return entry.provider === provider && Date.now() <= entry.expiresAt;
 }
 
-function issueFounderSessionCookie(res: Response): void {
-  const expiresAt = Date.now() + SESSION_TTL_MS;
-  const token = signSessionToken(expiresAt);
+function issueFounderSessionCookie(
+  req: AuthedRequest,
+  res: Response,
+  actor: string,
+  sameSite: "Strict" | "Lax" = "Strict"
+): ActiveFounderSession {
+  const { token, session } = sessionManager.issue(actor, req.headers["user-agent"], req.clientIpHash ?? "unknown");
+  const httpsActive = isHttpsRequest(req);
   res.setHeader(
     "Set-Cookie",
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+    buildCookieString(COOKIE_NAME, token, Math.floor(SESSION_MAX_MS / 1000), httpsActive, sameSite)
   );
+  return session;
+}
+
+function sleepJitter(minMs: number, maxMs: number): Promise<void> {
+  const ms = minMs + crypto.randomInt(0, Math.max(1, maxMs - minMs));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // ---- Auth Routes ----
-app.get("/api/admin/session", (req: Request, res: Response) => {
+app.get("/api/admin/session", (req: AuthedRequest, res: Response) => {
+  const session = sessionManager.verify(req.headers.cookie, COOKIE_NAME, req.headers["user-agent"]);
   const baseOrigin = resolveBaseOrigin(req);
   res.json({
-    authenticated: verifySessionToken(req.headers.cookie),
+    authenticated: Boolean(session),
+    totpRequired: Boolean(ADMIN_TOTP_SECRET),
+    httpsActive: isHttpsRequest(req),
+    stealthEnabled: Boolean(ADMIN_STEALTH_PATH),
+    security: session
+      ? {
+          actor: session.actor,
+          activeSessions: sessionManager.activeCount(),
+          blockedIps: firewall.activeBanCount(),
+        }
+      : undefined,
     oauth: {
       googleConfigured: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET && ALLOWED_EMAILS.size > 0),
       githubConfigured: Boolean(
@@ -186,26 +415,50 @@ app.get("/api/admin/session", (req: Request, res: Response) => {
   });
 });
 
-app.post("/api/admin/login", (req: Request, res: Response) => {
-  const now = Date.now();
-  if (now < lockedUntil) {
-    const secs = Math.ceil((lockedUntil - now) / 1000);
-    res.status(429).json({ error: `Too many failed attempts. Locked for ${secs}s.` });
+app.post("/api/admin/login", async (req: AuthedRequest, res: Response) => {
+  const clientIp = req.clientIp ?? "unknown";
+  const ipHash = req.clientIpHash ?? "unknown";
+  if (req.headers["x-admin-csrf"] !== "1" || !isSameOriginMutation(req)) {
+    res.status(403).json({ error: "Invalid request origin." });
     return;
   }
+  const ban = firewall.isBanned(clientIp);
+  if (ban.banned) {
+    res.status(429).json({ error: `Locked for ${ban.retryAfterSec}s.` });
+    return;
+  }
+
   const provided = typeof req.body?.secret === "string" ? req.body.secret.trim() : "";
-  if (!verifyAdminSecretTimingSafe(provided, ADMIN_SECRET)) {
-    failedLogins += 1;
-    if (failedLogins >= 5) {
-      lockedUntil = now + 5 * 60 * 1000;
-      failedLogins = 0;
+  const totpCode = typeof req.body?.totpCode === "string" ? req.body.totpCode.trim() : "";
+  const secretOk = verifyAdminSecretTimingSafe(provided, ADMIN_SECRET);
+  const totpOk = !ADMIN_TOTP_SECRET || verifyTotpCode(ADMIN_TOTP_SECRET, totpCode);
+
+  if (!secretOk || !totpOk) {
+    await sleepJitter(180, 340);
+    const fail = firewall.recordAuthFailure(clientIp);
+    adminRecordSecurityAudit(db, {
+      actor: "anonymous",
+      action: fail.locked ? "auth_lockout" : "auth_failed",
+      details: { ipHash, reason: !secretOk ? "bad_secret" : "bad_totp", retryAfterSec: fail.retryAfterSec },
+    });
+    if (fail.locked) {
+      res.status(429).json({ error: `Too many failed attempts. Locked for ${fail.retryAfterSec}s.` });
+      return;
     }
-    res.status(401).json({ error: "Invalid Founder Admin passphrase." });
+    res.status(401).json({
+      error: !secretOk ? "Invalid Founder passphrase." : "Invalid 6-digit Authenticator code.",
+    });
     return;
   }
-  failedLogins = 0;
-  lockedUntil = 0;
-  issueFounderSessionCookie(res);
+
+  firewall.clearAuthFailures(clientIp);
+  const actor = ADMIN_TOTP_SECRET ? "founder:passphrase+2fa" : "founder:passphrase";
+  issueFounderSessionCookie(req, res, actor, "Strict");
+  adminRecordSecurityAudit(db, {
+    actor,
+    action: "auth_login",
+    details: { ipHash, https: isHttpsRequest(req) },
+  });
   res.json({ ok: true });
 });
 
@@ -226,7 +479,7 @@ app.get("/api/admin/auth/google", (req: Request, res: Response) => {
   res.redirect(url.toString());
 });
 
-app.get("/api/admin/auth/google/callback", async (req: Request, res: Response) => {
+app.get("/api/admin/auth/google/callback", async (req: AuthedRequest, res: Response) => {
   try {
     const code = String(req.query.code ?? "");
     const state = String(req.query.state ?? "");
@@ -257,10 +510,21 @@ app.get("/api/admin/auth/google/callback", async (req: Request, res: Response) =
     const profile = (await userRes.json()) as { email?: string; email_verified?: boolean };
     const email = (profile.email || "").trim().toLowerCase();
     if (!profile.email_verified || !email || !ALLOWED_EMAILS.has(email)) {
-      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized Gmail account. Add your email to ADMIN_ALLOWED_EMAILS in .env."));
+      adminRecordSecurityAudit(db, {
+        actor: "anonymous",
+        action: "auth_oauth_denied",
+        details: { provider: "google", ipHash: req.clientIpHash, email: email.slice(0, 64) },
+      });
+      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized Gmail account."));
       return;
     }
-    issueFounderSessionCookie(res);
+    const actor = `founder:google:${email}`;
+    issueFounderSessionCookie(req, res, actor, "Lax");
+    adminRecordSecurityAudit(db, {
+      actor,
+      action: "auth_login",
+      details: { provider: "google", ipHash: req.clientIpHash, https: isHttpsRequest(req) },
+    });
     res.redirect("/");
   } catch {
     res.redirect("/?auth_error=" + encodeURIComponent("Google sign-in failed. Please retry."));
@@ -282,7 +546,7 @@ app.get("/api/admin/auth/github", (req: Request, res: Response) => {
   res.redirect(url.toString());
 });
 
-app.get("/api/admin/auth/github/callback", async (req: Request, res: Response) => {
+app.get("/api/admin/auth/github/callback", async (req: AuthedRequest, res: Response) => {
   try {
     const code = String(req.query.code ?? "");
     const state = String(req.query.state ?? "");
@@ -326,19 +590,55 @@ app.get("/api/admin/auth/github/callback", async (req: Request, res: Response) =
       }
     }
     if (!authorized) {
-      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized GitHub account. Add your handle to ADMIN_ALLOWED_GITHUB in .env."));
+      adminRecordSecurityAudit(db, {
+        actor: "anonymous",
+        action: "auth_oauth_denied",
+        details: { provider: "github", ipHash: req.clientIpHash, login: login.slice(0, 64) },
+      });
+      res.redirect("/?auth_error=" + encodeURIComponent("Unauthorized GitHub account."));
       return;
     }
-    issueFounderSessionCookie(res);
+    const actor = `founder:github:${login || "verified"}`;
+    issueFounderSessionCookie(req, res, actor, "Lax");
+    adminRecordSecurityAudit(db, {
+      actor,
+      action: "auth_login",
+      details: { provider: "github", ipHash: req.clientIpHash, https: isHttpsRequest(req) },
+    });
     res.redirect("/");
   } catch {
     res.redirect("/?auth_error=" + encodeURIComponent("GitHub sign-in failed. Please retry."));
   }
 });
 
-app.post("/api/admin/logout", requireFounderAuth, (_req: Request, res: Response) => {
-  res.setHeader("Set-Cookie", `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+app.post("/api/admin/logout", requireFounderAuth, (req: AuthedRequest, res: Response) => {
+  const session = req.founderSession!;
+  sessionManager.revoke(session.sessionId);
+  adminRecordSecurityAudit(db, {
+    actor: session.actor,
+    action: "session_revoked",
+    details: { ipHash: req.clientIpHash },
+  });
+  res.setHeader("Set-Cookie", [
+    buildCookieString(COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
+    buildCookieString(GATE_COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
+  ]);
   res.json({ ok: true });
+});
+
+app.post("/api/admin/revoke-all", requireFounderAuth, (req: AuthedRequest, res: Response) => {
+  const session = req.founderSession!;
+  const revokedCount = sessionManager.revokeAll();
+  adminRecordSecurityAudit(db, {
+    actor: session.actor,
+    action: "revoke_all_sessions",
+    details: { ipHash: req.clientIpHash, revokedCount },
+  });
+  res.setHeader("Set-Cookie", [
+    buildCookieString(COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
+    buildCookieString(GATE_COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
+  ]);
+  res.json({ ok: true, revokedCount });
 });
 
 // ---- Telemetry, Globe & Catalog Routes ----
@@ -412,8 +712,8 @@ app.get("/api/admin/audit", requireFounderAuth, (_req: Request, res: Response) =
   res.json({ entries: adminGetAuditLog(db, 80) });
 });
 
-// ---- Mutating Founder Actions ----
-app.post("/api/admin/item", requireFounderAuth, (req: Request, res: Response) => {
+// ---- Mutating Founder Actions (Full Insider Accountability — Exact Session Actor Recorded!) ----
+app.post("/api/admin/item", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   try {
     const { targetUserId, itemSlug, mode, amount, reason } = req.body ?? {};
     const result = adminAdjustItemTx(db, {
@@ -421,7 +721,7 @@ app.post("/api/admin/item", requireFounderAuth, (req: Request, res: Response) =>
       itemSlug: String(itemSlug ?? ""),
       mode: mode === "set" ? "set" : mode === "remove" ? "remove" : "add",
       amount: Number(amount),
-      actor: "founder_web",
+      actor: req.founderSession?.actor ?? "founder_web",
       reason: typeof reason === "string" ? reason : null,
     });
     res.json({ ok: true, result });
@@ -431,14 +731,14 @@ app.post("/api/admin/item", requireFounderAuth, (req: Request, res: Response) =>
   }
 });
 
-app.post("/api/admin/mint-card", requireFounderAuth, (req: Request, res: Response) => {
+app.post("/api/admin/mint-card", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   try {
     const { targetUserId, characterQuery, stars, reason } = req.body ?? {};
     const result = adminMintCardTx(db, {
       targetUserId: String(targetUserId ?? ""),
       characterQuery: String(characterQuery ?? ""),
       stars: Number(stars ?? 5),
-      actor: "founder_web",
+      actor: req.founderSession?.actor ?? "founder_web",
       reason: typeof reason === "string" ? reason : null,
     });
     res.json({ ok: true, result });
@@ -448,14 +748,14 @@ app.post("/api/admin/mint-card", requireFounderAuth, (req: Request, res: Respons
   }
 });
 
-app.post("/api/admin/grant-cosmetic", requireFounderAuth, (req: Request, res: Response) => {
+app.post("/api/admin/grant-cosmetic", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   try {
     const { targetUserId, type, presetQuery, reason } = req.body ?? {};
     const result = adminGrantCosmeticTx(db, {
       targetUserId: String(targetUserId ?? ""),
       type: type === "aura" ? "aura" : "frame",
       presetQuery: String(presetQuery ?? ""),
-      actor: "founder_web",
+      actor: req.founderSession?.actor ?? "founder_web",
       reason: typeof reason === "string" ? reason : null,
     });
     res.json({ ok: true, result });
@@ -465,14 +765,14 @@ app.post("/api/admin/grant-cosmetic", requireFounderAuth, (req: Request, res: Re
   }
 });
 
-app.post("/api/admin/remove-cosmetic", requireFounderAuth, (req: Request, res: Response) => {
+app.post("/api/admin/remove-cosmetic", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   try {
     const { targetUserId, type, presetQuery, reason } = req.body ?? {};
     const result = adminRemoveCosmeticTx(db, {
       targetUserId: String(targetUserId ?? ""),
       type: type === "aura" ? "aura" : "frame",
       instanceOrPreset: String(presetQuery ?? ""),
-      actor: "founder_web",
+      actor: req.founderSession?.actor ?? "founder_web",
       reason: typeof reason === "string" ? reason : null,
     });
     res.json({ ok: true, result });
@@ -482,12 +782,12 @@ app.post("/api/admin/remove-cosmetic", requireFounderAuth, (req: Request, res: R
   }
 });
 
-app.post("/api/admin/reset-cooldowns", requireFounderAuth, (req: Request, res: Response) => {
+app.post("/api/admin/reset-cooldowns", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   try {
     const { targetUserId, reason } = req.body ?? {};
     const result = adminResetCooldownsTx(db, {
       targetUserId: String(targetUserId ?? ""),
-      actor: "founder_web",
+      actor: req.founderSession?.actor ?? "founder_web",
       reason: typeof reason === "string" ? reason : null,
     });
     res.json({ ok: true, result });
@@ -497,9 +797,14 @@ app.post("/api/admin/reset-cooldowns", requireFounderAuth, (req: Request, res: R
   }
 });
 
-app.post("/api/admin/backup", requireFounderAuth, async (_req: Request, res: Response) => {
+app.post("/api/admin/backup", requireFounderAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const backup = await createCompressedDatabaseBackup(db);
+    adminRecordSecurityAudit(db, {
+      actor: req.founderSession?.actor ?? "founder_web",
+      action: "db_backup",
+      details: { filename: backup.filename, compressedBytes: backup.compressedBytes, ipHash: req.clientIpHash },
+    });
     res.json({
       ok: true,
       filename: backup.filename,
@@ -1432,6 +1737,13 @@ const DASHBOARD_HTML = `<!doctype html>
       </button>
     </div>
 
+    <div id="totpPill" class="gloss-input-pill" style="display:none;margin-top:10px;padding-right:18px;">
+      <div class="gloss-input-col">
+        <label class="gloss-input-lbl" for="totpInput">Authenticator 2FA Code</label>
+        <input id="totpInput" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit TOTP code" autocomplete="one-time-code" class="mono" />
+      </div>
+    </div>
+
     <div class="gloss-or">OR</div>
 
     <button id="googleLoginBtn" type="button" class="gloss-oauth-btn">
@@ -1517,7 +1829,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <!-- LEFT FLOATING LIQUID-GLASS RAIL -->
         <div class="rail">
           <div class="rail-2col">
-            <div class="bento interactive bento-pad stagger" onclick="switchTab('players')" style="min-height:172px;display:flex;flex-direction:column;">
+            <div class="bento interactive bento-pad stagger" data-nav-tab="players" style="min-height:172px;display:flex;flex-direction:column;">
               <div>
                 <div class="bento-title sm">Members</div>
                 <div id="cmdMemSub" class="bento-sub">tracked live</div>
@@ -1532,7 +1844,7 @@ const DASHBOARD_HTML = `<!doctype html>
               <div id="cmdChartMembers" class="hw-chart hw-chart-sm"></div>
             </div>
 
-            <div class="bento interactive bento-pad stagger" onclick="switchTab('controls')" style="min-height:172px;display:flex;flex-direction:column;">
+            <div class="bento interactive bento-pad stagger" data-nav-tab="controls" style="min-height:172px;display:flex;flex-direction:column;">
               <div>
                 <div class="bento-title sm">Cards</div>
                 <div id="cmdCardsSub" class="bento-sub">minted</div>
@@ -1626,7 +1938,7 @@ const DASHBOARD_HTML = `<!doctype html>
                   <div class="bento-title sm">Live Join Feed</div>
                   <div class="bento-sub">select player to focus earth</div>
                 </div>
-                <button class="btn sec sm" onclick="switchTab('players')">All</button>
+                <button class="btn sec sm" data-nav-tab="players">All</button>
               </div>
             </div>
             <div class="rail-grow-body">
@@ -1940,7 +2252,10 @@ const DASHBOARD_HTML = `<!doctype html>
                 <div class="bento-title">Founder Audit Trail</div>
                 <div id="auditCountSub" class="bento-sub">0 recorded events</div>
               </div>
-              <button id="refreshSrvBtn" class="btn sec sm">Refresh</button>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button id="revokeAllBtn" class="btn danger sm" title="Terminate all active Founder sessions immediately">Revoke All</button>
+                <button id="refreshSrvBtn" class="btn sec sm">Refresh</button>
+              </div>
             </div>
             <div style="overflow-x:auto;">
               <table>
@@ -2126,7 +2441,7 @@ function runChartAnim(containerId, durationMs, drawFn) {
   if (prevRaf) cancelAnimationFrame(prevRaf);
   const start = performance.now();
   function frame(now) {
-    const t = Math.min(1, (now - start) / durationMs);
+    const t = Math.max(0, Math.min(1, (now - start) / durationMs));
     const ease = 1 - Math.pow(1 - t, 3);
     drawFn(ease);
     if (t < 1) {
@@ -3394,13 +3709,30 @@ window.addEventListener("resize", () => {
 });
 $("loginBtn").onclick = async () => {
   try {
-    await api("/api/admin/login", "POST", { secret: $("secretInput").value });
+    const payload = { secret: $("secretInput").value };
+    if ($("totpInput") && $("totpPill")?.style.display !== "none") {
+      payload.totpCode = $("totpInput").value.trim();
+    }
+    await api("/api/admin/login", "POST", payload);
     $("secretInput").value = "";
+    if ($("totpInput")) $("totpInput").value = "";
     await bootApp();
   } catch (err) { showToast(err.message, true); }
 };
 $("secretInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+if ($("totpInput")) $("totpInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+document.querySelectorAll("[data-nav-tab]").forEach((el) => {
+  el.addEventListener("click", () => switchTab(el.dataset.navTab));
+});
 $("logoutBtn").onclick = async () => { await api("/api/admin/logout", "POST").catch(() => {}); location.reload(); };
+if ($("revokeAllBtn")) {
+  $("revokeAllBtn").onclick = async () => {
+    try {
+      await api("/api/admin/revoke-all", "POST");
+      location.reload();
+    } catch (err) { showToast(err.message, true); }
+  };
+}
 $("toggleSpinBtn").onclick = () => { autoSpin = !autoSpin; $("toggleSpinBtn").textContent = autoSpin ? "Pause" : "Orbit"; };
 $("guildScopeSelect").onchange = (e) => {
   selectedGuildId = e.target.value;
@@ -3533,6 +3865,7 @@ requestAnimationFrame(renderSpaceAndEarth);
     }
     const s = await api("/api/admin/session");
     if (s.oauth) oauthInfo = s.oauth;
+    if (s.totpRequired && $("totpPill")) $("totpPill").style.display = "flex";
     if (s.authenticated) await bootApp();
     else $("loginView").style.display = "flex";
   } catch {
@@ -3544,18 +3877,50 @@ requestAnimationFrame(renderSpaceAndEarth);
 </html>`;
 
 app.get("/", (_req: Request, res: Response) => {
-  res.type("html").send(DASHBOARD_HTML);
+  const nonce = String(res.locals.cspNonce ?? "");
+  res.type("html").send(DASHBOARD_HTML.replace("<script>", `<script nonce="${nonce}">`));
 });
 
-const server = app.listen(ADMIN_PORT, ADMIN_HOST, () => {
+// Catch-all silent 404 — zero Express fingerprinting on unknown paths!
+app.use((_req: Request, res: Response) => {
+  res.status(404).end();
+});
+
+// Safe JSON syntax error handler (never leaks stack traces!)
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err && typeof err === "object" && "type" in err && (err as { type?: string }).type === "entity.parse.failed") {
+    res.status(400).json({ error: "Invalid JSON payload." });
+    return;
+  }
+  res.status(500).json({ error: "Internal server error." });
+});
+
+function logStartupBanner(): void {
+  const proto = NATIVE_HTTPS ? "https" : "http";
   if (LIVE_CLOUD_MODE) {
-    console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (passphrase-protected)`);
-    console.log(`  Zero Discord admin commands exposed · 5-try brute-force lockout active.\n`);
+    console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (${proto.toUpperCase()})`);
+    console.log(
+      `  Defense: Nonce-CSP · UA-Bound Revocable Sessions · Auto-Ban WAF · ${
+        ADMIN_STEALTH_PATH ? "Stealth Path ACTIVE" : "Stealth Path optional (set ADMIN_STEALTH_PATH in .env)"
+      }${ADMIN_TOTP_SECRET ? " · 2FA TOTP ACTIVE" : ""}${ALLOWED_IPS.size > 0 ? ` · IP Allowlist (${ALLOWED_IPS.size})` : ""}\n`
+    );
   } else {
-    console.log(`\n✦ KAGERA Founder Admin Console running privately at http://${ADMIN_HOST}:${ADMIN_PORT}`);
+    console.log(`\n✦ KAGERA Founder Admin Console running privately at ${proto}://${ADMIN_HOST}:${ADMIN_PORT}`);
     console.log(`  Bound strictly to localhost (127.0.0.1) — zero public/Discord exposure.\n`);
   }
-});
+}
+
+const server = NATIVE_HTTPS
+  ? https
+      .createServer(
+        {
+          cert: fs.readFileSync(TLS_CERT_PATH),
+          key: fs.readFileSync(TLS_KEY_PATH),
+        },
+        app
+      )
+      .listen(ADMIN_PORT, ADMIN_HOST, logStartupBanner)
+  : app.listen(ADMIN_PORT, ADMIN_HOST, logStartupBanner);
 
 function shutdownAdmin(): void {
   server.close(() => {

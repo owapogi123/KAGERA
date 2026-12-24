@@ -187,6 +187,28 @@ export interface AdminAuditEntry {
   createdAt: number;
 }
 
+export function adminRecordSecurityAudit(
+  db: KageraDatabase,
+  options: {
+    actor: string;
+    action: string;
+    targetUserId?: string;
+    details?: Record<string, unknown>;
+    reason?: string | null;
+    now?: number;
+  }
+): string {
+  return recordAuditInternal(
+    db,
+    options.actor.slice(0, 64),
+    options.action.slice(0, 48),
+    (options.targetUserId ?? "system").slice(0, 64),
+    options.details ?? {},
+    options.reason ? options.reason.slice(0, 240) : null,
+    options.now ?? Date.now()
+  );
+}
+
 export function adminGetAuditLog(db: KageraDatabase, limit: number = 40): AdminAuditEntry[] {
   const rows = db
     .prepare(
@@ -872,6 +894,16 @@ export interface GlobeMemberRecord {
 const REAL_DISCORD_ID_GLOB = "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*";
 export const PRIMARY_KAGERA_GUILD_ID = process.env.DISCORD_GUILD_ID?.trim() || "1579637612216590439";
 
+function normalizeScopedGuildId(guildId: string | undefined): string | null {
+  if (!guildId) return null;
+  const trimmed = guildId.trim();
+  if (!trimmed || trimmed === "all") return null;
+  if (!/^\d{15,22}$/.test(trimmed)) {
+    throw new EconomyError(400, "Invalid guildId filter.");
+  }
+  return trimmed;
+}
+
 export function adminGetGlobeMembers(
   db: KageraDatabase,
   query: string = "",
@@ -879,8 +911,8 @@ export function adminGetGlobeMembers(
   guildId?: string
 ): GlobeMemberRecord[] {
   const safeLimit = Math.max(1, Math.min(500, limit));
-  const cleaned = query.trim().toLowerCase();
-  const scopedGuildId = guildId && guildId !== "all" ? guildId.trim() : null;
+  const cleaned = query.trim().slice(0, 100).toLowerCase();
+  const scopedGuildId = normalizeScopedGuildId(guildId);
 
   const rows = scopedGuildId
     ? (db
@@ -1031,7 +1063,7 @@ export function adminGetTelemetryOverview(
   now: number = Date.now(),
   guildId?: string
 ) {
-  const scopedGuildId = guildId && guildId !== "all" ? guildId.trim() : null;
+  const scopedGuildId = normalizeScopedGuildId(guildId);
   const countRow = (sql: string, ...params: unknown[]): number =>
     ((db.prepare(sql).get(...params) as { c?: number } | undefined)?.c ?? 0) as number;
 

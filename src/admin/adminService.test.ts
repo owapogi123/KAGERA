@@ -5,6 +5,15 @@ import { openKageraDatabase } from "../server/db";
 import { getCardByCode, getItemQty, performThreeCardDropTx } from "../server/economyService";
 import { getVisitEnergyState } from "../server/gameplayService";
 import {
+  FounderSessionManager,
+  SecurityRateFirewall,
+  clearTotpReplayCacheForTest,
+  detectSuspiciousRequest,
+  generateTotpCode,
+  normalizeStealthPath,
+  verifyTotpCode,
+} from "./adminSecurity";
+import {
   adminAdjustItemTx,
   adminGetAuditLog,
   adminGetGlobeMembers,
@@ -13,6 +22,7 @@ import {
   adminListUsers,
   adminMintCardTx,
   adminRecordBotRuntimeStats,
+  adminRecordSecurityAudit,
   adminResetCooldownsTx,
   markMemberLeftGuild,
   resolveDiscordLocaleGeo,
@@ -226,5 +236,68 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
   assert.equal(adminGetGlobeMembers(db, "", 50, "all").length, 2);
   assert.equal(adminGetTelemetryOverview(db, now, "all").economy.totalCards, 1);
 
+  db.close();
+});
+
+test("Stealth security fortress blocks SQLi/XSS/scanners, enforces UA-bound revocable sessions & anti-replay TOTP 2FA", () => {
+  // 1. Stealth path validation
+  assert.equal(normalizeStealthPath(""), null);
+  assert.throws(() => normalizeStealthPath("short"), /at least 12/i);
+  assert.equal(normalizeStealthPath("/kgr-vault-9942a1/"), "/kgr-vault-9942a1");
+
+  // 2. Injection, scanner recon & prototype pollution detector
+  assert.equal(detectSuspiciousRequest("/.env", "/.env").blocked, true);
+  assert.equal(detectSuspiciousRequest("/wp-login.php", "/wp-login.php").blocked, true);
+  assert.equal(detectSuspiciousRequest("/api/admin/users", "/api/admin/users?q=' OR 1=1--").blocked, true);
+  assert.equal(detectSuspiciousRequest("/api/admin/item", "/api/admin/item", { reason: "<script>alert(1)</script>" }).blocked, true);
+  assert.equal(
+    detectSuspiciousRequest("/api/admin/item", "/api/admin/item", JSON.parse('{"__proto__":{"admin":true}}')).blocked,
+    true
+  );
+  assert.equal(detectSuspiciousRequest("/api/admin/telemetry", "/api/admin/telemetry?guildId=1579637612216590439").blocked, false);
+
+  // 3. Per-IP exponential lockout & scanner auto-ban
+  const fw = new SecurityRateFirewall({ maxReqPerMinute: 100, maxAuthFailures: 3 });
+  assert.equal(fw.recordAuthFailure("1.2.3.4", 1000).locked, false);
+  assert.equal(fw.recordAuthFailure("1.2.3.4", 2000).locked, false);
+  assert.equal(fw.recordAuthFailure("1.2.3.4", 3000).locked, true);
+  assert.equal(fw.isBanned("1.2.3.4", 4000).banned, true);
+  assert.equal(fw.isBanned("5.6.7.8", 4000).banned, false);
+  fw.recordProbeStrike("5.6.7.8", 4000);
+  assert.equal(fw.isBanned("5.6.7.8", 5000).banned, true);
+
+  // 4. Stateful revocable sessions with User-Agent binding & idle expiry
+  const sm = new FounderSessionManager({ maxLifetimeMs: 60_000, idleTimeoutMs: 10_000 });
+  const issued = sm.issue("founder:passphrase", "Mozilla/5.0 Chrome/130", "iphash1", 10_000);
+  const cookieHeader = `__kgr_sid=${encodeURIComponent(issued.token)}`;
+  assert.ok(sm.verify(cookieHeader, "__kgr_sid", "Mozilla/5.0 Chrome/130", 12_000));
+  // Different browser UA (stolen cookie replay) is rejected!
+  assert.equal(sm.verify(cookieHeader, "__kgr_sid", "curl/8.0 Attacker", 12_000), null);
+  // Idle timeout expires session
+  assert.equal(sm.verify(cookieHeader, "__kgr_sid", "Mozilla/5.0 Chrome/130", 25_000), null);
+  // Explicit server-side revocation kills token immediately
+  const issued2 = sm.issue("founder:github:owa", "Mozilla/5.0", "iphash2", 30_000);
+  const cookieHeader2 = `__kgr_sid=${encodeURIComponent(issued2.token)}`;
+  assert.ok(sm.verify(cookieHeader2, "__kgr_sid", "Mozilla/5.0", 31_000));
+  sm.revoke(issued2.session.sessionId);
+  assert.equal(sm.verify(cookieHeader2, "__kgr_sid", "Mozilla/5.0", 32_000), null);
+
+  // 5. RFC 6238 TOTP 2FA with strict single-use anti-replay
+  clearTotpReplayCacheForTest();
+  const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const nowMs = 1_760_700_000_000;
+  const code = generateTotpCode(secret, nowMs);
+  assert.match(code, /^\d{6}$/);
+  assert.equal(verifyTotpCode(secret, code, nowMs), true);
+  // Replaying the exact same 6-digit code MUST fail!
+  assert.equal(verifyTotpCode(secret, code, nowMs + 1000), false);
+  assert.equal(verifyTotpCode(secret, "000000", nowMs), false);
+
+  // 6. SQLi guildId filter rejection & security audit logging
+  const db = openKageraDatabase(":memory:");
+  assert.throws(() => adminGetTelemetryOverview(db, nowMs, "123 OR 1=1"), /Invalid guildId/i);
+  adminRecordSecurityAudit(db, { actor: "firewall", action: "security_blocked_probe", details: { reason: "sqli" }, now: nowMs });
+  const logs = adminGetAuditLog(db, 5);
+  assert.equal(logs[0].action, "security_blocked_probe");
   db.close();
 });
