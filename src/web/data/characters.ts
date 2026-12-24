@@ -187,7 +187,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "kishibe", name: "Kishibe", shortName: "KISHIBE", series: "Chainsaw Man", portraitUrl: "", bgScene: "wall_dusk", bgColors: ["#18181B", "#323338", "#A1A1AA"] },
   // Solo Leveling
   { id: "chahaein", name: "Cha Hae-In", shortName: "CHA HAE-IN", series: "Solo Leveling", portraitUrl: "", bgScene: "void_sky", bgColors: ["#261C0E", "#523B19", "#FACC15"] },
-  { id: "igris", name: "Igris", shortName: "IGRIS", series: "Solo Leveling", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1A0B18", "#3D1230", "#F43F5E"] },
+  { id: "igris", name: "Igris", shortName: "IGRIS", series: "Solo Leveling", portraitUrl: "/portraits/igris.jpg", bgScene: "crimson_domain", bgColors: ["#1A0B18", "#3D1230", "#F43F5E"] },
   { id: "beru", name: "Beru", shortName: "BERU", series: "Solo Leveling", portraitUrl: "", bgScene: "shadow_dungeon", bgColors: ["#0E1428", "#1E2D59", "#38BDF8"] },
   // Hunter x Hunter
   { id: "gon", name: "Gon Freecss", shortName: "GON FREECSS", series: "Hunter x Hunter", portraitUrl: "/portraits/gon.png", bgScene: "starry_meadow", bgColors: ["#0E2418", "#1E4D32", "#4ADE80"] },
@@ -229,7 +229,7 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
   { id: "itachi", name: "Itachi Uchiha", shortName: "ITACHI UCHIHA", series: "Naruto", portraitUrl: "", bgScene: "blood_moon", bgColors: ["#1F090E", "#4A121C", "#EF4444"] },
   { id: "kakashi", name: "Kakashi Hatake", shortName: "KAKASHI", series: "Naruto", portraitUrl: "", bgScene: "storm_grid", bgColors: ["#121B29", "#243752", "#60A5FA"] },
   { id: "madara", name: "Madara Uchiha", shortName: "MADARA", series: "Naruto", portraitUrl: "", bgScene: "eclipse_cliff", bgColors: ["#210B12", "#4D1626", "#F43F5E"] },
-  { id: "sasuke", name: "Sasuke Uchiha", shortName: "SASUKE", series: "Naruto", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#121029", "#272159", "#818CF8"] },
+  { id: "sasuke", name: "Sasuke Uchiha", shortName: "SASUKE", series: "Naruto", portraitUrl: "/portraits/sasuke.jpg", bgScene: "indigo_mist", bgColors: ["#121029", "#272159", "#818CF8"] },
   { id: "minato", name: "Minato Namikaze", shortName: "MINATO", series: "Naruto", portraitUrl: "", bgScene: "void_sky", bgColors: ["#141D2E", "#283D61", "#FDE047"] },
   // Death Note
   { id: "light", name: "Light Yagami", shortName: "LIGHT YAGAMI", series: "Death Note", portraitUrl: "", bgScene: "crimson_domain", bgColors: ["#1E0D10", "#451B22", "#E04F5F"] },
@@ -406,6 +406,7 @@ function hydrateCoreCharacter(ch: CharacterDef): CharacterDef {
 const BUNDLED_EXPANDED_PORTRAIT_OVERRIDES: Readonly<Record<string, string>> = {
   manjirou_sano: "/portraits/manjirou_sano.png",
   rias_gremory: "/portraits/rias_gremory.png",
+  naruto_uzumaki: "/portraits/naruto_uzumaki.jpg",
 };
 
 const BUNDLED_EXPANDED_RELEASE_AT_OVERRIDES: Readonly<Record<string, number>> = {
