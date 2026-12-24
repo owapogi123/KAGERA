@@ -9,10 +9,12 @@ import {
   SecurityRateFirewall,
   clearTotpReplayCacheForTest,
   detectSuspiciousRequest,
+  extractClientIp,
   generateTotpCode,
   normalizeStealthPath,
   verifyTotpCode,
 } from "./adminSecurity";
+import { extractTryCloudflareUrl, resolveCloudflaredDownloadAsset } from "./cloudflareTunnel";
 import {
   adminAdjustItemTx,
   adminGetAuditLog,
@@ -300,4 +302,14 @@ test("Stealth security fortress blocks SQLi/XSS/scanners, enforces UA-bound revo
   const logs = adminGetAuditLog(db, 5);
   assert.equal(logs[0].action, "security_blocked_probe");
   db.close();
+
+  // 7. Zero-port Cloudflare HTTPS Tunnel asset & real visitor IP extraction
+  assert.equal(resolveCloudflaredDownloadAsset("linux", "x64").assetName, "cloudflared-linux-amd64");
+  assert.equal(resolveCloudflaredDownloadAsset("linux", "arm64").assetName, "cloudflared-linux-arm64");
+  assert.equal(resolveCloudflaredDownloadAsset("win32", "x64").assetName, "cloudflared-windows-amd64.exe");
+  assert.equal(
+    extractTryCloudflareUrl("2026-12-24 INF |  https://silent-obsidian-vault.trycloudflare.com  |"),
+    "https://silent-obsidian-vault.trycloudflare.com"
+  );
+  assert.equal(extractClientIp("127.0.0.1", "10.0.0.1", true, "203.0.113.42"), "203.0.113.42");
 });

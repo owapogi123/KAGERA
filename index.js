@@ -68,7 +68,7 @@ function parseConsoleArgs(line) {
   return args;
 }
 
-function startAdminWeb() {
+function startAdminWeb(modeArg) {
   if (adminWebChild) {
     console.log("[KAGERA Admin Web] Founder Admin Dashboard is already running.");
     return;
@@ -80,12 +80,15 @@ function startAdminWeb() {
     );
     return;
   }
+  const directMode =
+    modeArg === "direct" || String(process.env.ADMIN_TUNNEL_MODE || "").trim().toLowerCase() === "off";
   adminWebChild = spawn(process.execPath, [tsxCli, adminWebScript], {
     stdio: ["ignore", "inherit", "inherit"],
     env: {
       ...process.env,
       NODE_ENV: process.env.NODE_ENV || "production",
-      ENABLE_LIVE_ADMIN_WEB: "true",
+      ENABLE_LIVE_ADMIN_WEB: directMode ? "true" : "false",
+      ADMIN_TUNNEL_MODE: directMode ? "off" : "cloudflare",
     },
     shell: false,
   });
@@ -121,10 +124,13 @@ function runConsoleAdmin(args) {
 
   if (sub === "web") {
     const action = String(effectiveArgs[1] || "start").toLowerCase();
+    const extraMode = String(effectiveArgs[2] || "").toLowerCase();
     if (action === "stop" || action === "off") {
       stopAdminWeb();
+    } else if (action === "direct") {
+      startAdminWeb("direct");
     } else {
-      startAdminWeb();
+      startAdminWeb(extraMode);
     }
     return;
   }

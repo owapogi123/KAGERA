@@ -23,6 +23,10 @@ import {
   type ActiveFounderSession,
 } from "./adminSecurity";
 import {
+  startCloudflareHttpsTunnel,
+  type ActiveCloudflareTunnel,
+} from "./cloudflareTunnel";
+import {
   PRIMARY_KAGERA_GUILD_ID,
   adminAdjustItemTx,
   adminGetAuditLog,
@@ -39,13 +43,23 @@ import {
   verifyAdminSecretTimingSafe,
 } from "./adminService";
 
-// Locked to localhost loopback (127.0.0.1) by default.
-// Only binds 0.0.0.0 on cloud hosts (e.g. Wispbyte SERVER_PORT) when ENABLE_LIVE_ADMIN_WEB=true AND KAGERA_ADMIN_SECRET is set.
+// Zero-Port Stealth Mode:
+// - Default on `admin web start` (ADMIN_TUNNEL_MODE=cloudflare): binds STRICTLY to 127.0.0.1 loopback
+//   (0 open public ports!) and establishes an encrypted outbound Cloudflare HTTPS Tunnel (real 🔒 padlock!).
+// - Local dev: binds strictly to 127.0.0.1:3001.
+// - Direct port mode (only when ENABLE_LIVE_ADMIN_WEB=true AND ADMIN_TUNNEL_MODE=off): binds 0.0.0.0:SERVER_PORT.
+const TUNNEL_MODE_RAW = (process.env.ADMIN_TUNNEL_MODE ?? "").trim().toLowerCase();
+const CLOUDFLARE_TUNNEL_TOKEN = (process.env.CLOUDFLARE_TUNNEL_TOKEN ?? "").trim();
+const USE_CLOUDFLARE_TUNNEL =
+  TUNNEL_MODE_RAW === "cloudflare" ||
+  TUNNEL_MODE_RAW === "true" ||
+  (Boolean(CLOUDFLARE_TUNNEL_TOKEN) && TUNNEL_MODE_RAW !== "off");
 const LIVE_CLOUD_MODE = process.env.ENABLE_LIVE_ADMIN_WEB === "true";
-const ADMIN_HOST = LIVE_CLOUD_MODE ? "0.0.0.0" : "127.0.0.1";
+const DIRECT_PUBLIC_PORT = LIVE_CLOUD_MODE && !USE_CLOUDFLARE_TUNNEL;
+const ADMIN_HOST = DIRECT_PUBLIC_PORT ? "0.0.0.0" : "127.0.0.1";
 const rawAdminPort =
   Number(process.env.KAGERA_ADMIN_PORT) ||
-  (LIVE_CLOUD_MODE ? Number(process.env.SERVER_PORT) : 0) ||
+  (DIRECT_PUBLIC_PORT ? Number(process.env.SERVER_PORT) : 0) ||
   3001;
 const ADMIN_PORT = Math.max(1024, Math.min(65535, rawAdminPort));
 const COOKIE_NAME = "__kgr_sid";
@@ -108,11 +122,15 @@ const firewall = new SecurityRateFirewall({ maxReqPerMinute: 140, maxAuthFailure
 
 type AuthedRequest = Request & { founderSession?: ActiveFounderSession; clientIp?: string; clientIpHash?: string };
 
+let activeTunnelOrigin = "";
+let activeTunnel: ActiveCloudflareTunnel | null = null;
+
 function isHttpsRequest(req: Request): boolean {
   if (NATIVE_HTTPS || req.secure) return true;
   const xfProto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim().toLowerCase();
   if (xfProto === "https") return true;
-  if (ADMIN_PUBLIC_URL.startsWith("https://")) return true;
+  const cfVisitor = String(req.headers["cf-visitor"] ?? "").toLowerCase();
+  if (cfVisitor.includes('"https"')) return true;
   return false;
 }
 
@@ -196,7 +214,12 @@ app.use(express.json({ limit: "24kb", strict: true }));
 
 // ---- Layer 1: Silent IP Allowlist, Auto-Ban Firewall, Exploit/SQLi/XSS/Scanner Trap ----
 app.use((req: AuthedRequest, res: Response, next: NextFunction) => {
-  const clientIp = extractClientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], true);
+  const clientIp = extractClientIp(
+    req.socket.remoteAddress,
+    req.headers["x-forwarded-for"],
+    true,
+    req.headers["cf-connecting-ip"]
+  );
   const ipHash = hashIdentifier(clientIp, IP_HASH_SALT);
   req.clientIp = clientIp;
   req.clientIpHash = ipHash;
@@ -343,6 +366,7 @@ const ALLOWED_GITHUB_USERS = new Set(
 const pendingOAuthStates = new Map<string, { provider: "google" | "github"; expiresAt: number }>();
 
 function resolveBaseOrigin(req: Request): string {
+  if (activeTunnelOrigin) return activeTunnelOrigin;
   if (ADMIN_PUBLIC_URL) return ADMIN_PUBLIC_URL;
   const proto = isHttpsRequest(req) ? "https" : "http";
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || `127.0.0.1:${ADMIN_PORT}`)
@@ -1722,7 +1746,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="15" cy="9" r="1.6" opacity="0.35"/>
         <circle cx="3" cy="15" r="1.6"/><circle cx="9" cy="15" r="1.6" opacity="0.35"/><circle cx="15" cy="15" r="1.6"/>
       </svg>
-      <span class="mono" style="font-size:10.5px;letter-spacing:0.18em;color:rgba(255,255,255,0.72);">KAGERA · ${LIVE_CLOUD_MODE ? "LIVE" : "LOCAL"}</span>
+      <span class="mono" style="font-size:10.5px;letter-spacing:0.18em;color:rgba(255,255,255,0.72);">KAGERA · ${USE_CLOUDFLARE_TUNNEL ? "ENCRYPTED" : LIVE_CLOUD_MODE ? "LIVE" : "LOCAL"}</span>
     </div>
     <h1 class="gloss-title">Welcome back</h1>
     <div class="gloss-sub">Sign in to Founder Command</div>
@@ -3897,11 +3921,47 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 function logStartupBanner(): void {
   const proto = NATIVE_HTTPS ? "https" : "http";
-  if (LIVE_CLOUD_MODE) {
-    console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (${proto.toUpperCase()})`);
+  const stealthSuffix = ADMIN_STEALTH_PATH || "/";
+  if (USE_CLOUDFLARE_TUNNEL) {
+    console.log(`\n✦ KAGERA Founder Admin bound strictly to 127.0.0.1:${ADMIN_PORT} (public port CLOSED)`);
+    console.log(`  Opening encrypted Cloudflare HTTPS Tunnel...`);
+    startCloudflareHttpsTunnel({
+      localPort: ADMIN_PORT,
+      tunnelToken: CLOUDFLARE_TUNNEL_TOKEN,
+      publicUrl: ADMIN_PUBLIC_URL,
+      stealthPath: ADMIN_STEALTH_PATH,
+      onReadyUrl: (url) => {
+        activeTunnelOrigin = url.replace(/\/+$/, "");
+      },
+    })
+      .then((tunnel) => {
+        activeTunnel = tunnel;
+        const base = (tunnel.url || ADMIN_PUBLIC_URL || "").replace(/\/+$/, "");
+        const fullUrl = base ? `${base}${stealthSuffix}` : `(your Cloudflare Tunnel domain)${stealthSuffix}`;
+        console.log(`\n✦ KAGERA Founder Admin Console — ZERO-PORT ENCRYPTED HTTPS LIVE`);
+        console.log(`  🔒 Secure URL : ${fullUrl}`);
+        console.log(`  🛡 Public Port: CLOSED (127.0.0.1 loopback only — undetectable by port scanners)`);
+        console.log(
+          `  🔑 Defense    : Nonce-CSP · HSTS · Secure Cookies · Auto-Ban WAF${
+            ADMIN_STEALTH_PATH ? " · Stealth 404 Gate ACTIVE" : ""
+          }${ADMIN_TOTP_SECRET ? " · 2FA TOTP ACTIVE" : ""}${ALLOWED_IPS.size > 0 ? ` · IP Allowlist (${ALLOWED_IPS.size})` : ""}\n`
+        );
+      })
+      .catch((err) => {
+        console.error(
+          `\n[KAGERA Tunnel] Failed to establish Cloudflare HTTPS Tunnel: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        console.error(
+          `  Fallback: run "admin web start direct" to open direct port mode, or check outbound HTTPS connectivity.\n`
+        );
+      });
+  } else if (DIRECT_PUBLIC_PORT) {
+    console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (${proto.toUpperCase()} direct)`);
     console.log(
       `  Defense: Nonce-CSP · UA-Bound Revocable Sessions · Auto-Ban WAF · ${
-        ADMIN_STEALTH_PATH ? "Stealth Path ACTIVE" : "Stealth Path optional (set ADMIN_STEALTH_PATH in .env)"
+        ADMIN_STEALTH_PATH ? `Stealth Path ACTIVE (${ADMIN_STEALTH_PATH})` : "Stealth Path optional (set ADMIN_STEALTH_PATH in .env)"
       }${ADMIN_TOTP_SECRET ? " · 2FA TOTP ACTIVE" : ""}${ALLOWED_IPS.size > 0 ? ` · IP Allowlist (${ALLOWED_IPS.size})` : ""}\n`
     );
   } else {
@@ -3923,6 +3983,14 @@ const server = NATIVE_HTTPS
   : app.listen(ADMIN_PORT, ADMIN_HOST, logStartupBanner);
 
 function shutdownAdmin(): void {
+  if (activeTunnel) {
+    try {
+      activeTunnel.stop();
+    } catch {
+      // ignore
+    }
+    activeTunnel = null;
+  }
   server.close(() => {
     try {
       db.close();

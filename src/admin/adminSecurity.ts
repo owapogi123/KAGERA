@@ -27,8 +27,14 @@ export function hashIdentifier(value: string, salt: Buffer): string {
 export function extractClientIp(
   remoteAddress: string | undefined,
   forwardedFor: string | string[] | undefined,
-  trustProxy: boolean
+  trustProxy: boolean,
+  cfConnectingIp?: string | string[] | undefined
 ): string {
+  if (trustProxy && cfConnectingIp) {
+    const cf = Array.isArray(cfConnectingIp) ? cfConnectingIp[0] : cfConnectingIp.split(",")[0];
+    const cleanCf = (cf ?? "").trim().replace(/^::ffff:/, "");
+    if (cleanCf) return cleanCf;
+  }
   if (trustProxy && forwardedFor) {
     const first = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor.split(",")[0];
     const clean = (first ?? "").trim().replace(/^::ffff:/, "");

@@ -6,6 +6,7 @@ dist/
 *.db-wal
 *.db-shm
 backups/
+data/bin/
 public/brand/kagera-3d-promo-1080p60.mp4
 .vercel
 .env*
