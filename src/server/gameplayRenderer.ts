@@ -1,5 +1,6 @@
 import { type SKRSContext2D, createCanvas } from "@napi-rs/canvas";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
+import { runPacedRender } from "./renderCpuGuard";
 import { CARD_H, CARD_W, ensureSignatureFrameLoaded, renderCardToCanvas } from "../render";
 import { getCharacterById } from "../web/data/characters";
 import { getCardGlowById } from "../web/engine/cardGlows";
@@ -1356,6 +1357,7 @@ function selectHighlightEvents(events: readonly DuelRecap["events"][number][], m
 export async function renderDuelRecapMedia(
   options: RenderDuelGifOptions
 ): Promise<DuelRecapMediaResult> {
+  return runPacedRender(async () => {
   const { recap } = options;
 
   await Promise.all([
@@ -1365,52 +1367,63 @@ export async function renderDuelRecapMedia(
 
   const W = DUEL_GIF_W;
   const H = DUEL_GIF_H;
-  const canvas = createCanvas(W, H);
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-
-  // Pre-render each fighter card once for blazing fast GIF encoding
-  const teamACanvases = recap.teamA.map((f) =>
-    renderCardToCanvas({
-      card: f.card,
-      wishlistCount: 0,
-      isWishlisted: false,
-      artwork: options.artMap.get(f.card.characterId)?.artwork ?? null,
-      crop: options.artMap.get(f.card.characterId)?.crop,
-      timeSec: 0,
-    })
-  );
-  const teamBCanvases = recap.teamB.map((f) =>
-    renderCardToCanvas({
-      card: f.card,
-      wishlistCount: 0,
-      isWishlisted: false,
-      artwork: options.artMap.get(f.card.characterId)?.artwork ?? null,
-      crop: options.artMap.get(f.card.characterId)?.crop,
-      timeSec: 0,
-    })
-  );
-
-  const highlights = selectHighlightEvents(recap.events, 4);
   const GIF_OUT_W = 640;
   const GIF_OUT_H = 360;
-  const gifCanvas = createCanvas(GIF_OUT_W, GIF_OUT_H);
-  const gifCtx = gifCanvas.getContext("2d");
-  gifCtx.imageSmoothingEnabled = true;
-  gifCtx.imageSmoothingQuality = "medium";
+  // Render directly onto the 640x360 output buffer via logical 960x540 transform -> 2.25x less pixel fill CPU!
+  const canvas = createCanvas(GIF_OUT_W, GIF_OUT_H);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "medium";
+  ctx.scale(GIF_OUT_W / W, GIF_OUT_H / H);
+
+  // Lazy-render ONLY the fighter cards that actually appear in highlight frames (avoids unused 3v3/5v5 card renders!)
+  const teamACanvasCache = new Map<number, ReturnType<typeof renderCardToCanvas>>();
+  const teamBCanvasCache = new Map<number, ReturnType<typeof renderCardToCanvas>>();
+  const getTeamACanvas = (idx: number): ReturnType<typeof renderCardToCanvas> | null => {
+    const f = recap.teamA[idx];
+    if (!f) return null;
+    const hit = teamACanvasCache.get(idx);
+    if (hit) return hit;
+    const built = renderCardToCanvas({
+      card: f.card,
+      wishlistCount: 0,
+      isWishlisted: false,
+      artwork: options.artMap.get(f.card.characterId)?.artwork ?? null,
+      crop: options.artMap.get(f.card.characterId)?.crop,
+      timeSec: 0,
+    });
+    teamACanvasCache.set(idx, built);
+    return built;
+  };
+  const getTeamBCanvas = (idx: number): ReturnType<typeof renderCardToCanvas> | null => {
+    const f = recap.teamB[idx];
+    if (!f) return null;
+    const hit = teamBCanvasCache.get(idx);
+    if (hit) return hit;
+    const built = renderCardToCanvas({
+      card: f.card,
+      wishlistCount: 0,
+      isWishlisted: false,
+      artwork: options.artMap.get(f.card.characterId)?.artwork ?? null,
+      crop: options.artMap.get(f.card.characterId)?.crop,
+      timeSec: 0,
+    });
+    teamBCanvasCache.set(idx, built);
+    return built;
+  };
+
+  const highlights = selectHighlightEvents(recap.events, 3);
 
   const encoder = GIFEncoder();
   let totalDurationMs = 0;
   let sharedPalette: ReturnType<typeof quantize> | null = null;
-  const yieldCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+  const yieldCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 26));
 
   // repeat: -1 omits NETSCAPE2.0 extension so the GIF plays ONCE and freezes on the final frame.
-  // Downscales to 640x360 + rgb444 shared palette + yields between frames to stay well under 35% CPU!
+  // Renders directly at 640x360 + single rgb444 shared palette + yields between frames to stay well under 35% CPU!
   const encodeCurrentFrame = async (delayMs: number, refreshPalette = false) => {
     totalDurationMs += delayMs;
-    gifCtx.drawImage(canvas, 0, 0, W, H, 0, 0, GIF_OUT_W, GIF_OUT_H);
-    const imgData = gifCtx.getImageData(0, 0, GIF_OUT_W, GIF_OUT_H);
+    const imgData = ctx.getImageData(0, 0, GIF_OUT_W, GIF_OUT_H);
     const useNewPalette = !sharedPalette || refreshPalette;
     const palette = useNewPalette ? quantize(imgData.data, 128, { format: "rgb444" }) : sharedPalette!;
     if (!sharedPalette) sharedPalette = palette;
@@ -1541,8 +1554,8 @@ export async function renderDuelRecapMedia(
   });
   drawComicCloudPuff(ctx, 118, 396, 0.92, false);
   drawComicCloudPuff(ctx, W - 118, 152, 0.85, true);
-  drawFighterCard(teamACanvases[0] ?? null, baseLeftX - 12, baseCardY, -3, { rimColor: POP.cyan });
-  drawFighterCard(teamBCanvases[0] ?? null, baseRightX + 12, baseCardY, 3, { rimColor: POP.yellow });
+  drawFighterCard(getTeamACanvas(0), baseLeftX - 12, baseCardY, -3, { rimColor: POP.cyan });
+  drawFighterCard(getTeamBCanvas(0), baseRightX + 12, baseCardY, 3, { rimColor: POP.yellow });
 
   // Sweeping kinetic ink whip connecting both fighters
   drawKineticInkWhip(ctx, baseLeftX + cardW - 10, 290, baseRightX + 10, 235, -70, POP.yellow);
@@ -1667,11 +1680,11 @@ export async function renderDuelRecapMedia(
       );
 
       // Defender B recoils first, then Attacker A lunges in front!
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 34, baseCardY - 4, 8, {
+      drawFighterCard(getTeamBCanvas(activeIdxB), baseRightX + 34, baseCardY - 4, 8, {
         hitFlash: true,
         defeated: ev.ko,
       });
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX + 92, baseCardY - 10, 6, {
+      drawFighterCard(getTeamACanvas(activeIdxA), baseLeftX + 92, baseCardY - 10, 6, {
         ghostOffsetX: -54,
         rimColor: impactAccent,
       });
@@ -1695,11 +1708,11 @@ export async function renderDuelRecapMedia(
         impactAccent
       );
 
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 34, baseCardY - 4, -8, {
+      drawFighterCard(getTeamACanvas(activeIdxA), baseLeftX - 34, baseCardY - 4, -8, {
         hitFlash: true,
         defeated: ev.ko,
       });
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX - 92, baseCardY - 10, -6, {
+      drawFighterCard(getTeamBCanvas(activeIdxB), baseRightX - 92, baseCardY - 10, -6, {
         ghostOffsetX: 54,
         rimColor: impactAccent,
       });
@@ -1796,8 +1809,8 @@ export async function renderDuelRecapMedia(
         impactSide: null,
         mode: "standoff",
       });
-      drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX, baseCardY, -2);
-      drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX, baseCardY, 2);
+      drawFighterCard(getTeamACanvas(activeIdxA), baseLeftX, baseCardY, -2);
+      drawFighterCard(getTeamBCanvas(activeIdxB), baseRightX, baseCardY, 2);
       drawTopFightingHud(ctx, W, {
         nameA: options.nameA,
         nameB: options.nameB,
@@ -1845,10 +1858,10 @@ export async function renderDuelRecapMedia(
 
   if (recap.winnerSide === "A") {
     drawKineticInkWhip(ctx, baseLeftX + cardW - 10, 210, baseRightX + 40, 320, -68, POP.yellow);
-    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 44, baseCardY + 14, 12, {
+    drawFighterCard(getTeamBCanvas(activeIdxB), baseRightX + 44, baseCardY + 14, 12, {
       defeated: true,
     });
-    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 10, baseCardY - 12, -2.5, {
+    drawFighterCard(getTeamACanvas(activeIdxA), baseLeftX - 10, baseCardY - 12, -2.5, {
       spotlight: true,
     });
   } else {
@@ -1861,10 +1874,10 @@ export async function renderDuelRecapMedia(
       -68,
       isPlayerDefeat ? POP.crimson : POP.yellow
     );
-    drawFighterCard(teamACanvases[activeIdxA] ?? null, baseLeftX - 44, baseCardY + 14, -12, {
+    drawFighterCard(getTeamACanvas(activeIdxA), baseLeftX - 44, baseCardY + 14, -12, {
       defeated: true,
     });
-    drawFighterCard(teamBCanvases[activeIdxB] ?? null, baseRightX + 10, baseCardY - 12, 2.5, {
+    drawFighterCard(getTeamBCanvas(activeIdxB), baseRightX + 10, baseCardY - 12, 2.5, {
       spotlight: !isPlayerDefeat,
       rimColor: isPlayerDefeat ? POP.crimson : POP.yellow,
     });
@@ -1977,15 +1990,16 @@ export async function renderDuelRecapMedia(
   );
 
   // Capture crisp full-color 24-bit static PNG of the exact final screen
-  const finalPngBuffer = canvas.toBuffer("image/png");
+  const finalPngBuffer = await canvas.encode("png");
 
-  await encodeCurrentFrame(1400, true);
+  await encodeCurrentFrame(1400, false);
   encoder.finish();
   return {
     gifBuffer: Buffer.from(encoder.bytes()),
     finalPngBuffer,
     totalDurationMs,
   };
+  });
 }
 
 export async function renderDuelRecapGif(options: RenderDuelGifOptions): Promise<Buffer> {

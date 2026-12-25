@@ -2,6 +2,7 @@ import { type Canvas, type Image, type SKRSContext2D, createCanvas, loadImage } 
 import fs from "node:fs";
 import path from "node:path";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
+import { runPacedRender, yieldEventLoop } from "./server/renderCpuGuard";
 import { type CharacterDef, getCharacterById, getCharacterMonogram } from "./web/data/characters";
 import {
   type AuraId,
@@ -1586,12 +1587,13 @@ export interface RenderFrameTransitionGifOptions extends RenderNodeCardOptions {
 export async function renderFrameTransitionGif(
   options: RenderFrameTransitionGifOptions
 ): Promise<Buffer> {
+  return runPacedRender(async () => {
   const { fromFrame, toFrame, mode, card } = options;
   await Promise.all([
     ensureSignatureFrameLoaded(fromFrame),
     ensureSignatureFrameLoaded(toFrame),
   ]);
-  const frameCount = Math.max(8, Math.min(24, options.frameCount ?? (mode === "apply" ? 16 : 14)));
+  const frameCount = Math.max(8, Math.min(20, options.frameCount ?? (mode === "apply" ? 12 : 10)));
   const effectFrameId: FrameId = mode === "remove" ? fromFrame : toFrame;
 
   const fromCard: OwnedCard = {
@@ -1651,10 +1653,9 @@ export async function renderFrameTransitionGif(
     return ctx.getImageData(0, 0, FRAME_GIF_W, FRAME_GIF_H).data;
   };
 
-  // Quantize ONE shared 255-color global palette from a peak-effect mid-transition frame
-  // so artwork, frame colors, glow, and particles stay vibrant while encoding ~10x faster.
+  // Quantize ONE shared 160-color rgb444 global palette + yield between frames to stay low-CPU on free containers
   const sampleRgba = renderProgressFrame(mode === "apply" ? 0.34 : 0.46);
-  const globalPalette = quantize(sampleRgba, 255, { format: "rgb565" });
+  const globalPalette = quantize(sampleRgba, 160, { format: "rgb444" });
   const transparentIndex = globalPalette.length;
   globalPalette.push([0, 0, 0]);
 
@@ -1663,7 +1664,7 @@ export async function renderFrameTransitionGif(
   for (let i = 0; i < frameCount; i += 1) {
     const progress = frameCount <= 1 ? 1 : i / (frameCount - 1);
     const rgba = renderProgressFrame(progress);
-    const indexed = applyPalette(rgba, globalPalette, "rgb565");
+    const indexed = applyPalette(rgba, globalPalette, "rgb444");
 
     for (let p = 0, byteIdx = 3; p < indexed.length; p += 1, byteIdx += 4) {
       if (rgba[byteIdx] < 128) {
@@ -1672,7 +1673,7 @@ export async function renderFrameTransitionGif(
     }
 
     const isLast = i === frameCount - 1;
-    const delay = isLast ? 1100 : mode === "apply" ? 65 : 65;
+    const delay = isLast ? 1100 : 85;
 
     gif.writeFrame(indexed, FRAME_GIF_W, FRAME_GIF_H, {
       palette: i === 0 ? globalPalette : undefined,
@@ -1682,10 +1683,12 @@ export async function renderFrameTransitionGif(
       transparentIndex,
       dispose: 2,
     });
+    await yieldEventLoop(14);
   }
 
   gif.finish();
   return Buffer.from(gif.bytes());
+  });
 }
 
 /**
@@ -1719,6 +1722,9 @@ export async function renderTripleDropSpreadPng(
   ctx.clearRect(0, 0, totalW, totalH);
 
   for (let i = 0; i < cards.length; i++) {
+    if (i > 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     const item = cards[i];
     const cardCanvas = renderCardToCanvas(item);
     const dx = padX + i * (drawW + gap);

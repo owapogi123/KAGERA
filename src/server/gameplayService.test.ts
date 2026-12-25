@@ -134,8 +134,8 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
   );
   assert.ok(aiDuel.delayedFinalReply, "Duel should provide delayed static VICTORY/DEFEATED swap");
   assert.ok(aiDuel.delayedFinalReply!.attachment);
-  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 960);
-  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 540);
+  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 640);
+  assert.equal(aiDuel.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 360);
   assert.match(aiDuel.delayedFinalReply!.embed.data.title ?? "", /^(VICTORY|DEFEATED) · 3V3$/);
   assert.ok(getFullState(db, alice, t0).inventory.gold > 0);
 
@@ -170,8 +170,8 @@ test("Card Duels (kduel) run 3v3/5v5 PvP & Archive Champion AI with animated GIF
     false
   );
   assert.ok(accepted.reply!.delayedFinalReply?.attachment);
-  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 960);
-  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 540);
+  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(16), 640);
+  assert.equal(accepted.reply!.delayedFinalReply!.attachment!.buffer.readUInt32BE(20), 360);
 
   const lb = getDuelLeaderboard(db, 10);
   assert.equal(lb.length, 2);

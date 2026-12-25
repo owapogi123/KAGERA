@@ -1907,7 +1907,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
   assert.equal(confirmPrompt.embed.toJSON().title, "Confirm Apply Frame");
   assert.ok(confirmPrompt.attachment);
   assert.match(confirmPrompt.attachment.filename, /\.gif$/);
-  assert.ok(readGifInfo(confirmPrompt.attachment.buffer).frameCount >= 12);
+  assert.ok(readGifInfo(confirmPrompt.attachment.buffer).frameCount >= 10);
   assert.equal(confirmPrompt.buttons?.length, 2);
   assert.equal(confirmPrompt.buttons?.[0].label, "Apply Frame");
   assert.equal(confirmPrompt.buttons?.[1].label, "Cancel");
@@ -1942,7 +1942,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
   const appliedGif = readGifInfo(applied.reply.attachment.buffer);
   assert.equal(appliedGif.width, FRAME_GIF_W);
   assert.equal(appliedGif.height, FRAME_GIF_H);
-  assert.ok(appliedGif.frameCount >= 16, `expected celebratory apply GIF with >=16 frames, got ${appliedGif.frameCount}`);
+  assert.ok(appliedGif.frameCount >= 12, `expected celebratory apply GIF with >=12 frames, got ${appliedGif.frameCount}`);
   const afterApply = getCardByCode(db, code);
   assert.ok(afterApply?.card.frameInstanceId);
   assert.equal(afterApply?.card.cosmetics.frame, "arcade_cabinet");
@@ -1963,7 +1963,7 @@ function readGifInfo(buf: Buffer): { header: string; width: number; height: numb
   assert.equal(removed.reply?.embed.toJSON().title, "Frame Removed");
   assert.ok(removed.reply?.attachment);
   assert.match(removed.reply.attachment.filename, /\.gif$/);
-  assert.ok(readGifInfo(removed.reply.attachment.buffer).frameCount >= 12);
+  assert.ok(readGifInfo(removed.reply.attachment.buffer).frameCount >= 10);
   assert.equal(getCardByCode(db, code)?.card.frameInstanceId, null);
   assert.equal(getFullState(db, player, t0 + 3200).inventory.swap_orb, 0);
 

@@ -10,6 +10,7 @@ import {
   type FrameRelicDef,
   type FrameRelicId,
 } from "../web/engine/frameGacha";
+import { runPacedRender } from "./renderCpuGuard";
 
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
 const FONT_DISPLAY = '"Bahnschrift", "Franklin Gothic Medium", "DejaVu Sans", sans-serif';
@@ -90,29 +91,42 @@ function buildPeriodicTile(
   return out;
 }
 
-// 1) Broad rolling fluid displacement field
-const FLOW_TILE_X = buildPeriodicTile([
-  { period: 4, weight: 0.55, seed: 11 },
-  { period: 8, weight: 0.30, seed: 23 },
-  { period: 16, weight: 0.15, seed: 37 },
-]);
-const FLOW_TILE_Y = buildPeriodicTile([
-  { period: 4, weight: 0.55, seed: 53 },
-  { period: 8, weight: 0.30, seed: 71 },
-  { period: 16, weight: 0.15, seed: 89 },
-]);
-// 2) Tall jagged anime flame tongues (higher frequency for distinct licking fire spires!)
-const FLAME_TILE = buildPeriodicTile([
-  { period: 8, weight: 0.44, seed: 101 },
-  { period: 16, weight: 0.36, seed: 131 },
-  { period: 32, weight: 0.20, seed: 173 },
-]);
-// 3) Sharp ridged liquid-ink shadow veins (carves dramatic pitch-black fire tongues inside blazing crimson!)
-const INK_RIDGE_TILE = buildPeriodicTile([
-  { period: 8, weight: 0.48, seed: 211, ridged: true },
-  { period: 16, weight: 0.34, seed: 241, ridged: true },
-  { period: 32, weight: 0.18, seed: 277, ridged: true },
-]);
+// Lazy-baked periodic noise tables so module import / bot boot incurs 0% CPU!
+interface SakugaNoiseTiles {
+  flowX: Float32Array;
+  flowY: Float32Array;
+  flame: Float32Array;
+  inkRidge: Float32Array;
+}
+
+let cachedSakugaTiles: SakugaNoiseTiles | null = null;
+
+function getSakugaTiles(): SakugaNoiseTiles {
+  if (cachedSakugaTiles) return cachedSakugaTiles;
+  cachedSakugaTiles = {
+    flowX: buildPeriodicTile([
+      { period: 4, weight: 0.55, seed: 11 },
+      { period: 8, weight: 0.30, seed: 23 },
+      { period: 16, weight: 0.15, seed: 37 },
+    ]),
+    flowY: buildPeriodicTile([
+      { period: 4, weight: 0.55, seed: 53 },
+      { period: 8, weight: 0.30, seed: 71 },
+      { period: 16, weight: 0.15, seed: 89 },
+    ]),
+    flame: buildPeriodicTile([
+      { period: 8, weight: 0.44, seed: 101 },
+      { period: 16, weight: 0.36, seed: 131 },
+      { period: 32, weight: 0.20, seed: 173 },
+    ]),
+    inkRidge: buildPeriodicTile([
+      { period: 8, weight: 0.48, seed: 211, ridged: true },
+      { period: 16, weight: 0.34, seed: 241, ridged: true },
+      { period: 32, weight: 0.18, seed: 277, ridged: true },
+    ]),
+  };
+  return cachedSakugaTiles;
+}
 
 function sampleTile(tile: Float32Array, x: number, y: number): number {
   const x0 = Math.floor(x);
@@ -326,6 +340,7 @@ function renderSakugaFluidAura(
 ): void {
   const backData = pool.backImg.data;
   const frontData = pool.frontImg.data;
+  const { flowX, flowY, flame, inkRidge } = getSakugaTiles();
   const W = AURA_BUF_W;
   const H = AURA_BUF_H;
   const tau = phase01 * Math.PI * 2;
@@ -393,8 +408,8 @@ function renderSakugaFluidAura(
       }
 
       // Double domain-warped curl advection (organic anime licking tips & tearing smoke!)
-      const qx = sampleTile(FLOW_TILE_X, uBase * 0.62, vBase * 0.95 + tSlow) - 0.5;
-      const qy = sampleTile(FLOW_TILE_Y, uBase * 0.62 + 41, vBase * 0.95 + tSlow + 23) - 0.5;
+      const qx = sampleTile(flowX, uBase * 0.62, vBase * 0.95 + tSlow) - 0.5;
+      const qy = sampleTile(flowY, uBase * 0.62 + 41, vBase * 0.95 + tSlow + 23) - 0.5;
 
       const warpX = relicId === "relic_mythic" ? 36 : relicId === "relic_legendary" ? 32 : 18;
       const warpY = relicId === "relic_mythic" ? 26 : relicId === "relic_legendary" ? 24 : 14;
@@ -402,13 +417,13 @@ function renderSakugaFluidAura(
       const wv = vBase + qy * warpY;
 
       // Multi-scale vertical flame tongues
-      const f1 = sampleTile(FLAME_TILE, wu * 0.95, wv * 0.90 + tFast);
-      const f2 = sampleTile(FLAME_TILE, wu * 1.65 - qy * 20, wv * 1.25 + tDetail + 53);
+      const f1 = sampleTile(flame, wu * 0.95, wv * 0.90 + tFast);
+      const f2 = sampleTile(flame, wu * 1.65 - qy * 20, wv * 1.25 + tDetail + 53);
       const flameSpike = clamp01(f1 * 0.62 + f2 * 0.38);
 
       // Sharp ridged dark-ink core veins (creates Image 2's pitch-black liquid fire tongues!)
-      const ink1 = sampleTile(INK_RIDGE_TILE, wu * 0.95 + qy * 16, wv * 0.85 + tFast + 31);
-      const ink2 = sampleTile(INK_RIDGE_TILE, wu * 1.55 - qx * 18, wv * 1.15 + tDetail + 71);
+      const ink1 = sampleTile(inkRidge, wu * 0.95 + qy * 16, wv * 0.85 + tFast + 31);
+      const ink2 = sampleTile(inkRidge, wu * 1.55 - qx * 18, wv * 1.15 + tDetail + 71);
       const inkCore = clamp01(ink1 * 0.65 + ink2 * 0.35);
 
       if (relicId === "relic_mythic") {
@@ -775,13 +790,14 @@ function drawSakugaGrimoireStage(
   }
 }
 
+const RELIC_SHOWCASE_BUNDLED_PATH = path.resolve(PUBLIC_DIR, "shop", "relics-showcase-v2.gif");
 const RELIC_SHOWCASE_DISK_CACHE = path.resolve(process.cwd(), "data", "relics-showcase-v2.gif");
-const yieldGifCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+const yieldGifCpu = () => new Promise<void>((resolve) => setTimeout(resolve, 22));
 
 /**
  * Renders a seamlessly looping Black Clover Grimoire Collector's Showcase animated GIF (820x370, 14 frames)
  * with 2D/2.5D illustrated Grimoires and real-time domain-warped fluid sakuga anime aura VFX.
- * Cached in memory and on disk so restarts incur 0% CPU.
+ * Checks pre-baked bundled asset first so restarts & kshop calls incur 0% CPU!
  */
 export async function renderFrameRelicsShopShowcaseGif(
   options: { forceRegenerate?: boolean; frameCount?: number } = {}
@@ -789,15 +805,18 @@ export async function renderFrameRelicsShopShowcaseGif(
   if (cachedShopShowcaseGif && !options.forceRegenerate && !options.frameCount) {
     return cachedShopShowcaseGif;
   }
-  if (!options.forceRegenerate && !options.frameCount && fs.existsSync(RELIC_SHOWCASE_DISK_CACHE)) {
-    try {
-      const diskBuf = fs.readFileSync(RELIC_SHOWCASE_DISK_CACHE);
-      if (diskBuf.length > 1024) {
-        cachedShopShowcaseGif = diskBuf;
-        return diskBuf;
+  if (!options.forceRegenerate && !options.frameCount) {
+    for (const candidate of [RELIC_SHOWCASE_BUNDLED_PATH, RELIC_SHOWCASE_DISK_CACHE]) {
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        const diskBuf = fs.readFileSync(candidate);
+        if (diskBuf.length > 1024) {
+          cachedShopShowcaseGif = diskBuf;
+          return diskBuf;
+        }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Regenerate below if cache file is unreadable
     }
   }
 
@@ -1060,6 +1079,7 @@ export async function renderRelicInvocationRevealGif(input: {
   chancePct: number;
   frameCount?: number;
 }): Promise<Buffer> {
+  return runPacedRender(async () => {
   const { relic, frameId, band, chancePct } = input;
   const frameMeta = getFrameById(frameId);
   const relicIcon = await loadPublicRelicIcon(relic.id);
@@ -1070,7 +1090,7 @@ export async function renderRelicInvocationRevealGif(input: {
 
   const W = RELIC_REVEAL_GIF_W;
   const H = RELIC_REVEAL_GIF_H;
-  const frameCount = Math.max(10, Math.min(22, input.frameCount ?? 14));
+  const frameCount = Math.max(8, Math.min(20, input.frameCount ?? 10));
   const bandColor = BAND_COLORS[band];
 
   const canvas = createCanvas(W, H);
@@ -1257,7 +1277,7 @@ export async function renderRelicInvocationRevealGif(input: {
   const combined = new Uint8ClampedArray(sampleCharge.length * 2);
   combined.set(sampleCharge, 0);
   combined.set(sampleReveal, sampleCharge.length);
-  const palette = quantize(combined, 192, { format: "rgb444" });
+  const palette = quantize(combined, 144, { format: "rgb444" });
 
   const gif = GIFEncoder();
   for (let i = 0; i < frameCount; i++) {
@@ -1266,7 +1286,7 @@ export async function renderRelicInvocationRevealGif(input: {
     const isLast = i === frameCount - 1;
     gif.writeFrame(indexed, W, H, {
       palette: i === 0 ? palette : undefined,
-      delay: isLast ? 1500 : 95,
+      delay: isLast ? 1500 : 115,
       repeat: 0,
     });
     await yieldGifCpu();
@@ -1274,4 +1294,5 @@ export async function renderRelicInvocationRevealGif(input: {
 
   gif.finish();
   return Buffer.from(gif.bytes());
+  });
 }

@@ -3857,10 +3857,11 @@ async function main(): Promise<void> {
       pollingReminders = true;
       try {
         const now = Date.now();
-        recordRuntimeHeartbeat();
         reminderSweepTick += 1;
-        // Run heavier economy expiry sweepers once per minute (every 2nd 30s tick) to minimize idle CPU
-        if (reminderSweepTick === 1 || reminderSweepTick % 2 === 0) {
+        // Run runtime telemetry heartbeat & economy expiry sweepers once every 2 minutes (every 4th 30s tick)
+        // to keep idle container CPU near 0% on Wispbyte free tier
+        if (reminderSweepTick === 1 || reminderSweepTick % 4 === 0) {
+          recordRuntimeHeartbeat();
           settleExpiredAuctionsTx(db, now);
           settleExpiredBlackMarketTx(db, now);
           refundExpiredDuelWagersTx(db, now);
@@ -4054,7 +4055,7 @@ async function main(): Promise<void> {
       for (const guild of readyClient.guilds.cache.values()) {
         await ensureGuildLevelRoles(db, guild).catch(() => {});
         await refreshGuildInviteSnapshot(guild).catch(() => {});
-        // Sync ALL real human Discord members into member_telemetry on boot (no 100-member cap!)
+        // Sync ALL real human Discord members into member_telemetry on boot (staggered gently for low startup CPU)
         try {
           const members = await guild.members.fetch().catch(() => guild.members.cache);
           const activeHumanIds: string[] = [];
@@ -4077,6 +4078,7 @@ async function main(): Promise<void> {
         } catch {
           // Non-fatal if GuildMembers intent is unavailable
         }
+        await new Promise((resolve) => setTimeout(resolve, 450));
       }
       recordRuntimeHeartbeat();
       const guildSummary = [...readyClient.guilds.cache.values()]
