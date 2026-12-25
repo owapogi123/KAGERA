@@ -36,6 +36,7 @@ import {
   type MorphCanvas2DLike,
   drawSculptedMorphChassis,
   getMorphApertureLayout,
+  harmonizePureWhiteFramePixels,
   hexToRgba,
 } from "./morphRenderer";
 import { drawCharacterBackground } from "./pixelSprites";
@@ -568,25 +569,16 @@ function drawMinimalistFrame(
         if (fctx && tctx) {
           fctx.drawImage(sigImg, 0, 0, fw, fh);
           tctx.drawImage(sigImg, 0, 0, fw, fh);
-          if (m.id === "pure_black") {
+          if (m.id === "pure_white") {
+            const imgData = fctx.getImageData(0, 0, fw, fh);
+            harmonizePureWhiteFramePixels(imgData.data, fw, fh);
+            fctx.putImageData(imgData, 0, 0);
+          } else if (m.id === "pure_black") {
             tctx.globalCompositeOperation = "color";
             tctx.fillStyle = "#08080C";
             tctx.fillRect(0, 0, fw, fh);
             tctx.globalCompositeOperation = "multiply";
             tctx.fillStyle = "rgba(28, 30, 38, 0.85)";
-            tctx.fillRect(0, 0, fw, fh);
-            tctx.globalCompositeOperation = "destination-in";
-            tctx.drawImage(sigImg, 0, 0, fw, fh);
-            fctx.save();
-            fctx.globalAlpha = 0.92;
-            fctx.drawImage(tintBuf, 0, 0);
-            fctx.restore();
-          } else if (m.id === "pure_white") {
-            tctx.globalCompositeOperation = "color";
-            tctx.fillStyle = "#FFFFFF";
-            tctx.fillRect(0, 0, fw, fh);
-            tctx.globalCompositeOperation = "screen";
-            tctx.fillStyle = "rgba(255, 255, 255, 0.65)";
             tctx.fillRect(0, 0, fw, fh);
             tctx.globalCompositeOperation = "destination-in";
             tctx.drawImage(sigImg, 0, 0, fw, fh);
