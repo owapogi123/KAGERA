@@ -407,6 +407,7 @@ const BUNDLED_EXPANDED_PORTRAIT_OVERRIDES: Readonly<Record<string, string>> = {
   manjirou_sano: "/portraits/manjirou_sano.png",
   rias_gremory: "/portraits/rias_gremory.png",
   naruto_uzumaki: "/portraits/naruto_uzumaki.jpg",
+  marin_kitagawa: "/portraits/marin_kitagawa.jpg",
 };
 
 const BUNDLED_EXPANDED_RELEASE_AT_OVERRIDES: Readonly<Record<string, number>> = {
