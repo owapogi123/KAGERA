@@ -422,7 +422,8 @@ export function setCardBondTitleTx(
 // ===========================================================================
 
 export type DuelFormat = "1v1" | "3v3" | "5v5";
-export const DUEL_COOLDOWN_MS = 2 * 60 * 1000; // 2 min cooldown between duels
+export const DUEL_COOLDOWN_MS = 2 * 60 * 1000; // 2 min cooldown between normal duels
+export const DUEL_REMATCH_COOLDOWN_MS = 10 * 1000; // 10s breather on 1-click Rematch buttons
 export const DUEL_DAILY_REWARD_CAP = 5;
 export const DUEL_CHALLENGE_TTL_MS = 3 * 60 * 1000;
 
@@ -604,10 +605,152 @@ function buildFighterFromCard(card: OwnedCard): DuelFighterCard {
   };
 }
 
+export const MAX_SAVED_DUEL_TEAM_SLOTS = 3;
+
+export interface SavedDuelTeamState {
+  savedCodes: string[];
+  resolvedCards: OwnedCard[];
+  missingCodes: string[];
+  totalEffort: number;
+}
+
+export function getSavedDuelTeam(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): SavedDuelTeamState {
+  const row = db
+    .prepare(`SELECT saved_team_json FROM duel_profiles WHERE user_id = ?`)
+    .get(userId) as { saved_team_json?: string | null } | undefined;
+
+  let savedCodes: string[] = [];
+  if (row?.saved_team_json) {
+    try {
+      const parsed = JSON.parse(row.saved_team_json);
+      if (Array.isArray(parsed)) {
+        savedCodes = parsed
+          .map((c) => String(c ?? "").trim())
+          .filter(Boolean)
+          .slice(0, MAX_SAVED_DUEL_TEAM_SLOTS);
+      }
+    } catch {
+      savedCodes = [];
+    }
+  }
+
+  if (savedCodes.length === 0) {
+    return { savedCodes: [], resolvedCards: [], missingCodes: [], totalEffort: 0 };
+  }
+
+  const state = getFullState(db, userId, now);
+  const byCode = new Map(state.cards.map((c) => [c.code.toLowerCase(), c]));
+  const resolvedCards: OwnedCard[] = [];
+  const missingCodes: string[] = [];
+  const seen = new Set<string>();
+
+  for (const code of savedCodes) {
+    const key = code.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const card = byCode.get(key);
+    if (card) resolvedCards.push(card);
+    else missingCodes.push(code);
+  }
+
+  const totalEffort = resolvedCards.reduce((sum, c) => sum + computeCardStats(c).effort, 0);
+  return { savedCodes, resolvedCards, missingCodes, totalEffort };
+}
+
+export function setSavedDuelTeamTx(
+  db: KageraDatabase,
+  userId: string,
+  rawCodes: readonly string[],
+  now: number = Date.now()
+): SavedDuelTeamState {
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawCodes) {
+    const code = raw.trim().replace(/^\[|\]$/g, "");
+    if (!code) continue;
+    const key = code.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(code);
+  }
+
+  if (cleaned.length === 0) {
+    throw new EconomyError(
+      400,
+      "Pass 1 to 3 of your card codes: `kteam set <code1> [code2] [code3]`."
+    );
+  }
+  if (cleaned.length > MAX_SAVED_DUEL_TEAM_SLOTS) {
+    throw new EconomyError(
+      400,
+      `Duel loadouts hold up to **${MAX_SAVED_DUEL_TEAM_SLOTS}** cards (Slot 1 leads 1v1, Slots 1–3 lead 3v3).`
+    );
+  }
+
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    const state = getFullState(db, userId, now);
+    const byCode = new Map(state.cards.map((c) => [c.code.toLowerCase(), c]));
+    const resolvedCards: OwnedCard[] = [];
+    const canonicalCodes: string[] = [];
+
+    for (const code of cleaned) {
+      const found = byCode.get(code.toLowerCase());
+      if (!found) {
+        throw new EconomyError(404, `Card \`[${code}]\` was not found in your collection.`);
+      }
+      resolvedCards.push(found);
+      canonicalCodes.push(found.code);
+    }
+
+    const json = JSON.stringify(canonicalCodes);
+    db.prepare(
+      `INSERT INTO duel_profiles (user_id, saved_team_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         saved_team_json = excluded.saved_team_json,
+         updated_at = excluded.updated_at`
+    ).run(userId, json, now);
+
+    const totalEffort = resolvedCards.reduce((sum, c) => sum + computeCardStats(c).effort, 0);
+    return {
+      savedCodes: canonicalCodes,
+      resolvedCards,
+      missingCodes: [],
+      totalEffort,
+    };
+  });
+
+  return tx();
+}
+
+export function clearSavedDuelTeamTx(
+  db: KageraDatabase,
+  userId: string,
+  now: number = Date.now()
+): void {
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(
+      `INSERT INTO duel_profiles (user_id, saved_team_json, updated_at)
+       VALUES (?, '[]', ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         saved_team_json = '[]',
+         updated_at = excluded.updated_at`
+    ).run(userId, now);
+  });
+  tx();
+}
+
 /**
  * Drafts a player's active Duel Squad (size 1, 3, or 5):
- * If `pinnedCardCode` is given, that exact owned card leads Slot 1 (and is the sole fighter in 1v1).
- * Remaining slots use Job Board workers first, then highest-Effort owned cards.
+ * 1. If `pinnedCardCode` is given, that exact owned card leads Slot 1 (and is the sole fighter in 1v1).
+ * 2. Next, loads the player's saved `kteam` Duel Loadout cards from SQLite (`duel_profiles.saved_team_json`).
+ * 3. Remaining slots use Job Board workers, then highest-Effort owned cards.
  */
 export function draftDuelSquad(
   db: KageraDatabase,
@@ -639,6 +782,15 @@ export function draftDuelSquad(
     }
     squad.push(target);
     used.add(target.code);
+    if (squad.length >= needed) return squad;
+  }
+
+  // Saved SQL Duel Loadout (`kteam`) takes priority over Job Board / auto-fill
+  const savedTeam = getSavedDuelTeam(db, userId, now);
+  for (const card of savedTeam.resolvedCards) {
+    if (used.has(card.code)) continue;
+    squad.push(card);
+    used.add(card.code);
     if (squad.length >= needed) return squad;
   }
 
@@ -873,7 +1025,8 @@ export function createDuelChallengeTx(
   channelId: string | null = null,
   now: number = Date.now(),
   wager?: { currency: DuelWagerCurrency; amount: number } | null,
-  challengerCardCode?: string | null
+  challengerCardCode?: string | null,
+  isRematch: boolean = false
 ): DuelChallengeRecord {
   if (challengerId === opponentId) {
     throw new EconomyError(400, "You cannot challenge yourself. Run `kduel` with no mention to battle the Archive Champion AI!");
@@ -906,10 +1059,11 @@ export function createDuelChallengeTx(
     ensureUserExists(db, challengerId, now);
     ensureUserExists(db, opponentId, now);
 
-    // Check challenger cooldown
+    // Check challenger cooldown (10s breather for 1-click Rematch, 2m for normal duels)
+    const cooldownMs = isRematch ? DUEL_REMATCH_COOLDOWN_MS : DUEL_COOLDOWN_MS;
     const pA = getDuelProfile(db, challengerId, now);
-    if (pA.lastDuelAt !== null && now - pA.lastDuelAt < DUEL_COOLDOWN_MS) {
-      const waitSec = Math.ceil((DUEL_COOLDOWN_MS - (now - pA.lastDuelAt)) / 1000);
+    if (pA.lastDuelAt !== null && now - pA.lastDuelAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - pA.lastDuelAt)) / 1000);
       throw new EconomyError(400, `Duel cooldown active — ready again in **${waitSec}s**.`);
     }
 
@@ -1247,16 +1401,17 @@ export function runAiDuelTx(
   db: KageraDatabase,
   userId: string,
   format: DuelFormat = "3v3",
-  options: { now?: number; randomFn?: () => number; cardCode?: string | null } = {}
+  options: { now?: number; randomFn?: () => number; cardCode?: string | null; isRematch?: boolean } = {}
 ): DuelResolutionResult {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
 
   const tx = db.transaction(() => {
     ensureUserExists(db, userId, now);
+    const cooldownMs = options.isRematch ? DUEL_REMATCH_COOLDOWN_MS : DUEL_COOLDOWN_MS;
     const prof = getDuelProfile(db, userId, now);
-    if (prof.lastDuelAt !== null && now - prof.lastDuelAt < DUEL_COOLDOWN_MS) {
-      const waitSec = Math.ceil((DUEL_COOLDOWN_MS - (now - prof.lastDuelAt)) / 1000);
+    if (prof.lastDuelAt !== null && now - prof.lastDuelAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - prof.lastDuelAt)) / 1000);
       throw new EconomyError(400, `Duel cooldown active — ready again in **${waitSec}s**.`);
     }
 

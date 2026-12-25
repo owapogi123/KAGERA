@@ -544,3 +544,135 @@ export function selectLowStarDuplicateBurnTargets(
     skippedEquippedCount,
   };
 }
+
+export interface SafeDuplicateBurnSelection {
+  targets: OwnedCard[];
+  codes: string[];
+  protectedCounts: {
+    bestCopies: number;
+    locked: number;
+    lowPrint: number;
+    fiveStar: number;
+    wishlisted: number;
+    cosmetics: number;
+    marketOrEscrow: number;
+    limited: number;
+  };
+}
+
+/**
+ * Smart Safe Multi-Burn Dupes selector (`kmb dupes`):
+ * Automatically protects:
+ *  - Player's best copy of every character (highest stars -> Natural Mint -> lowest print)
+ *  - Locked cards
+ *  - Low Prints (#1–#25) & OG 3-char codes
+ *  - 5★ cards
+ *  - Wishlisted characters
+ *  - Framed, Morphed, or Aura/Glow'd cards
+ *  - Listed / escrowed / limited edition cards
+ */
+export function selectSafeDuplicateBurnTargets(
+  cards: readonly OwnedCard[],
+  options: {
+    wishlistedCharacterIds?: ReadonlySet<string>;
+    escrowedCardCodes?: ReadonlySet<string>;
+    maxLowPrintProtect?: number;
+    maxStarToBurn?: StarTier;
+  } = {}
+): SafeDuplicateBurnSelection {
+  const wishlisted = options.wishlistedCharacterIds ?? new Set<string>();
+  const escrowed = options.escrowedCardCodes ?? new Set<string>();
+  const maxLowPrint = options.maxLowPrintProtect ?? 25;
+  const maxStarToBurn = options.maxStarToBurn ?? 4;
+
+  const protectedCounts = {
+    bestCopies: 0,
+    locked: 0,
+    lowPrint: 0,
+    fiveStar: 0,
+    wishlisted: 0,
+    cosmetics: 0,
+    marketOrEscrow: 0,
+    limited: 0,
+  };
+
+  const byCharacter = new Map<string, OwnedCard[]>();
+  for (const card of cards) {
+    if (getCharacterById(card.characterId).limitedEdition) {
+      protectedCounts.limited += 1;
+      continue;
+    }
+    const bucket = byCharacter.get(card.characterId);
+    if (bucket) bucket.push(card);
+    else byCharacter.set(card.characterId, [card]);
+  }
+
+  const targets: OwnedCard[] = [];
+
+  for (const group of byCharacter.values()) {
+    if (group.length <= 1) continue;
+
+    const ranked = [...group].sort((a, b) => {
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      if (Number(b.isNaturalMint) !== Number(a.isNaturalMint)) {
+        return Number(b.isNaturalMint) - Number(a.isNaturalMint);
+      }
+      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+      const aCosm = Number(
+        Boolean(
+          a.frameInstanceId ||
+            a.auraInstanceId ||
+            (a.cosmetics.morph && a.cosmetics.morph !== "default_silver")
+        )
+      );
+      const bCosm = Number(
+        Boolean(
+          b.frameInstanceId ||
+            b.auraInstanceId ||
+            (b.cosmetics.morph && b.cosmetics.morph !== "default_silver")
+        )
+      );
+      if (bCosm !== aCosm) return bCosm - aCosm;
+      return a.droppedAt - b.droppedAt || a.code.localeCompare(b.code);
+    });
+
+    // Always protect index 0 (best copy of this character)
+    protectedCounts.bestCopies += 1;
+
+    for (let i = 1; i < ranked.length; i++) {
+      const extra = ranked[i];
+      if (extra.isLocked) {
+        protectedCounts.locked += 1;
+        continue;
+      }
+      if (extra.isListedOnMarket || escrowed.has(extra.code.toLowerCase())) {
+        protectedCounts.marketOrEscrow += 1;
+        continue;
+      }
+      if (extra.stars >= 5 || extra.stars > maxStarToBurn) {
+        protectedCounts.fiveStar += 1;
+        continue;
+      }
+      if (extra.printNumber <= maxLowPrint || isOgCode(extra.code)) {
+        protectedCounts.lowPrint += 1;
+        continue;
+      }
+      if (wishlisted.has(extra.characterId)) {
+        protectedCounts.wishlisted += 1;
+        continue;
+      }
+      const hasMorph = Boolean(extra.cosmetics.morph && extra.cosmetics.morph !== "default_silver");
+      if (extra.frameInstanceId || extra.auraInstanceId || hasMorph) {
+        protectedCounts.cosmetics += 1;
+        continue;
+      }
+      targets.push(extra);
+    }
+  }
+
+  return {
+    targets,
+    codes: targets.map((c) => c.code),
+    protectedCounts,
+  };
+}

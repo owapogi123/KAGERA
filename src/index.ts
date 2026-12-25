@@ -118,6 +118,7 @@ import {
   DROP_EXPIRATION_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
+  DUEL_REMATCH_BUTTON_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
   HELP_TAB_PREFIX,
@@ -138,6 +139,7 @@ import {
   SLASH_COMMANDS,
   STARTER_CLAIM_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
+  TEAM_ACTION_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
   type ShopSectionTab,
@@ -190,6 +192,7 @@ import {
   handleDuelActionButton,
   handleDuelCardSelectMenu,
   handleDuelCommand,
+  handleDuelRematchButton,
   handleFrameCommand,
   handleFrameDismantleButton,
   handleFramesVaultCommand,
@@ -241,6 +244,8 @@ import {
   handleSwapButton,
   handleSwapCommand,
   handleTagCommand,
+  handleTeamActionButton,
+  handleTeamCommand,
   handleTesterGiftCommand,
   handleTitleCommand,
   handleTitleSelectMenu,
@@ -524,17 +529,21 @@ function scheduleDelayedFinalReply(
     embeds: [DiscordCommandReply["embed"]];
     files: AttachmentBuilder[];
     attachments: [];
-    components: [];
+    components: ReturnType<typeof buildReplyComponents>;
   }) => Promise<unknown>
 ): void {
   if (!delayed) return;
   const delayMs = Math.max(500, Math.min(10_000, delayed.delayMs));
   const timer = setTimeout(() => {
+    const components =
+      delayed.buttons && delayed.buttons.length > 0
+        ? [buildDiscordActionRow(delayed.buttons)]
+        : [];
     void editMessage({
       embeds: [delayed.embed],
       files: delayed.attachment ? [toDiscordAttachment(delayed.attachment)] : [],
       attachments: [],
-      components: [],
+      components,
     }).catch(() => {});
   }, delayMs);
   timer.unref();
@@ -1439,6 +1448,50 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       scheduleDelayedFinalReply(result.reply.delayedFinalReply, (payload) =>
         interaction.editReply(payload)
       );
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${DUEL_REMATCH_BUTTON_PREFIX}:`)) {
+      await interaction.deferReply();
+      const clickerMember = interaction.guild?.members.cache.get(interaction.user.id);
+      const result = await handleDuelRematchButton(db, interaction.user.id, interaction.customId, {
+        channelId: interaction.channelId,
+        challengerName:
+          clickerMember?.displayName ?? interaction.user.displayName ?? interaction.user.username,
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.deleteReply().catch(() => {});
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to start rematch.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        content: result.reply.content,
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        components: buildReplyComponents(result.reply),
+      });
+      scheduleDelayedFinalReply(result.reply.delayedFinalReply, (payload) =>
+        interaction.editReply(payload)
+      );
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${TEAM_ACTION_BUTTON_PREFIX}:`)) {
+      const result = handleTeamActionButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update Duel Loadout.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
       return;
     }
 
@@ -2771,6 +2824,19 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     scheduleDelayedFinalReply(reply.delayedFinalReply, (payload) =>
       interaction.editReply(payload)
     );
+    return;
+  }
+
+  if (cmd === "team") {
+    const action = interaction.options.getString("action") ?? "";
+    const cards = interaction.options.getString("cards") ?? "";
+    const rawArgs = [action, cards].filter(Boolean).join(" ");
+    const reply = handleTeamCommand(db, userId, rawArgs);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
     return;
   }
 

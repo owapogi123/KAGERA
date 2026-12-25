@@ -45,7 +45,7 @@ import {
   type OwnedCard,
   type StarTier,
   getStarLabel,
-  selectLowStarDuplicateBurnTargets,
+  selectSafeDuplicateBurnTargets,
 } from "../web/engine/gacha";
 import type { KageraDatabase } from "./db";
 import type {
@@ -3827,12 +3827,45 @@ export function handleMultiBurnCommand(
   );
 
   if (isDupesMode) {
-    const selection = selectLowStarDuplicateBurnTargets(state.cards);
+    const wishRows = db
+      .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
+      .all(userId) as Array<{ character_id: string }>;
+    const wishlistedCharacterIds = new Set(wishRows.map((r) => r.character_id));
+
+    const escrowedCardCodes = new Set<string>();
+    const activeAucRows = db
+      .prepare(`SELECT card_code FROM card_auctions WHERE seller_id = ? AND status = 'active'`)
+      .all(userId) as Array<{ card_code: string }>;
+    for (const r of activeAucRows) escrowedCardCodes.add(r.card_code.toLowerCase());
+    const openTrades = db
+      .prepare(
+        `SELECT initiator_cards_json, partner_cards_json FROM trades
+         WHERE status = 'open' AND (initiator_id = ? OR partner_id = ?)`
+      )
+      .all(userId, userId) as Array<{ initiator_cards_json: string; partner_cards_json: string }>;
+    for (const tr of openTrades) {
+      for (const rawJson of [tr.initiator_cards_json, tr.partner_cards_json]) {
+        try {
+          const parsed = JSON.parse(rawJson);
+          if (Array.isArray(parsed)) {
+            for (const c of parsed) escrowedCardCodes.add(String(c).toLowerCase());
+          }
+        } catch {
+          // Ignore malformed trade JSON
+        }
+      }
+    }
+
+    const selection = selectSafeDuplicateBurnTargets(state.cards, {
+      wishlistedCharacterIds,
+      escrowedCardCodes,
+      maxLowPrintProtect: 25,
+    });
     targetCards = selection.targets;
     if (targetCards.length === 0) {
       return errReply(
-        "No Eligible 1★–2★ Duplicates",
-        "You have no unequipped, unlocked 1★ or 2★ duplicate cards to melt. Your best copy of every character is always protected!"
+        "No Safe Duplicates to Burn",
+        "No unprotected duplicates found.\n*Auto-protected: Best copy per character · Locked · #1–#25 · 5★ · Wishlisted · Framed/Morphed.*"
       );
     }
   } else if (starBurnMatch) {
@@ -3900,15 +3933,15 @@ export function handleMultiBurnCommand(
     .setColor(EMBED_COLOR_GOLD)
     .setTitle(
       isDupesMode
-        ? `Confirm Quick-Burn · ${targetCards.length} Dupes`
+        ? `Safe Burn · ${targetCards.length} Dupe${targetCards.length === 1 ? "" : "s"}`
         : `Confirm Multi-Burn · ${targetCards.length} Cards`
     )
     .setDescription(
       [
         isDupesMode
-          ? `Melt **${targetCards.length}** unequipped, unlocked 1★–2★ duplicate card${targetCards.length === 1 ? "" : "s"}? Your best copy of every character stays safe.`
+          ? `Melt **${targetCards.length}** safe duplicate${targetCards.length === 1 ? "" : "s"}?\n*Protected: Best copies · Locked · #1–#25 · 5★ · Wishlisted · Framed/Morphed*`
           : `Permanently burn **${targetCards.length}** selected card${targetCards.length === 1 ? "" : "s"}?`,
-        hasValuable
+        !isDupesMode && hasValuable
           ? "**Warning:** Selection includes a low-print, 5★, or OG card."
           : null,
         "",
@@ -3927,7 +3960,7 @@ export function handleMultiBurnCommand(
     buttons: [
       {
         customId: `${MULTIBURN_BUTTON_PREFIX}:${pending.id}:confirm`,
-        label: `Burn ${targetCards.length} Cards`,
+        label: `Confirm Burn (${targetCards.length})`,
         disabled: false,
         style: "danger",
       },

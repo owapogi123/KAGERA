@@ -219,13 +219,18 @@ import {
 import {
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
+  DUEL_REMATCH_BUTTON_PREFIX,
   RAID_ACTION_BUTTON_PREFIX,
+  TEAM_ACTION_BUTTON_PREFIX,
   VISIT_SCENE_BUTTON_PREFIX,
   handleDuelActionButton,
   handleDuelCardSelectMenu,
   handleDuelCommand,
+  handleDuelRematchButton,
   handleRaidActionButton,
   handleRaidCommand,
+  handleTeamActionButton,
+  handleTeamCommand,
   handleVisitCommand,
   handleVisitSceneButton,
 } from "./discordGameplayHandlers";
@@ -297,6 +302,11 @@ export {
   handleTitleSelectMenu,
   handleUseFrameSelectMenu,
   handleDuelCardSelectMenu,
+  DUEL_REMATCH_BUTTON_PREFIX,
+  TEAM_ACTION_BUTTON_PREFIX,
+  handleDuelRematchButton,
+  handleTeamActionButton,
+  handleTeamCommand,
   VALUE_SELECT_PREFIX,
   WEEKLY_EVENT_BUTTON_PREFIX,
   handleTransferHistoryCommand,
@@ -446,6 +456,7 @@ export interface DiscordCommandReply {
       buffer: Buffer;
       filename: string;
     };
+    buttons?: DiscordButtonSpec[];
   };
 }
 
@@ -501,7 +512,7 @@ export interface DiscordDropContestResolveResult {
   wonByDropperPriority: boolean;
 }
 
-export type CollectionSortMode = "print" | "stars" | "recent";
+export type CollectionSortMode = "print" | "stars" | "effort" | "recent";
 
 export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
@@ -525,7 +536,7 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("collection")
-    .setDescription("Browse your owned KAGERA cards")
+    .setDescription("Browse your owned KAGERA cards with power filters & sort")
     .addStringOption((opt) =>
       opt
         .setName("sort")
@@ -534,15 +545,16 @@ export const SLASH_COMMANDS = [
         .addChoices(
           { name: "Lowest Print (#1 first)", value: "print" },
           { name: "Highest Stars (5★ first)", value: "stars" },
+          { name: "Highest Effort (Strongest first)", value: "effort" },
           { name: "Most Recent", value: "recent" }
         )
     )
     .addStringOption((opt) =>
       opt
         .setName("filter")
-        .setDescription("Optional filter: locked, unlocked, 1*-5*, tagged, untagged, or tag:<name>")
+        .setDescription("Power filters: s:5, p<20, dupes, framed, morphed, wl, locked, tag:<name>, or character")
         .setRequired(false)
-        .setMaxLength(32)
+        .setMaxLength(48)
     ),
   new SlashCommandBuilder()
     .setName("burn")
@@ -1452,6 +1464,27 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName("wanted")
     .setDescription("View the Neo-Pop WANTED poster & Gold bounties on undefeated 5+ win-streak Duel champions"),
+  new SlashCommandBuilder()
+    .setName("team")
+    .setDescription("Save or view your 1–3 card Duel Loadout (auto-used in kduel 1v1 / 3v3 & Rematches)")
+    .addStringOption((opt) =>
+      opt
+        .setName("action")
+        .setDescription("View, set, or clear your Duel Loadout")
+        .setRequired(false)
+        .addChoices(
+          { name: "View Loadout", value: "view" },
+          { name: "Set Loadout Cards", value: "set" },
+          { name: "Clear Loadout", value: "clear" }
+        )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("cards")
+        .setDescription("1 to 3 card codes separated by spaces (e.g. abc def ghi)")
+        .setRequired(false)
+        .setMaxLength(48)
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -2264,8 +2297,19 @@ export function buildCollectionNavCustomId(
   filter: string,
   slot: "prev" | "next" | "sort" = "sort"
 ): string {
-  const safeFilter = encodeURIComponent(filter.trim().slice(0, 28));
+  const safeFilter = encodeURIComponent(filter.trim().slice(0, 44));
   return `${COLLECTION_NAV_PREFIX}:${userId}:${slot}:${page}:${sort}:${safeFilter}`;
+}
+
+function parseCollectionSortToken(raw: string): CollectionSortMode | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "print" || lower === "p" || lower === "lp") return "print";
+  if (lower === "stars" || lower === "star" || lower === "s" || lower === "quality") return "stars";
+  if (lower === "effort" || lower === "eff" || lower === "e" || lower === "power") return "effort";
+  if (lower === "recent" || lower === "newest" || lower === "new" || lower === "r" || lower === "date") {
+    return "recent";
+  }
+  return null;
 }
 
 export function handleCollectionCommand(
@@ -2274,8 +2318,8 @@ export function handleCollectionCommand(
   options: { sort?: CollectionSortMode; filter?: string; page?: number; now?: number } = {}
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
-  const sort: CollectionSortMode = options.sort ?? "print";
-  const rawFilter = (options.filter ?? "").trim().toLowerCase();
+  let sort: CollectionSortMode = options.sort ?? "print";
+  const rawFilterInput = (options.filter ?? "").trim();
   const state = getFullState(db, userId, now);
 
   if (state.cards.length === 0) {
@@ -2289,56 +2333,146 @@ export function handleCollectionCommand(
     };
   }
 
+  // Pre-compute duplicate character counts & player's wishlist set for instant power filters
+  const charCounts = new Map<string, number>();
+  for (const c of state.cards) {
+    charCounts.set(c.characterId, (charCounts.get(c.characterId) ?? 0) + 1);
+  }
+  let wishlistSet: Set<string> | null = null;
+  const getWishlistSet = (): Set<string> => {
+    if (!wishlistSet) {
+      const rows = db
+        .prepare(`SELECT character_id FROM user_wishlists WHERE user_id = ?`)
+        .all(userId) as Array<{ character_id: string }>;
+      wishlistSet = new Set(rows.map((r) => r.character_id));
+    }
+    return wishlistSet;
+  };
+
   let filteredCards = state.cards;
-  let filterBadge = "";
-  const starTokenMatch = rawFilter.match(/^([1-5])(?:\*|★)?$/);
-  if (rawFilter === "locked" || rawFilter === "lock") {
-    filteredCards = state.cards.filter((c) => Boolean(c.isLocked));
-    filterBadge = " · Locked";
-  } else if (rawFilter === "unlocked" || rawFilter === "unlock") {
-    filteredCards = state.cards.filter((c) => !c.isLocked);
-    filterBadge = " · Unlocked";
-  } else if (rawFilter === "tagged") {
-    filteredCards = state.cards.filter((c) => Boolean(c.tag && c.tag.trim().length > 0));
-    filterBadge = " · Tagged";
-  } else if (rawFilter === "untagged") {
-    filteredCards = state.cards.filter((c) => !c.tag || c.tag.trim().length === 0);
-    filterBadge = " · Untagged";
-  } else if (rawFilter === "mint" || rawFilter === "natural") {
-    filteredCards = state.cards.filter((c) => Boolean(c.isNaturalMint));
-    filterBadge = " · Natural Mint";
-  } else if (rawFilter === "lp" || rawFilter === "lowprint" || rawFilter === "low") {
-    filteredCards = state.cards.filter((c) => c.printNumber <= 9);
-    filterBadge = " · Low-Print";
-  } else if (rawFilter === "og") {
-    filteredCards = state.cards.filter((c) => isOgCode(c.code));
-    filterBadge = " · OG";
-  } else if (rawFilter === "framed" || rawFilter === "frame") {
-    filteredCards = state.cards.filter((c) => Boolean(c.frameInstanceId));
-    filterBadge = " · Framed";
-  } else if (rawFilter === "unframed") {
-    filteredCards = state.cards.filter((c) => !c.frameInstanceId);
-    filterBadge = " · Unframed";
-  } else if (starTokenMatch) {
-    const starTier = Number(starTokenMatch[1]) as StarTier;
-    filteredCards = state.cards.filter((c) => c.stars === starTier);
-    filterBadge = ` · ${starTier}★`;
-  } else if (rawFilter.startsWith("tag:") || rawFilter.startsWith("#")) {
-    const tagQuery = rawFilter.startsWith("tag:") ? rawFilter.slice(4) : rawFilter.slice(1);
-    filteredCards = state.cards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
-    filterBadge = ` · #${tagQuery}`;
-  } else if (rawFilter.length > 0) {
-    filteredCards = state.cards.filter((c) => {
+  const badgeParts: string[] = [];
+  const freeTextTokens: string[] = [];
+  let dupesFiltered = false;
+
+  const filterTokens = rawFilterInput.split(/\s+/).filter(Boolean);
+  for (const rawTok of filterTokens) {
+    const tok = rawTok.toLowerCase();
+
+    const sortMatch = /^(?:sort|order|o):([a-z]+)$/.exec(tok);
+    if (sortMatch) {
+      const parsedSort = parseCollectionSortToken(sortMatch[1]);
+      if (parsedSort) {
+        sort = parsedSort;
+        continue;
+      }
+    }
+
+    const starExpr = /^(?:(?:s|star|stars)(:|>=|<=|>|<|=)([1-5])|([1-5])(?:\*|★)?)$/.exec(tok);
+    if (starExpr) {
+      const op = starExpr[1] ?? "=";
+      const val = Number(starExpr[2] ?? starExpr[3]) as StarTier;
+      filteredCards = filteredCards.filter((c) => {
+        if (op === ">=") return c.stars >= val;
+        if (op === "<=") return c.stars <= val;
+        if (op === ">") return c.stars > val;
+        if (op === "<") return c.stars < val;
+        return c.stars === val;
+      });
+      badgeParts.push(op === "=" || op === ":" ? `${val}★` : `s${op}${val}★`);
+      continue;
+    }
+
+    const printExpr = /^(?:p|print)(:|>=|<=|>|<|=)(\d+)$/.exec(tok);
+    if (printExpr) {
+      const op = printExpr[1];
+      const val = Number.parseInt(printExpr[2], 10);
+      filteredCards = filteredCards.filter((c) => {
+        if (op === ">=") return c.printNumber >= val;
+        if (op === "<=") return c.printNumber <= val;
+        if (op === ">") return c.printNumber > val;
+        if (op === "<") return c.printNumber < val;
+        return c.printNumber === val;
+      });
+      badgeParts.push(op === ":" || op === "=" ? `#${val}` : `p${op}${val}`);
+      continue;
+    }
+
+    if (tok === "dupes" || tok === "dupe" || tok === "duplicates") {
+      filteredCards = filteredCards.filter((c) => (charCounts.get(c.characterId) ?? 0) >= 2);
+      badgeParts.push("Dupes");
+      dupesFiltered = true;
+    } else if (tok === "locked" || tok === "lock") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.isLocked));
+      badgeParts.push("Locked");
+    } else if (tok === "unlocked" || tok === "unlock") {
+      filteredCards = filteredCards.filter((c) => !c.isLocked);
+      badgeParts.push("Unlocked");
+    } else if (tok === "tagged") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.tag && c.tag.trim().length > 0));
+      badgeParts.push("Tagged");
+    } else if (tok === "untagged") {
+      filteredCards = filteredCards.filter((c) => !c.tag || c.tag.trim().length === 0);
+      badgeParts.push("Untagged");
+    } else if (tok === "mint" || tok === "natural") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.isNaturalMint));
+      badgeParts.push("Natural Mint");
+    } else if (tok === "lp" || tok === "lowprint" || tok === "low") {
+      filteredCards = filteredCards.filter((c) => c.printNumber <= 9);
+      badgeParts.push("Low-Print");
+    } else if (tok === "og") {
+      filteredCards = filteredCards.filter((c) => isOgCode(c.code));
+      badgeParts.push("OG");
+    } else if (tok === "framed" || tok === "frame") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.frameInstanceId));
+      badgeParts.push("Framed");
+    } else if (tok === "unframed") {
+      filteredCards = filteredCards.filter((c) => !c.frameInstanceId);
+      badgeParts.push("Unframed");
+    } else if (tok === "morphed" || tok === "morph") {
+      filteredCards = filteredCards.filter(
+        (c) => Boolean(c.cosmetics.morph && c.cosmetics.morph !== "default_silver")
+      );
+      badgeParts.push("Morphed");
+    } else if (tok === "unmorphed") {
+      filteredCards = filteredCards.filter(
+        (c) => !c.cosmetics.morph || c.cosmetics.morph === "default_silver"
+      );
+      badgeParts.push("Unmorphed");
+    } else if (tok === "glow" || tok === "aura" || tok === "dyed") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.auraInstanceId));
+      badgeParts.push("Glow/Aura");
+    } else if (tok === "wl" || tok === "wish" || tok === "wishlisted") {
+      const wl = getWishlistSet();
+      filteredCards = filteredCards.filter((c) => wl.has(c.characterId));
+      badgeParts.push("Wishlisted");
+    } else if (tok.startsWith("tag:") || tok.startsWith("#")) {
+      const tagQuery = tok.startsWith("tag:") ? tok.slice(4) : tok.slice(1);
+      filteredCards = filteredCards.filter((c) => (c.tag ?? "").toLowerCase() === tagQuery);
+      badgeParts.push(`#${tagQuery}`);
+    } else {
+      freeTextTokens.push(tok);
+    }
+  }
+
+  if (freeTextTokens.length > 0) {
+    const queryStr = freeTextTokens.join(" ");
+    filteredCards = filteredCards.filter((c) => {
       const ch = getCharacterById(c.characterId);
       return (
-        ch.name.toLowerCase().includes(rawFilter) ||
-        ch.series.toLowerCase().includes(rawFilter) ||
-        c.code.toLowerCase() === rawFilter ||
-        (c.tag ?? "").toLowerCase().includes(rawFilter)
+        ch.name.toLowerCase().includes(queryStr) ||
+        ch.series.toLowerCase().includes(queryStr) ||
+        c.code.toLowerCase() === queryStr ||
+        (c.tag ?? "").toLowerCase().includes(queryStr)
       );
     });
-    filterBadge = ` · "${rawFilter}"`;
+    badgeParts.push(`"${queryStr}"`);
   }
+
+  const filterBadge = badgeParts.length > 0 ? ` · ${badgeParts.join(" · ")}` : "";
+  const canonicalFilter = filterTokens
+    .filter((t) => !/^(?:sort|order|o):[a-z]+$/i.test(t))
+    .join(" ")
+    .toLowerCase();
 
   if (filteredCards.length === 0) {
     return {
@@ -2346,10 +2480,19 @@ export function handleCollectionCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
         .setDescription(
-          `No cards in your collection matched \`${rawFilter}\`. Try \`kc gojo\`, \`kc mint\`, \`kc lp\`, \`kc framed\`, or \`kc 5*\`.`
+          `No cards matched \`${rawFilterInput}\`. Try \`kc s:5\`, \`kc p<20\`, \`kc dupes\`, \`kc framed\`, \`kc sort:effort\`, or \`kc gojo\`.`
         ),
     };
   }
+
+  const effortCache = new Map<string, number>();
+  const getEffort = (card: OwnedCard): number => {
+    const hit = effortCache.get(card.code);
+    if (hit !== undefined) return hit;
+    const eff = computeCardStats(card).effort;
+    effortCache.set(card.code, eff);
+    return eff;
+  };
 
   const sorted = [...filteredCards].sort((a, b) => {
     if (sort === "print") {
@@ -2361,6 +2504,12 @@ export function handleCollectionCommand(
       if (b.stars !== a.stars) return b.stars - a.stars;
       if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
       return b.droppedAt - a.droppedAt;
+    }
+    if (sort === "effort") {
+      const diff = getEffort(b) - getEffort(a);
+      if (diff !== 0) return diff;
+      if (a.printNumber !== b.printNumber) return a.printNumber - b.printNumber;
+      return b.stars - a.stars;
     }
     return b.droppedAt - a.droppedAt;
   });
@@ -2377,21 +2526,37 @@ export function handleCollectionCommand(
     const lockTag = card.isLocked ? " [Locked]" : "";
     const marketTag = card.isListedOnMarket ? " [Market]" : "";
     const tagBadge = card.tag ? ` \`#${card.tag}\`` : "";
+    const effortTag = sort === "effort" ? ` · **${getEffort(card)} Eff**` : "";
     const printBadge = card.printNumber <= 9 ? `**#${card.printNumber}**` : `#${card.printNumber}`;
     const num = String(offset + idx + 1).padStart(2, " ");
     if (ch.limitedEdition?.hideStarsAndPrint) {
       return `\`${num}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
     }
-    return `\`${num}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
+    return `\`${num}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag}${effortTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
   });
 
   const sortLabel =
-    sort === "print" ? "Lowest Print" : sort === "stars" ? "Highest Stars" : "Most Recent";
-  const footerNote = `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc gojo, kc mint, kc lp, kc framed`;
+    sort === "print"
+      ? "Lowest Print"
+      : sort === "stars"
+        ? "Highest Stars"
+        : sort === "effort"
+          ? "Highest Effort"
+          : "Most Recent";
+  const footerNote = dupesFiltered
+    ? `Page ${safePage}/${totalPages} · ${filteredCards.length} cards (${sortLabel}) · Tip: kmb dupes safely melts extra dupes`
+    : `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc s:5, kc p<20, kc dupes, kc framed`;
 
-  const sortRow: DiscordButtonSpec[] = (["print", "stars", "recent"] as const).map((mode) => ({
-    customId: buildCollectionNavCustomId(userId, 1, mode, rawFilter, "sort"),
-    label: mode === "print" ? "Sort: Print" : mode === "stars" ? "Sort: Stars" : "Sort: Recent",
+  const sortRow: DiscordButtonSpec[] = (["print", "stars", "effort", "recent"] as const).map((mode) => ({
+    customId: buildCollectionNavCustomId(userId, 1, mode, canonicalFilter, "sort"),
+    label:
+      mode === "print"
+        ? "Sort: Print"
+        : mode === "stars"
+          ? "Sort: Stars"
+          : mode === "effort"
+            ? "Sort: Effort"
+            : "Sort: Recent",
     disabled: mode === sort,
     style: mode === sort ? "primary" : "secondary",
   }));
@@ -2400,7 +2565,7 @@ export function handleCollectionCommand(
   if (totalPages > 1) {
     buttonRows.push([
       {
-        customId: buildCollectionNavCustomId(userId, Math.max(1, safePage - 1), sort, rawFilter, "prev"),
+        customId: buildCollectionNavCustomId(userId, Math.max(1, safePage - 1), sort, canonicalFilter, "prev"),
         label: "◀ Prev",
         disabled: safePage <= 1,
         style: "secondary",
@@ -2416,7 +2581,7 @@ export function handleCollectionCommand(
           userId,
           Math.min(totalPages, safePage + 1),
           sort,
-          rawFilter,
+          canonicalFilter,
           "next"
         ),
         label: "Next ▶",
@@ -2463,7 +2628,9 @@ export function handleCollectionNavButton(
   }
   const page = Number.parseInt(rawPage, 10);
   const sort: CollectionSortMode =
-    rawSort === "stars" || rawSort === "recent" || rawSort === "print" ? rawSort : "print";
+    rawSort === "stars" || rawSort === "effort" || rawSort === "recent" || rawSort === "print"
+      ? rawSort
+      : "print";
   let filter = "";
   try {
     filter = decodeURIComponent(encodedFilter);
@@ -4523,6 +4690,7 @@ export type ParsedPrefixCommand =
   | { command: "levels" }
   | { command: "visit"; args: string }
   | { command: "duel"; args: string }
+  | { command: "team"; args: string }
   | { command: "raid"; args: string }
   | { command: "clan"; args: string }
   | { command: "auction"; args: string }
@@ -4736,13 +4904,21 @@ export function parsePrefixCommand(
       const filterTokens: string[] = [];
       for (const tok of tokens) {
         const lower = tok.toLowerCase();
-        if (lower === "stars" || lower === "recent" || lower === "print") {
+        if (lower === "stars" || lower === "effort" || lower === "recent" || lower === "print") {
           sort = lower;
         } else {
+          const sortFlag = /^(?:sort|order|o):([a-z]+)$/.exec(lower);
+          if (sortFlag) {
+            const parsedSort = parseCollectionSortToken(sortFlag[1]);
+            if (parsedSort) {
+              sort = parsedSort;
+              continue;
+            }
+          }
           filterTokens.push(tok);
         }
       }
-      return { command: "collection", sort, filter: filterTokens.join(" ").slice(0, 40) };
+      return { command: "collection", sort, filter: filterTokens.join(" ").slice(0, 48) };
     }
     case "v":
     case "view":
@@ -5046,6 +5222,11 @@ export function parsePrefixCommand(
     case "pvp":
     case "battle":
       return { command: "duel", args: rest.slice(0, 64) };
+    case "team":
+    case "teams":
+    case "loadout":
+    case "deck":
+      return { command: "team", args: rest.slice(0, 64) };
     case "raid":
     case "boss":
     case "wb":
@@ -5479,6 +5660,8 @@ export async function handlePrefixMessage(
         randomFn: options.randomFn,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
       });
+    case "team":
+      return handleTeamCommand(db, userId, parsed.args, { now: options.now });
     case "raid":
       return handleRaidCommand(db, options.guildId ?? "global", userId, parsed.args, {
         now: options.now,

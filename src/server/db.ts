@@ -325,6 +325,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       daily_reward_day TEXT,
       daily_reward_count INTEGER NOT NULL DEFAULT 0 CHECK (daily_reward_count >= 0),
       last_duel_at INTEGER,
+      saved_team_json TEXT NOT NULL DEFAULT '[]',
       updated_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
@@ -713,6 +714,15 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!duelChallengeCols.has("opponent_card_code")) {
     db.exec(`ALTER TABLE duel_challenges ADD COLUMN opponent_card_code TEXT`);
+  }
+
+  const duelProfileCols = new Set(
+    (db.prepare(`PRAGMA table_info(duel_profiles)`).all() as { name: string }[]).map(
+      (c) => c.name
+    )
+  );
+  if (!duelProfileCols.has("saved_team_json")) {
+    db.exec(`ALTER TABLE duel_profiles ADD COLUMN saved_team_json TEXT NOT NULL DEFAULT '[]'`);
   }
 
   db.exec(`

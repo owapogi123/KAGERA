@@ -25,20 +25,24 @@ import {
   type DuelFormat,
   type DuelResolutionResult,
   type DuelWagerCurrency,
+  MAX_SAVED_DUEL_TEAM_SLOTS,
   VISIT_SCENES,
   type VisitSceneId,
   acceptDuelChallengeTx,
   claimGuildRaidSpoilsTx,
+  clearSavedDuelTeamTx,
   createDuelChallengeTx,
   declineDuelChallengeTx,
   getCardBondSummary,
   getDuelLeaderboard,
   getDuelProfile,
   getOrSpawnGuildRaidTx,
+  getSavedDuelTeam,
   getVisitEnergyState,
   performCardVisitTx,
   runAiDuelTx,
   setCardBondTitleTx,
+  setSavedDuelTeamTx,
   strikeGuildRaidTx,
 } from "./gameplayService";
 import { type LoadedNodeArtwork, resolveAndLoadServerCardArtwork } from "./serverArtResolver";
@@ -47,6 +51,8 @@ import type { ArtCropConfig } from "../web/engine/cardLayout";
 export const VISIT_SCENE_BUTTON_PREFIX = "kgr_visit";
 export const DUEL_ACTION_BUTTON_PREFIX = "kgr_duel";
 export const DUEL_CARD_SELECT_PREFIX = "kgr_duel_card";
+export const DUEL_REMATCH_BUTTON_PREFIX = "kgr_rematch";
+export const TEAM_ACTION_BUTTON_PREFIX = "kgr_team";
 export const RAID_ACTION_BUTTON_PREFIX = "kgr_raid";
 
 const COLOR_GOLD = 0xe6c267;
@@ -265,6 +271,7 @@ export interface DuelCommandOptions {
   opponentName?: string;
   allowRemoteAutoFetch?: boolean;
   randomFn?: () => number;
+  isRematch?: boolean;
 }
 
 async function renderDuelResolutionReply(
@@ -380,6 +387,29 @@ async function renderDuelResolutionReply(
   // Swap right after the final hit lands on the K.O. frame (typically ~3.5s–4.8s)
   const swapDelayMs = Math.min(5400, Math.max(2800, totalDurationMs - 1000));
 
+  const wagerTok =
+    !res.isAiOpponent && res.wagerCurrency && res.wagerAmount && res.wagerAmount > 0
+      ? res.wagerCurrency === "gold"
+        ? `${res.wagerAmount}g`
+        : `${res.wagerAmount}t`
+      : "0";
+  const rematchCustomId = res.isAiOpponent
+    ? `${DUEL_REMATCH_BUTTON_PREFIX}:ai:${res.challengerId}:${recap.format}`
+    : `${DUEL_REMATCH_BUTTON_PREFIX}:pvp:${res.challengerId}:${res.opponentId}:${recap.format}:${wagerTok}`;
+  const rematchLabel =
+    wagerTok !== "0"
+      ? `Rematch (${recap.format.toUpperCase()} · ${wagerTok})`
+      : `Rematch (${recap.format.toUpperCase()})`;
+
+  const rematchButtons: DiscordButtonSpec[] = [
+    {
+      customId: rematchCustomId,
+      label: rematchLabel,
+      disabled: false,
+      style: "primary",
+    },
+  ];
+
   return {
     embed: liveEmbed,
     attachment: { buffer: gifBuffer, filename: liveFilename },
@@ -387,6 +417,7 @@ async function renderDuelResolutionReply(
       delayMs: swapDelayMs,
       embed: finalEmbed,
       attachment: { buffer: finalPngBuffer, filename: finalFilename },
+      buttons: rematchButtons,
     },
   };
 }
@@ -509,7 +540,8 @@ export async function handleDuelCommand(
         options.channelId ?? null,
         now,
         wager,
-        cardCode
+        cardCode,
+        Boolean(options.isRematch)
       );
       const wagerLabel =
         challenge.wagerCurrency && challenge.wagerAmount > 0
@@ -609,6 +641,7 @@ export async function handleDuelCommand(
       now,
       randomFn: options.randomFn,
       cardCode,
+      isRematch: Boolean(options.isRematch),
     });
     return renderDuelResolutionReply(
       db,
@@ -711,6 +744,181 @@ export async function handleDuelCardSelectMenu(
     }
     throw err;
   }
+}
+
+export async function handleDuelRematchButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  options: DuelCommandOptions = {}
+): Promise<DiscordInteractiveButtonResult> {
+  const parts = customId.split(":");
+  if (parts[0] !== DUEL_REMATCH_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Rematch button." };
+  }
+
+  const mode = parts[1];
+  if (mode === "ai" && parts.length === 4) {
+    const [, , ownerId, rawFmt] = parts;
+    if (clickingUserId !== ownerId) {
+      return { ok: false, ephemeralMessage: "Only the duelist from this match can click Rematch." };
+    }
+    const fmt: DuelFormat = rawFmt === "1v1" || rawFmt === "5v5" ? rawFmt : "3v3";
+    const reply = await handleDuelCommand(db, clickingUserId, fmt, { ...options, isRematch: true });
+    if (reply.ephemeral) {
+      return {
+        ok: false,
+        ephemeralMessage: reply.embed.toJSON().description ?? "Unable to start rematch right now.",
+      };
+    }
+    return { ok: true, reply };
+  }
+
+  if (mode === "pvp" && parts.length === 6) {
+    const [, , userA, userB, rawFmt, wagerTok] = parts;
+    if (clickingUserId !== userA && clickingUserId !== userB) {
+      return { ok: false, ephemeralMessage: "Only the two duelists from this match can request a rematch." };
+    }
+    const opponentId = clickingUserId === userA ? userB : userA;
+    const fmt: DuelFormat = rawFmt === "1v1" || rawFmt === "5v5" ? rawFmt : "3v3";
+    const args = [opponentId, fmt, wagerTok !== "0" ? wagerTok : ""].filter(Boolean).join(" ");
+    const reply = await handleDuelCommand(db, clickingUserId, args, { ...options, isRematch: true });
+    if (reply.ephemeral) {
+      return {
+        ok: false,
+        ephemeralMessage: reply.embed.toJSON().description ?? "Unable to start rematch right now.",
+      };
+    }
+    return { ok: true, reply };
+  }
+
+  return { ok: false, ephemeralMessage: "Invalid Rematch payload." };
+}
+
+// ===========================================================================
+// 2B. SAVED DUEL LOADOUTS (`kteam` / `/team`)
+// ===========================================================================
+
+function buildSavedTeamReply(
+  db: KageraDatabase,
+  userId: string,
+  now: number,
+  headline?: string | null
+): DiscordCommandReply {
+  const team = getSavedDuelTeam(db, userId, now);
+
+  if (team.resolvedCards.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(COLOR_GOLD)
+        .setTitle("Saved Duel Loadout")
+        .setDescription(
+          [
+            headline ? `${headline}\n` : "",
+            "No custom loadout saved — `kduel` automatically uses your Job Board / strongest cards.",
+            "",
+            "**Save up to 3 cards:** `kteam set <code1> [code2] [code3]`",
+            "• Slot 1 leads **1v1** duels · Slots 1–3 lead **3v3** duels",
+          ]
+            .filter(Boolean)
+            .join("\n")
+        ),
+    };
+  }
+
+  const slotLines = team.resolvedCards.map((card, i) => {
+    const ch = getCharacterById(card.characterId);
+    const eff = computeCardStats(card).effort;
+    const roleTag = i === 0 ? " *(1v1 Lead)*" : "";
+    return `\`#${i + 1}\` \`[${card.code}]\` **${ch.name}** · #${card.printNumber} · ${card.stars}★ · **${eff} Eff**${roleTag}`;
+  });
+
+  const missingNote =
+    team.missingCodes.length > 0
+      ? `\n*Skipped missing/traded: ${team.missingCodes.map((c) => `\`[${c}]\``).join(", ")}*`
+      : "";
+
+  const embed = new EmbedBuilder()
+    .setColor(COLOR_GOLD)
+    .setTitle(`Saved Duel Loadout · ${team.resolvedCards.length}/${MAX_SAVED_DUEL_TEAM_SLOTS}`)
+    .setDescription(
+      [
+        headline ? `${headline}\n` : "",
+        slotLines.join("\n"),
+        missingNote,
+        "",
+        `Total Loadout Effort: **${team.totalEffort.toLocaleString()}**`,
+      ]
+        .filter((s) => s !== "")
+        .join("\n")
+    )
+    .setFooter({ text: "Auto-loaded in kduel 1v1 / 3v3 & Rematches · Update: kteam set <codes>" });
+
+  return {
+    embed,
+    buttons: [
+      {
+        customId: `${TEAM_ACTION_BUTTON_PREFIX}:${userId}:clear`,
+        label: "Clear Loadout",
+        disabled: false,
+        style: "secondary",
+      },
+    ],
+  };
+}
+
+export function handleTeamCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArgs: string = "",
+  options: { now?: number } = {}
+): DiscordCommandReply {
+  const now = options.now ?? Date.now();
+  const tokens = rawArgs
+    .trim()
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (tokens.length === 0 || tokens[0].toLowerCase() === "view" || tokens[0].toLowerCase() === "show") {
+    return buildSavedTeamReply(db, userId, now);
+  }
+
+  const first = tokens[0].toLowerCase();
+  if (first === "clear" || first === "reset" || first === "remove" || first === "auto") {
+    clearSavedDuelTeamTx(db, userId, now);
+    return buildSavedTeamReply(db, userId, now, "Loadout cleared.");
+  }
+
+  const codes = first === "set" || first === "save" || first === "equip" ? tokens.slice(1) : tokens;
+  try {
+    setSavedDuelTeamTx(db, userId, codes, now);
+    return buildSavedTeamReply(db, userId, now, "Duel loadout saved.");
+  } catch (err) {
+    if (err instanceof EconomyError) return errReply("Duel Loadout", err.message);
+    throw err;
+  }
+}
+
+export function handleTeamActionButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== TEAM_ACTION_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid Team button." };
+  }
+  const [, ownerId, action] = parts;
+  if (clickingUserId !== ownerId) {
+    return { ok: false, ephemeralMessage: "Run `kteam` yourself to manage your Duel Loadout." };
+  }
+  if (action === "clear") {
+    clearSavedDuelTeamTx(db, clickingUserId, now);
+    return { ok: true, reply: buildSavedTeamReply(db, clickingUserId, now, "Loadout cleared.") };
+  }
+  return { ok: false, ephemeralMessage: "Unknown Team action." };
 }
 
 // ===========================================================================

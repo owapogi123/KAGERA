@@ -588,3 +588,167 @@ test("Advance Christmas Tester Exclusive: kevent 🎄 tab locks until exact 12:0
 
   db.close();
 });
+
+test("Power Filters for kc, Smart Safe Multi-Burn (kmb dupes), Saved Duel Loadouts (kteam) & 1-Click Rematch", async () => {
+  const {
+    DUEL_REMATCH_BUTTON_PREFIX,
+    TEAM_ACTION_BUTTON_PREFIX,
+    handleDuelActionButton,
+    handleDuelRematchButton,
+    handleMultiBurnButton,
+    handleTeamActionButton,
+  } = await import("./discordHandlers");
+  const { draftDuelSquad, getSavedDuelTeam } = await import("./gameplayService");
+
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 25, 13, 30, 0);
+  const p1 = "970000000000000001";
+  const p2 = "970000000000000002";
+
+  // Seed diverse cards for p1
+  // Gojo: best copy (#50 5★), low-print (#18 3★), locked (#60 2★), morphed (#70 2★), OG 3-char (#75 1★), and 2 normal unsafe junk dupes (#80 2★, #90 3★)
+  seedCard(db, p1, "goj5s", "gojo", 50, 5, now);
+  seedCard(db, p1, "gojlp", "gojo", 18, 3, now + 100);
+  seedCard(db, p1, "gojlk", "gojo", 60, 2, now + 200);
+  db.prepare(`UPDATE cards SET is_locked = 1 WHERE code = 'gojlk'`).run();
+  seedCard(db, p1, "gojmp", "gojo", 70, 2, now + 300);
+  db.prepare(`UPDATE cards SET morph_preset_id = 'pure_black' WHERE code = 'gojmp'`).run();
+  seedCard(db, p1, "og1", "gojo", 75, 1, now + 350);
+  seedCard(db, p1, "goj01", "gojo", 80, 2, now + 400);
+  seedCard(db, p1, "goj02", "gojo", 90, 3, now + 500);
+
+  // Sukuna: wishlisted character with 2 copies (both MUST be protected by wishlisted shield!)
+  addWishlistTx(db, p1, "sukuna", now);
+  seedCard(db, p1, "suk01", "sukuna", 40, 4, now + 600);
+  seedCard(db, p1, "suk02", "sukuna", 120, 1, now + 700);
+
+  // Igris: 2 copies, second one framed (MUST be protected!) + third one junk dupe (#200 1★)
+  seedCard(db, p1, "igr01", "igris", 5, 5, now + 800);
+  seedCard(db, p1, "igr02", "igris", 95, 2, now + 900);
+  db.prepare(
+    `INSERT INTO cosmetic_instances (id, owner_id, type, preset_id, created_at) VALUES ('frm_ig', ?, 'frame', 'lim_arcane_jinx', ?)`
+  ).run(p1, now);
+  db.prepare(`UPDATE cards SET frame_instance_id = 'frm_ig' WHERE code = 'igr02'`).run();
+  seedCard(db, p1, "igr03", "igris", 200, 1, now + 1000);
+
+  // Unique single card (not a dupe)
+  seedCard(db, p1, "nar01", "naruto", 300, 1, now + 1100);
+
+  // 1. Power filters on `kc`: s:5, p<20, dupes, framed, morphed, wl, sort:effort
+  const s5 = await handlePrefixMessage(db, p1, "kc s:5", { now });
+  assert.match(s5?.embed.toJSON().title ?? "", /5★ · 2/);
+
+  const p20 = await handlePrefixMessage(db, p1, "kc p<20", { now });
+  assert.match(p20?.embed.toJSON().title ?? "", /p<20 · 2/);
+
+  const framed = await handlePrefixMessage(db, p1, "kc framed", { now });
+  assert.match(framed?.embed.toJSON().description ?? "", /\[igr02\]/);
+  assert.match(framed?.embed.toJSON().title ?? "", /Framed · 1/);
+
+  const morphed = await handlePrefixMessage(db, p1, "kc morphed", { now });
+  assert.match(morphed?.embed.toJSON().description ?? "", /\[gojmp\]/);
+
+  const wlCol = await handlePrefixMessage(db, p1, "kc wl", { now });
+  assert.match(wlCol?.embed.toJSON().title ?? "", /Wishlisted · 2/);
+
+  const dupesCol = await handlePrefixMessage(db, p1, "kc dupes sort:effort", { now });
+  assert.match(dupesCol?.embed.toJSON().title ?? "", /Dupes · 12/);
+  assert.match(dupesCol?.embed.toJSON().description ?? "", /Eff\*\*/);
+  assert.doesNotMatch(dupesCol?.embed.toJSON().description ?? "", /\[nar01\]/);
+
+  // 2. Smart Safe Multi-Burn (`kmb dupes`): ONLY melts goj01, goj02, igr03 (3 cards)! Protects everything else (incl. 3-char OG)!
+  const mbReply = await handlePrefixMessage(db, p1, "kmb dupes", { now });
+  assert.ok(mbReply?.buttons && mbReply.buttons.length === 2);
+  assert.match(mbReply.embed.toJSON().title ?? "", /Safe Burn · 3 Dupes/);
+  const mbDesc = mbReply.embed.toJSON().description ?? "";
+  assert.match(mbDesc, /\[goj01\]/);
+  assert.match(mbDesc, /\[goj02\]/);
+  assert.match(mbDesc, /\[igr03\]/);
+  // Auto-protected cards MUST NOT appear in burn list:
+  for (const safeCode of ["goj5s", "gojlp", "gojlk", "gojmp", "og1", "suk01", "suk02", "igr01", "igr02", "nar01"]) {
+    assert.doesNotMatch(mbDesc, new RegExp(`\\[${safeCode}\\]`), `Safe card [${safeCode}] must be protected!`);
+  }
+
+  // Confirm burn executes cleanly and removes ONLY those 3 dupes
+  const confirmed = handleMultiBurnButton(db, p1, mbReply.buttons[0].customId, now + 2000);
+  assert.equal(confirmed.ok, true);
+  assert.equal(getCardByCode(db, "goj01"), null);
+  assert.equal(getCardByCode(db, "goj02"), null);
+  assert.equal(getCardByCode(db, "igr03"), null);
+  assert.ok(getCardByCode(db, "gojlp"));
+  assert.ok(getCardByCode(db, "gojmp"));
+  assert.ok(getCardByCode(db, "og1"));
+  assert.ok(getCardByCode(db, "suk02"));
+  assert.ok(getCardByCode(db, "igr02"));
+
+  // 3. Saved Duel Loadouts (`kteam`) + SQLite persistence + draftDuelSquad priority
+  assert.deepEqual(parsePrefixCommand("kteam set nar01 gojlk suk01", "k"), {
+    command: "team",
+    args: "set nar01 gojlk suk01",
+  });
+  const saveTeam = await handlePrefixMessage(db, p1, "kteam set nar01 gojlk suk01", { now });
+  assert.ok(saveTeam);
+  assert.match(saveTeam.embed.toJSON().title ?? "", /Saved Duel Loadout · 3\/3/);
+  assert.ok(saveTeam.buttons?.some((b) => b.customId.startsWith(`${TEAM_ACTION_BUTTON_PREFIX}:`)));
+
+  const loadedTeam = getSavedDuelTeam(db, p1, now);
+  assert.deepEqual(loadedTeam.savedCodes, ["nar01", "gojlk", "suk01"]);
+
+  // Even though igr01 (#5 5★) has much higher Effort, draftDuelSquad MUST use saved kteam Slot 1 (nar01) for 1v1 and [nar01, gojlk, suk01] for 3v3!
+  const squad1v1 = draftDuelSquad(db, p1, "1v1", now);
+  assert.equal(squad1v1[0].code, "nar01");
+  const squad3v3 = draftDuelSquad(db, p1, "3v3", now);
+  assert.deepEqual(
+    squad3v3.map((c) => c.code),
+    ["nar01", "gojlk", "suk01"]
+  );
+
+  // 4. 1-Click [Rematch] button on kduel Victory/Defeat result screen (PvP + escrow wager preserved!)
+  seedCard(db, p2, "p2a", "gojo", 10, 4, now);
+  seedCard(db, p2, "p2b", "sukuna", 11, 4, now);
+  seedCard(db, p2, "p2c", "igris", 12, 4, now);
+  addItemQty(db, p1, "gold", 5000);
+  addItemQty(db, p2, "gold", 5000);
+
+  const duelChallenge = await handlePrefixMessage(db, p1, `kduel <@${p2}> 1v1 500g`, {
+    now: now + 5000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(duelChallenge?.buttons);
+  const acceptBtn = duelChallenge.buttons.find((b) => b.customId.endsWith(":accept"))!;
+  const resolved = await handleDuelActionButton(db, p2, acceptBtn.customId, {
+    now: now + 6000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.42,
+  });
+  assert.equal(resolved.ok, true);
+  const rematchBtn = resolved.reply?.delayedFinalReply?.buttons?.find((b) =>
+    b.customId.startsWith(`${DUEL_REMATCH_BUTTON_PREFIX}:`)
+  );
+  assert.ok(rematchBtn, "Final Victory/Defeat embed must attach a 1-click Rematch button!");
+  assert.match(rematchBtn.label, /Rematch.*500g/i);
+
+  // Outsider cannot click Rematch
+  const outsiderAttempt = await handleDuelRematchButton(db, "999999999999999999", rematchBtn.customId, {
+    now: now + 60_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(outsiderAttempt.ok, false);
+
+  // p2 clicks Rematch (after cooldown) -> immediately creates a fresh 1v1 500g challenge back to p1!
+  const rematchStarted = await handleDuelRematchButton(db, p2, rematchBtn.customId, {
+    now: now + 60_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(rematchStarted.ok, true);
+  assert.match(rematchStarted.reply?.embed.toJSON().title ?? "", /Wager Duel Challenge · 1V1 \(500g\)/i);
+  assert.ok(rematchStarted.reply?.buttons?.some((b) => b.customId.endsWith(":accept")));
+
+  // Clear Loadout button resets back to auto-strongest
+  const clearBtn = saveTeam.buttons!.find((b) => b.customId.endsWith(":clear"))!;
+  const cleared = handleTeamActionButton(db, p1, clearBtn.customId, now + 65_000);
+  assert.equal(cleared.ok, true);
+  assert.equal(getSavedDuelTeam(db, p1, now + 65_000).savedCodes.length, 0);
+
+  db.close();
+});
