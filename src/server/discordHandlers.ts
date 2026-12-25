@@ -223,6 +223,17 @@ import {
   handleRankCommand,
 } from "./discordLevelHandlers";
 import {
+  CHIBI_PLAZA_BUTTON_PREFIX,
+  CHIBI_SELECT_PREFIX,
+  ROAMING_CHIBI_BUTTON_PREFIX,
+  buildChibiPlazaStageReply,
+  buildRoamingChibiReply,
+  handleChibiCommand,
+  handleChibiPlazaButton,
+  handleChibiSelectMenu,
+  handleRoamingChibiButton,
+} from "./discordChibiHandlers";
+import {
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
   DUEL_REMATCH_BUTTON_PREFIX,
@@ -272,7 +283,16 @@ export {
   AUCTION_ACTION_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
   BOUNTY_CLAIM_BUTTON_PREFIX,
+  CHIBI_PLAZA_BUTTON_PREFIX,
+  CHIBI_SELECT_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
+  ROAMING_CHIBI_BUTTON_PREFIX,
+  buildChibiPlazaStageReply,
+  buildRoamingChibiReply,
+  handleChibiCommand,
+  handleChibiPlazaButton,
+  handleChibiSelectMenu,
+  handleRoamingChibiButton,
   DROP_CONTEST_WINDOW_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
@@ -457,6 +477,10 @@ export interface DiscordCommandReply {
   tradeId?: string;
   /** Set on giveaway embeds so Discord can bind channelId + messageId for automatic winner settlement */
   giveawayId?: string;
+  /** Set on roaming chibi spawns so Discord binds messageId for clean departure edits */
+  roamingSpawnId?: string;
+  /** True when returning the live interactive Chibi Plaza stage */
+  isPlazaStage?: boolean;
   /** Optional delayed swap (e.g. play-once duel GIF -> static final VICTORY/DEFEATED PNG + result embed) */
   delayedFinalReply?: {
     delayMs: number;
@@ -711,6 +735,45 @@ export const SLASH_COMMANDS = [
           { name: "Set Everything Private", value: "all_private" },
           { name: "Set Everything Public", value: "all_public" }
         )
+    ),
+  new SlashCommandBuilder()
+    .setName("chibi")
+    .setDescription("Join the animated KAGERA Chibi Plaza, switch chibis, chat, or summon a roaming chibi")
+    .addStringOption((opt) =>
+      opt
+        .setName("action")
+        .setDescription("What to do in the Chibi Plaza")
+        .setRequired(false)
+        .addChoices(
+          { name: "View Live Chibi Plaza", value: "view" },
+          { name: "Join & Stroll", value: "join" },
+          { name: "Switch Chibi Character", value: "switch" },
+          { name: "Leave Chibi Plaza", value: "leave" },
+          { name: "Summon Roaming Chibi (Staff)", value: "roam" }
+        )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("character")
+        .setDescription("Pick a chibi sprite")
+        .setRequired(false)
+        .addChoices(
+          { name: "Satoru Gojo (JJK)", value: "gojo" },
+          { name: "Ryomen Sukuna (JJK)", value: "sukuna" },
+          { name: "Igris (Solo Leveling)", value: "igris" },
+          { name: "Sung Jinwoo (Solo Leveling)", value: "jinwoo" },
+          { name: "Monkey D. Luffy (One Piece)", value: "luffy" },
+          { name: "Naruto Uzumaki (Naruto)", value: "naruto" },
+          { name: "Jinx (Arcane)", value: "jinx" },
+          { name: "Killua Zoldyck (HxH)", value: "killua" }
+        )
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("say")
+        .setDescription("Short speech bubble text over your chibi (max 32 chars)")
+        .setRequired(false)
+        .setMaxLength(32)
     ),
   new SlashCommandBuilder()
     .setName("charinfo")
@@ -4859,6 +4922,7 @@ export type ParsedPrefixCommand =
   | { command: "userinfo"; targetUserId: string | null }
   | { command: "profile"; targetUserId: string | null; sub?: string }
   | { command: "privacy"; arg: string }
+  | { command: "chibi"; args: string }
   | { command: "giveaway"; args: string }
   | { command: "codex"; query: string }
   | { command: "title"; arg: string }
@@ -5317,6 +5381,10 @@ export function parsePrefixCommand(
     case "privacy":
     case "priv":
       return { command: "privacy", arg: rest.slice(0, 32) };
+    case "chibi":
+    case "chibis":
+    case "plaza":
+      return { command: "chibi", args: rest.slice(0, 64) };
     case "rm":
     case "remind":
     case "reminder":
@@ -5712,6 +5780,19 @@ export async function handlePrefixMessage(
       });
     case "privacy":
       return handlePrivacyCommand(db, userId, parsed.arg, options.now);
+    case "chibi":
+      return handleChibiCommand(db, {
+        guildId: options.guildId ?? "global",
+        guildName: options.guildName ?? "Kagera",
+        userId,
+        displayName:
+          options.targetDisplayName ?? options.targetUsername ?? `Collector #${userId.slice(-4)}`,
+        rawArgs: parsed.args,
+        channelId: options.channelId ?? null,
+        isAdmin: options.isAdmin,
+        now: options.now,
+        randomFn: options.randomFn,
+      });
     case "reminders":
       return handleRemindersCommand(db, userId, parsed.target, {
         now: options.now,

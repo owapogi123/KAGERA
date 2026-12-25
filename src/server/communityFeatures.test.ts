@@ -10,10 +10,15 @@ import {
   getItemQty,
 } from "./economyService";
 import {
+  CHIBI_PLAZA_BUTTON_PREFIX,
+  CHIBI_SELECT_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
   PRIVACY_BUTTON_PREFIX,
+  ROAMING_CHIBI_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   USEFRAME_SELECT_PREFIX,
+  handleChibiPlazaButton,
+  handleChibiSelectMenu,
   handleCollectionNavButton,
   handleGiveawayButton,
   handleInventoryTabButton,
@@ -21,11 +26,17 @@ import {
   handlePrefixMessage,
   handlePrivacyButton,
   handleProfileThemeSelectMenu,
+  handleRoamingChibiButton,
   handleSwapButton,
   handleTitleSelectMenu,
   handleUseFrameSelectMenu,
   parsePrefixCommand,
 } from "./discordHandlers";
+import {
+  ROAMING_CHIBI_DURATION_MS,
+  expireStaleRoamingSpawnsTx,
+  listActivePlazaMembers,
+} from "./chibiPlazaService";
 import { addWishlistTx } from "./economyService";
 import {
   DROP_PARTY_COST_GOLD,
@@ -893,6 +904,125 @@ test("Player Privacy System (kprivate): toggles, @user blocks, granular kui mask
   assert.equal(setAllPub.ok, true);
   const restoredInv = await handlePrefixMessage(db, viewer, `kinv <@${owner}>`, { now });
   assert.match(restoredInv?.embed.toJSON().description ?? "", /88,888/);
+
+  db.close();
+});
+
+test("Live Chibi Plaza (kchibi) & Roaming Chibis: animated GIF stage, emotes, switcher, Gold + Bond XP rewards & expiry", async () => {
+  const db = openKageraDatabase(":memory:");
+  const guildId = "guild_chibi_1";
+  const u1 = "777777777777777771";
+  const u2 = "777777777777777772";
+  const now = 1_767_900_000_000;
+
+  ensureUserExists(db, u1, now);
+  ensureUserExists(db, u2, now);
+  seedCard(db, u1, "gjc01", "gojo", 4, 5, now);
+
+  // 1. Join plaza as Gojo with speech bubble -> renders valid animated GIF89a!
+  const joined = await handlePrefixMessage(db, u1, "kchibi gojo", {
+    guildId,
+    guildName: "Kagera",
+    targetDisplayName: "Choso",
+    now,
+  });
+  assert.ok(joined?.attachment);
+  assert.equal(joined.attachment.buffer.subarray(0, 6).toString("ascii"), "GIF89a");
+  assert.equal(joined.isPlazaStage, true);
+  assert.equal(listActivePlazaMembers(db, guildId, now).length, 1);
+
+  const said = await handlePrefixMessage(db, u1, "kchibi say Drop time!", {
+    guildId,
+    guildName: "Kagera",
+    targetDisplayName: "Choso",
+    now: now + 1000,
+  });
+  assert.ok(said?.attachment);
+  assert.match(said.embed.toJSON().description ?? "", /Drop time!/);
+
+  // 2. Second player clicks Heart emote button & opens Switch Chibi select menu
+  const heartBtn = joined.buttonRows![0].find((b) => b.customId === `${CHIBI_PLAZA_BUTTON_PREFIX}:${guildId}:heart`)!;
+  const u2Heart = await handleChibiPlazaButton(db, {
+    clickingUserId: u2,
+    displayName: "Miyako",
+    guildName: "Kagera",
+    customId: heartBtn.customId,
+    now: now + 2000,
+  });
+  assert.equal(u2Heart.ok, true);
+  assert.equal(listActivePlazaMembers(db, guildId, now + 2000).length, 2);
+
+  const switchBtn = joined.buttonRows![1].find((b) => b.customId === `${CHIBI_PLAZA_BUTTON_PREFIX}:${guildId}:switch`)!;
+  const picker = await handleChibiPlazaButton(db, {
+    clickingUserId: u2,
+    displayName: "Miyako",
+    guildName: "Kagera",
+    customId: switchBtn.customId,
+    now: now + 3000,
+  });
+  assert.equal(picker.ok, true);
+  assert.ok(picker.openPickerReply?.selectMenu?.customId.startsWith(`${CHIBI_SELECT_PREFIX}:`));
+
+  const switched = await handleChibiSelectMenu(db, {
+    clickingUserId: u2,
+    displayName: "Miyako",
+    guildName: "Kagera",
+    customId: picker.openPickerReply!.selectMenu!.customId,
+    selectedChibiId: "jinx",
+    now: now + 4000,
+  });
+  assert.equal(switched.ok, true);
+  assert.ok(switched.updatedStageReply?.attachment);
+  const u2Rec = listActivePlazaMembers(db, guildId, now + 4000).find((m) => m.userId === u2);
+  assert.equal(u2Rec?.chibiId, "jinx");
+
+  // 3. Roaming Chibi encounter: admin summons Gojo -> non-admin blocked, admin succeeds!
+  const nonAdminRoam = await handlePrefixMessage(db, u2, "kchibi roam gojo", {
+    guildId,
+    channelId: "ch_general",
+    isAdmin: false,
+    now: now + 5000,
+  });
+  assert.equal(nonAdminRoam?.ephemeral, true);
+
+  const roamSpawn = await handlePrefixMessage(db, u1, "kchibi roam gojo", {
+    guildId,
+    channelId: "ch_general",
+    isAdmin: true,
+    now: now + 5000,
+  });
+  assert.ok(roamSpawn?.roamingSpawnId);
+  assert.ok(roamSpawn.attachment);
+  assert.equal(roamSpawn.attachment.buffer.subarray(0, 6).toString("ascii"), "GIF89a");
+
+  // u1 (who owns Gojo card gjc01) clicks Headpat -> earns real Gold + 15 Bond XP!
+  const patBtn = roamSpawn.buttons!.find((b) => b.customId === `${ROAMING_CHIBI_BUTTON_PREFIX}:${roamSpawn.roamingSpawnId}:pat`)!;
+  const goldBefore = getItemQty(db, u1, "gold");
+  const patRes = handleRoamingChibiButton(db, u1, patBtn.customId, now + 6000, () => 0.5);
+  assert.equal(patRes.ok, true);
+  assert.ok(getItemQty(db, u1, "gold") > goldBefore);
+  assert.match(patRes.ephemeralMessage, /\+15 Bond XP.*gjc01/);
+
+  // Same user cannot double-claim the same roaming visit
+  const dupPat = handleRoamingChibiButton(db, u1, patBtn.customId, now + 7000);
+  assert.equal(dupPat.ok, false);
+
+  // Expiry cleanly marks roaming chibi departed
+  const expired = expireStaleRoamingSpawnsTx(db, now + 5000 + ROAMING_CHIBI_DURATION_MS + 1000);
+  assert.equal(expired.length, 1);
+  assert.equal(expired[0].status, "departed");
+
+  // Leave plaza removes member cleanly
+  const leaveBtn = joined.buttonRows![1].find((b) => b.customId === `${CHIBI_PLAZA_BUTTON_PREFIX}:${guildId}:leave`)!;
+  const leftRes = await handleChibiPlazaButton(db, {
+    clickingUserId: u2,
+    displayName: "Miyako",
+    guildName: "Kagera",
+    customId: leaveBtn.customId,
+    now: now + 8000,
+  });
+  assert.equal(leftRes.ok, true);
+  assert.equal(listActivePlazaMembers(db, guildId, now + 8000).length, 1);
 
   db.close();
 });

@@ -492,6 +492,51 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS chibi_plaza_state (
+      guild_id TEXT PRIMARY KEY,
+      channel_id TEXT,
+      message_id TEXT,
+      roam_enabled INTEGER NOT NULL DEFAULT 1 CHECK (roam_enabled IN (0, 1)),
+      last_roam_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS chibi_plaza_members (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      chibi_id TEXT NOT NULL,
+      emote TEXT NOT NULL DEFAULT 'idle',
+      speech TEXT,
+      pos_x REAL NOT NULL DEFAULT 0.5,
+      pos_y REAL NOT NULL DEFAULT 0.72,
+      facing INTEGER NOT NULL DEFAULT 1,
+      pats_received INTEGER NOT NULL DEFAULT 0 CHECK (pats_received >= 0),
+      joined_at INTEGER NOT NULL,
+      last_active_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS roaming_chibi_spawns (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT,
+      chibi_id TEXT NOT NULL,
+      mood TEXT NOT NULL DEFAULT 'playful',
+      quote TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'departed')),
+      pats_count INTEGER NOT NULL DEFAULT 0 CHECK (pats_count >= 0),
+      snacks_count INTEGER NOT NULL DEFAULT 0 CHECK (snacks_count >= 0),
+      hi_count INTEGER NOT NULL DEFAULT 0 CHECK (hi_count >= 0),
+      interactors_json TEXT NOT NULL DEFAULT '[]',
+      spawned_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chibi_members_guild_active ON chibi_plaza_members(guild_id, last_active_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_roaming_chibi_guild_status ON roaming_chibi_spawns(guild_id, status, expires_at ASC);
+
     CREATE INDEX IF NOT EXISTS idx_guild_memberships_guild ON guild_memberships(guild_id, is_in_guild);
     CREATE INDEX IF NOT EXISTS idx_member_telemetry_joined ON member_telemetry(joined_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
