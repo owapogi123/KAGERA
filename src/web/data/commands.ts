@@ -830,17 +830,6 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     exampleToken: "levels",
   },
   {
-    id: "chibi",
-    name: "Live Chibi Plaza & Roaming Chibis",
-    category: "social",
-    primaryToken: "chibi",
-    aliases: ["plaza", "chibis"],
-    args: "[join|switch|say|leave|roam]",
-    slash: "/chibi",
-    summary: "Stroll on the live animated #chibi-plaza veranda as an anime chibi, switch characters, send speech bubbles, and greet roaming chibis across channels.",
-    exampleToken: "chibi jinx",
-  },
-  {
     id: "help",
     name: "Command Help",
     category: "utility",

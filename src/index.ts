@@ -65,18 +65,6 @@ import {
   getUserPrivacySettings,
 } from "./server/codexProfileService";
 import {
-  ROAMING_CHIBI_MAX_INTERVAL_MS,
-  ROAMING_CHIBI_MIN_INTERVAL_MS,
-  advancePlazaStrollPositionsTx,
-  createRoamingChibiSpawnTx,
-  expireStaleRoamingSpawnsTx,
-  getActiveRoamingSpawnForGuild,
-  getChibiPlazaState,
-  listActivePlazaMembers,
-  setRoamingSpawnMessageRef,
-  upsertChibiPlazaState,
-} from "./server/chibiPlazaService";
-import {
   QUEST_CLAIM_BUTTON_PREFIX,
   handleAlbumCommand,
   handleBannerCommand,
@@ -122,8 +110,6 @@ import {
   BLACK_MARKET_BUTTON_PREFIX,
   BOUNTY_CLAIM_BUTTON_PREFIX,
   BURN_BUTTON_PREFIX,
-  CHIBI_PLAZA_BUTTON_PREFIX,
-  CHIBI_SELECT_PREFIX,
   CLAIM_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
@@ -152,7 +138,6 @@ import {
   RAID_ACTION_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
-  ROAMING_CHIBI_BUTTON_PREFIX,
   type ReminderTarget,
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
@@ -176,9 +161,7 @@ import {
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildGiveawayReply,
-  buildChibiPlazaStageReply,
   buildReplyComponents,
-  buildRoamingChibiReply,
   buildSettledGiveawayEmbed,
   getEffectiveUserPrefix,
   handleAlbumAutoFillButton,
@@ -199,9 +182,6 @@ import {
   handleBurnCommand,
   handleBuyCommand,
   handleCharInfoCommand,
-  handleChibiCommand,
-  handleChibiPlazaButton,
-  handleChibiSelectMenu,
   handleClaimButton,
   handleClanActionButton,
   handleClanCommand,
@@ -262,7 +242,6 @@ import {
   handleReminderButton,
   handleRemindersCommand,
   handleResolveDropContest,
-  handleRoamingChibiButton,
   handleSellCommand,
   handleShopCommand,
   handleShopTabButton,
@@ -642,52 +621,6 @@ async function registerSlashCommands(
   }
 }
 
-// Tracks most recently active human chat channel per guild for natural roaming chibi visits
-const ROAMING_EXCLUDED_CHANNEL_SLUGS = new Set([
-  "rules",
-  "rules-and-info",
-  "announcements",
-  "announcement",
-  "updates",
-  "welcome",
-  "arrivals",
-  "upcoming-cards",
-  "bot-logs",
-  "invite-logs",
-  "invite-tracker",
-  "suggestions",
-  "giveaway",
-  "giveaways",
-  "chibi-plaza",
-]);
-const lastActiveRoamChannelByGuild = new Map<string, { channelId: string; at: number }>();
-const nextRoamIntervalByGuild = new Map<string, number>();
-const lastPlazaAutoStrollByGuild = new Map<string, number>();
-
-async function refreshTrackedChibiPlazaMessage(
-  client: Client,
-  db: ReturnType<typeof getSharedKageraDatabase>,
-  guildId: string,
-  stageReply: DiscordCommandReply
-): Promise<void> {
-  const state = getChibiPlazaState(db, guildId);
-  if (!state.channelId || !state.messageId) return;
-  try {
-    const ch = await client.channels.fetch(state.channelId).catch(() => null);
-    if (!ch || !ch.isTextBased() || !("messages" in ch)) return;
-    const msg = await ch.messages.fetch(state.messageId).catch(() => null);
-    if (!msg || !msg.editable) return;
-    await msg.edit({
-      embeds: [stageReply.embed],
-      files: stageReply.attachment ? [toDiscordAttachment(stageReply.attachment)] : [],
-      attachments: [],
-      components: buildReplyComponents(stageReply),
-    });
-  } catch {
-    // Non-fatal if original stage message was deleted
-  }
-}
-
 async function handleInteraction(interaction: Interaction): Promise<void> {
   const db = getSharedKageraDatabase();
 
@@ -730,42 +663,6 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (interaction.isStringSelectMenu()) {
-    if (interaction.customId.startsWith(`${CHIBI_SELECT_PREFIX}:`)) {
-      const selectedChibiId = interaction.values[0] ?? "";
-      await interaction.deferUpdate();
-      const memberObj = interaction.inGuild()
-        ? interaction.guild?.members.cache.get(interaction.user.id)
-        : undefined;
-      const result = await handleChibiSelectMenu(db, {
-        clickingUserId: interaction.user.id,
-        displayName:
-          memberObj?.displayName ?? interaction.user.displayName ?? interaction.user.username,
-        guildName: interaction.guild?.name ?? "Kagera",
-        customId: interaction.customId,
-        selectedChibiId,
-      });
-      if (!result.ok || !result.embed) {
-        await interaction.followUp({
-          content: result.ephemeralMessage ?? "Could not switch chibi.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      await interaction.editReply({
-        embeds: [result.embed],
-        components: [],
-      });
-      if (result.guildId && result.updatedStageReply) {
-        void refreshTrackedChibiPlazaMessage(
-          interaction.client,
-          db,
-          result.guildId,
-          result.updatedStageReply
-        );
-      }
-      return;
-    }
-
     if (interaction.customId.startsWith(`${DUEL_CARD_SELECT_PREFIX}:`)) {
       const selectedCardCode = interaction.values[0] ?? "";
       await interaction.deferUpdate();
@@ -1620,90 +1517,6 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
-    if (interaction.customId.startsWith(`${CHIBI_PLAZA_BUTTON_PREFIX}:`)) {
-      const parts = interaction.customId.split(":");
-      const action = parts[2] ?? "";
-      const memberObj = interaction.inGuild()
-        ? interaction.guild?.members.cache.get(interaction.user.id)
-        : undefined;
-      const displayName =
-        memberObj?.displayName ?? interaction.user.displayName ?? interaction.user.username;
-
-      if (action === "switch") {
-        const pickerResult = await handleChibiPlazaButton(db, {
-          clickingUserId: interaction.user.id,
-          displayName,
-          guildName: interaction.guild?.name ?? "Kagera",
-          customId: interaction.customId,
-        });
-        if (!pickerResult.ok || !pickerResult.openPickerReply) {
-          await interaction.reply({
-            content: pickerResult.ephemeralMessage ?? "Unable to open chibi picker.",
-            flags: MessageFlags.Ephemeral,
-          });
-          return;
-        }
-        await interaction.reply({
-          embeds: [pickerResult.openPickerReply.embed],
-          components: buildReplyComponents(pickerResult.openPickerReply),
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      await interaction.deferUpdate();
-      const result = await handleChibiPlazaButton(db, {
-        clickingUserId: interaction.user.id,
-        displayName,
-        guildName: interaction.guild?.name ?? "Kagera",
-        customId: interaction.customId,
-      });
-      if (!result.ok || !result.reply) {
-        await interaction.followUp({
-          content: result.ephemeralMessage ?? "Unable to update Chibi Plaza.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      await interaction.editReply({
-        embeds: [result.reply.embed],
-        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
-        attachments: [],
-        components: buildReplyComponents(result.reply),
-      });
-      if (interaction.guildId && interaction.message) {
-        upsertChibiPlazaState(db, interaction.guildId, {
-          channelId: interaction.channelId,
-          messageId: interaction.message.id,
-        });
-      }
-      return;
-    }
-
-    if (interaction.customId.startsWith(`${ROAMING_CHIBI_BUTTON_PREFIX}:`)) {
-      const result = handleRoamingChibiButton(db, interaction.user.id, interaction.customId);
-      if (!result.ok) {
-        await interaction.reply({
-          content: result.ephemeralMessage,
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      await interaction.reply({
-        content: result.ephemeralMessage,
-        flags: MessageFlags.Ephemeral,
-      });
-      if (result.updatedEmbed && result.updatedButtons) {
-        await interaction.message
-          .edit({
-            embeds: [result.updatedEmbed],
-            components: [buildDiscordActionRow(result.updatedButtons)],
-          })
-          .catch(() => {});
-      }
-      return;
-    }
-
     if (interaction.customId.startsWith(`${RAID_ACTION_BUTTON_PREFIX}:`)) {
       await interaction.deferUpdate();
       const result = await handleRaidActionButton(db, interaction.user.id, interaction.customId);
@@ -2302,59 +2115,6 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
-    return;
-  }
-
-  if (cmd === "chibi") {
-    const action = interaction.options.getString("action") ?? "";
-    const character = interaction.options.getString("character") ?? "";
-    const say = interaction.options.getString("say") ?? "";
-    const rawArgs = say
-      ? `say ${say}`
-      : [action === "view" ? "" : action, character].filter(Boolean).join(" ");
-    const isAdmin = Boolean(
-      interaction.inGuild() &&
-        (interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
-          interaction.memberPermissions?.has(PermissionFlagsBits.Administrator))
-    );
-    const memberObj = interaction.inGuild()
-      ? interaction.guild?.members.cache.get(userId)
-      : undefined;
-    const displayName =
-      memberObj?.displayName ?? interaction.user.displayName ?? interaction.user.username;
-
-    await interaction.deferReply();
-    const reply = await handleChibiCommand(db, {
-      guildId: interaction.guildId ?? "global",
-      guildName: interaction.guild?.name ?? "Kagera",
-      userId,
-      displayName,
-      rawArgs,
-      channelId: interaction.channelId,
-      isAdmin,
-    });
-    await interaction.editReply({
-      embeds: [reply.embed],
-      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
-      components: buildReplyComponents(reply),
-    });
-    const sentMsg = await interaction.fetchReply().catch(() => null);
-    if (sentMsg && reply.roamingSpawnId) {
-      setRoamingSpawnMessageRef(db, reply.roamingSpawnId, sentMsg.id);
-    } else if (sentMsg && reply.isPlazaStage && interaction.guildId) {
-      const chName =
-        interaction.channel && "name" in interaction.channel && typeof interaction.channel.name === "string"
-          ? normalizeChannelSlug(interaction.channel.name)
-          : "";
-      if (chName === "chibi-plaza") {
-        upsertChibiPlazaState(db, interaction.guildId, {
-          channelId: sentMsg.channelId,
-          messageId: sentMsg.id,
-        });
-      } else {
-        void refreshTrackedChibiPlazaMessage(interaction.client, db, interaction.guildId, reply);
-      }
-    }
     return;
   }
 
@@ -3627,18 +3387,9 @@ async function handleMessageCreate(message: Message): Promise<void> {
 
   const db = getSharedKageraDatabase();
 
-  // Track active human chatters per channel (last 15 min) for `krain` & natural roaming chibis
+  // Track active human chatters per channel (last 15 min) for `krain`
   if (message.inGuild()) {
     recordChannelChatActivity(message.channelId, message.author.id);
-    if (
-      message.channel.type === ChannelType.GuildText &&
-      !ROAMING_EXCLUDED_CHANNEL_SLUGS.has(normalizeChannelSlug(message.channel.name))
-    ) {
-      lastActiveRoamChannelByGuild.set(message.guildId, {
-        channelId: message.channelId,
-        at: Date.now(),
-      });
-    }
   }
 
   // Award Chat XP for active guild messages (60s anti-spam cooldown per member)
@@ -3774,7 +3525,6 @@ async function handleMessageCreate(message: Message): Promise<void> {
       parsed.command === "rank" ||
       parsed.command === "levels" ||
       parsed.command === "duel" ||
-      parsed.command === "chibi" ||
       parsed.command === "legacy" ||
       parsed.command === "sign" ||
       parsed.command === "wanted") &&
@@ -3810,7 +3560,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     const mentioned = message.mentions.users.first();
     const albumOwner = mentioned ?? message.author;
     targetDisplayName = albumOwner.displayName ?? albumOwner.username;
-  } else if (parsed.command === "duel" || parsed.command === "chibi") {
+  } else if (parsed.command === "duel") {
     targetDisplayName =
       message.member?.displayName ?? message.author.displayName ?? message.author.username;
     targetUsername = message.author.username;
@@ -3875,23 +3625,6 @@ async function handleMessageCreate(message: Message): Promise<void> {
   if (reply.giveawayId && !reply.ephemeral) {
     setGiveawayMessageRef(db, reply.giveawayId, sent.channelId, sent.id);
   }
-  if (reply.roamingSpawnId && !reply.ephemeral) {
-    setRoamingSpawnMessageRef(db, reply.roamingSpawnId, sent.id);
-  }
-  if (reply.isPlazaStage && !reply.ephemeral && message.guildId) {
-    const chSlug =
-      message.channel.type === ChannelType.GuildText
-        ? normalizeChannelSlug(message.channel.name)
-        : "";
-    if (chSlug === "chibi-plaza") {
-      upsertChibiPlazaState(db, message.guildId, {
-        channelId: sent.channelId,
-        messageId: sent.id,
-      });
-    } else {
-      void refreshTrackedChibiPlazaMessage(message.client, db, message.guildId, reply);
-    }
-  }
 }
 
 async function main(): Promise<void> {
@@ -3920,8 +3653,6 @@ async function main(): Promise<void> {
 
   let reminderTimer: NodeJS.Timeout | null = null;
   let voiceXpTimer: NodeJS.Timeout | null = null;
-  let chibiRoamTimer: NodeJS.Timeout | null = null;
-  let chibiBootTimeout: NodeJS.Timeout | null = null;
   let backupTimer: NodeJS.Timeout | null = null;
   let initialBackupTimeout: NodeJS.Timeout | null = null;
   let testerMidnightTimeout: NodeJS.Timeout | null = null;
@@ -4020,7 +3751,6 @@ async function main(): Promise<void> {
   };
   let pollingReminders = false;
   let pollingVoiceXp = false;
-  let pollingChibiRoam = false;
   let runningBackup = false;
 
   const createBotClient = (includeGuildMembersIntent: boolean): Client => {
@@ -4408,148 +4138,6 @@ async function main(): Promise<void> {
       } catch (err) {
         console.error("[KAGERA Weekly Events] Startup settlement error:", err);
       }
-      const ensureChibiPlazaStagesOnBoot = async () => {
-        for (const guild of readyClient.guilds.cache.values()) {
-          try {
-            const plazaCh = guild.channels.cache.find(
-              (c) =>
-                c.type === ChannelType.GuildText &&
-                normalizeChannelSlug(c.name) === "chibi-plaza"
-            );
-            if (!plazaCh || !plazaCh.isTextBased() || !("send" in plazaCh)) continue;
-
-            const state = getChibiPlazaState(db, guild.id);
-            let existingOk = false;
-            if (state.channelId === plazaCh.id && state.messageId) {
-              const existingMsg = await plazaCh.messages.fetch(state.messageId).catch(() => null);
-              if (existingMsg && existingMsg.editable) {
-                existingOk = true;
-              }
-            }
-            if (!existingOk) {
-              const stageReply = await buildChibiPlazaStageReply(db, {
-                guildId: guild.id,
-                guildName: guild.name,
-              });
-              const sentStage = await plazaCh.send({
-                embeds: [stageReply.embed],
-                files: stageReply.attachment ? [toDiscordAttachment(stageReply.attachment)] : [],
-                components: buildReplyComponents(stageReply),
-              });
-              upsertChibiPlazaState(db, guild.id, {
-                channelId: plazaCh.id,
-                messageId: sentStage.id,
-              });
-              console.log(`[KAGERA Chibi Plaza] Live animated stage seeded in #${plazaCh.name} (${guild.name}).`);
-            }
-          } catch (err) {
-            console.warn(`[KAGERA Chibi Plaza] Boot check failed for ${guild.name}:`, err);
-          }
-        }
-      };
-
-      const dispatchChibiRoamingAndStroll = async () => {
-        if (pollingChibiRoam) return;
-        pollingChibiRoam = true;
-        try {
-          const now = Date.now();
-          // 1. Depart any expired roaming chibis cleanly
-          const departed = expireStaleRoamingSpawnsTx(db, now);
-          for (const spawn of departed) {
-            if (!spawn.messageId) continue;
-            try {
-              const ch = await readyClient.channels.fetch(spawn.channelId).catch(() => null);
-              if (!ch || !ch.isTextBased() || !("messages" in ch)) continue;
-              const msg = await ch.messages.fetch(spawn.messageId).catch(() => null);
-              if (!msg || !msg.editable) continue;
-              const byeReply = await buildRoamingChibiReply(spawn, { includeGif: false });
-              await msg.edit({
-                embeds: [byeReply.embed],
-                components: buildReplyComponents(byeReply),
-              });
-            } catch {
-              // Message may have been deleted
-            }
-          }
-
-          // 2. Spawn natural roaming chibis into active servers (25–40 min cooldown, only when recently active)
-          for (const guild of readyClient.guilds.cache.values()) {
-            const state = getChibiPlazaState(db, guild.id);
-            if (!state.roamEnabled) continue;
-
-            const recent = lastActiveRoamChannelByGuild.get(guild.id);
-            const hasRecentActivity = Boolean(recent && now - recent.at <= 45 * 60_000);
-            if (hasRecentActivity && recent) {
-              let intervalMs = nextRoamIntervalByGuild.get(guild.id);
-              if (!intervalMs) {
-                intervalMs =
-                  ROAMING_CHIBI_MIN_INTERVAL_MS +
-                  Math.floor(Math.random() * (ROAMING_CHIBI_MAX_INTERVAL_MS - ROAMING_CHIBI_MIN_INTERVAL_MS));
-                nextRoamIntervalByGuild.set(guild.id, intervalMs);
-              }
-              const activeSpawn = getActiveRoamingSpawnForGuild(db, guild.id, now);
-              if (!activeSpawn && now - state.lastRoamAt >= intervalMs) {
-                const targetCh = await readyClient.channels.fetch(recent.channelId).catch(() => null);
-                if (targetCh && targetCh.isTextBased() && "send" in targetCh) {
-                  const spawn = createRoamingChibiSpawnTx(db, {
-                    guildId: guild.id,
-                    channelId: targetCh.id,
-                    now,
-                  });
-                  const roamReply = await buildRoamingChibiReply(spawn);
-                  const sent = await targetCh
-                    .send({
-                      embeds: [roamReply.embed],
-                      files: roamReply.attachment ? [toDiscordAttachment(roamReply.attachment)] : [],
-                      components: buildReplyComponents(roamReply),
-                    })
-                    .catch(() => null);
-                  if (sent) {
-                    setRoamingSpawnMessageRef(db, spawn.id, sent.id);
-                  }
-                  // Pick a fresh natural randomized interval for the next visit
-                  nextRoamIntervalByGuild.set(
-                    guild.id,
-                    ROAMING_CHIBI_MIN_INTERVAL_MS +
-                      Math.floor(Math.random() * (ROAMING_CHIBI_MAX_INTERVAL_MS - ROAMING_CHIBI_MIN_INTERVAL_MS))
-                  );
-                }
-              }
-            }
-
-            // 3. Gentle stroll animation refresh on #chibi-plaza every ~8 min if residents are active
-            const lastStroll = lastPlazaAutoStrollByGuild.get(guild.id) ?? 0;
-            if (state.channelId && state.messageId && now - lastStroll >= 8 * 60_000) {
-              const activeMembers = listActivePlazaMembers(db, guild.id, now);
-              const recentlyInteracted = activeMembers.some((m) => now - m.lastActiveAt <= 25 * 60_000);
-              if (activeMembers.length > 0 && recentlyInteracted) {
-                lastPlazaAutoStrollByGuild.set(guild.id, now);
-                advancePlazaStrollPositionsTx(db, guild.id, now);
-                const refreshed = await buildChibiPlazaStageReply(db, {
-                  guildId: guild.id,
-                  guildName: guild.name,
-                  now,
-                });
-                await refreshTrackedChibiPlazaMessage(readyClient, db, guild.id, refreshed);
-              }
-            }
-          }
-        } catch (err) {
-          console.error("[KAGERA Chibi Roam] Tick error:", err);
-        } finally {
-          pollingChibiRoam = false;
-        }
-      };
-
-      chibiBootTimeout = setTimeout(() => {
-        void ensureChibiPlazaStagesOnBoot();
-      }, 6_000);
-      chibiBootTimeout.unref();
-
-      chibiRoamTimer = setInterval(() => {
-        void dispatchChibiRoamingAndStroll();
-      }, 60_000);
-
       initialBackupTimeout = setTimeout(() => {
         void dispatchScheduledBackup(false);
       }, 60_000);
@@ -4631,14 +4219,6 @@ async function main(): Promise<void> {
     if (voiceXpTimer) {
       clearInterval(voiceXpTimer);
       voiceXpTimer = null;
-    }
-    if (chibiRoamTimer) {
-      clearInterval(chibiRoamTimer);
-      chibiRoamTimer = null;
-    }
-    if (chibiBootTimeout) {
-      clearTimeout(chibiBootTimeout);
-      chibiBootTimeout = null;
     }
     if (backupTimer) {
       clearInterval(backupTimer);
