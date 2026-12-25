@@ -3,6 +3,7 @@ import { EVENT_BANNERS, PITY_SOFT_START, getEventBannerById } from "../web/data/
 import { CHARACTERS, getCharacterById } from "../web/data/characters";
 import { ITEM_CATALOG_MAP, type ItemSlug } from "../web/engine/economy";
 import type { KageraDatabase } from "./db";
+import { getUserPrivacySettings } from "./codexProfileService";
 import {
   EconomyError,
   getCharacterWishlistCountFromDb,
@@ -237,6 +238,18 @@ export async function handleAlbumCommand(
   const now = options.now ?? Date.now();
   const action = options.action ?? "view";
   const targetUserId = action === "view" && options.targetUserId ? options.targetUserId : invokerUserId;
+  const isSelf = targetUserId === invokerUserId;
+  const privacy = getUserPrivacySettings(db, targetUserId);
+
+  if (!isSelf && privacy.hideAlbum) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(COLOR_CRIMSON)
+        .setTitle("🔒 Private Album")
+        .setDescription(`<@${targetUserId}> has set their **Showcase Album** to private.`),
+    };
+  }
 
   let statusNote = "";
   try {
@@ -323,7 +336,12 @@ export async function handleAlbumCommand(
         .join("\n\n")
     )
     .setImage(`attachment://${filename}`)
-    .setFooter({ text: "KAGERA COLLECTOR BINDER · Flex in #flex!" });
+    .setFooter({
+      text:
+        isSelf && privacy.hideAlbum
+          ? "🔒 Private · Others can't view your album"
+          : "KAGERA COLLECTOR BINDER · Flex in #flex!",
+    });
 
   const buttons =
     targetUserId === invokerUserId && fullState.cards.length > 0
@@ -338,6 +356,7 @@ export async function handleAlbumCommand(
       : undefined;
 
   return {
+    ephemeral: isSelf && action === "view" && privacy.hideAlbum,
     embed,
     attachment: { buffer: pngBuffer, filename },
     buttons,

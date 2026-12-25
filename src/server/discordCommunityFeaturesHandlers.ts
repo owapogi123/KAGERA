@@ -39,20 +39,26 @@ import {
 import {
   MAX_PROFILE_BIO_LENGTH,
   PROFILE_THEMES,
+  type PrivacyCategory,
+  type UserPrivacySettings,
   buyOrEquipProfileThemeTx,
   claimCompletedCodexSeriesTx,
   claimTesterChristmasGiftTx,
   equipUserTitleTx,
   getUserCodexOverview,
   getUserCodexSeriesDetail,
+  getUserPrivacySettings,
   getUserProfileCustomization,
+  setAllUserPrivacyTx,
   setUserProfileBioTx,
   syncAndListUserTitlesTx,
+  toggleUserPrivacyTx,
 } from "./codexProfileService";
 
 export const GIVEAWAY_BUTTON_PREFIX = "kgr_gw";
 export const CODEX_CLAIM_BUTTON_PREFIX = "kgr_cdx";
 export const SWAP_BUTTON_PREFIX = "kgr_swap";
+export const PRIVACY_BUTTON_PREFIX = "kgr_priv";
 export const TITLE_SELECT_PREFIX = "kagera_title_select";
 export const THEME_SELECT_PREFIX = "kagera_theme_select";
 
@@ -1024,4 +1030,212 @@ export async function handleSwapButton(
     }
     throw err;
   }
+}
+
+// ===========================================================================
+// 8. PLAYER PRIVACY SETTINGS (`kprivate` / `kprivacy` / `/privacy`)
+// ===========================================================================
+
+const PRIVACY_CATEGORY_META: ReadonlyArray<{
+  key: PrivacyCategory;
+  label: string;
+  shortLabel: string;
+  hint: string;
+  getFlag: (s: UserPrivacySettings) => boolean;
+}> = [
+  {
+    key: "inventory",
+    label: "Inventory",
+    shortLabel: "Inventory",
+    hint: "`kinv` & wallet stats",
+    getFlag: (s) => s.hideInventory,
+  },
+  {
+    key: "collection",
+    label: "Collection",
+    shortLabel: "Collection",
+    hint: "`kc` card vault",
+    getFlag: (s) => s.hideCollection,
+  },
+  {
+    key: "profile",
+    label: "Profile & Rank",
+    shortLabel: "Profile",
+    hint: "`kui`, `kprofile`, `krank`",
+    getFlag: (s) => s.hideProfile,
+  },
+  {
+    key: "wishlist",
+    label: "Wishlist",
+    shortLabel: "Wishlist",
+    hint: "`kwl` characters",
+    getFlag: (s) => s.hideWishlist,
+  },
+  {
+    key: "album",
+    label: "Showcase Album",
+    shortLabel: "Album",
+    hint: "`kalbum` 3×3 binder",
+    getFlag: (s) => s.hideAlbum,
+  },
+  {
+    key: "leaderboard",
+    label: "Leaderboard",
+    shortLabel: "Leaderboard",
+    hint: "Anonymous on `klb` & `klevels`",
+    getFlag: (s) => s.hideLeaderboard,
+  },
+];
+
+function parsePrivacyCategoryArg(
+  raw: string
+): PrivacyCategory | "all_private" | "all_public" | null {
+  const q = raw.trim().toLowerCase();
+  if (!q || q === "view" || q === "status") return null;
+  if (q === "all" || q === "on" || q === "lock" || q === "private" || q === "all_private") {
+    return "all_private";
+  }
+  if (q === "off" || q === "none" || q === "public" || q === "unlock" || q === "all_public") {
+    return "all_public";
+  }
+  if (q === "inv" || q === "inventory" || q === "bag" || q === "wallet" || q === "bal") {
+    return "inventory";
+  }
+  if (q === "col" || q === "coll" || q === "collection" || q === "cards" || q === "vault" || q === "c") {
+    return "collection";
+  }
+  if (q === "prof" || q === "profile" || q === "ui" || q === "userinfo" || q === "rank" || q === "level") {
+    return "profile";
+  }
+  if (q === "wl" || q === "wish" || q === "wishlist") {
+    return "wishlist";
+  }
+  if (q === "alb" || q === "album" || q === "binder") {
+    return "album";
+  }
+  if (q === "lb" || q === "top" || q === "leaderboard" || q === "ranks") {
+    return "leaderboard";
+  }
+  return null;
+}
+
+function buildPrivacyPanelReply(
+  userId: string,
+  settings: UserPrivacySettings,
+  statusNote?: string
+): DiscordCommandReply {
+  const privateCount = PRIVACY_CATEGORY_META.filter((m) => m.getFlag(settings)).length;
+  const allPrivate = privateCount === PRIVACY_CATEGORY_META.length;
+  const allPublic = privateCount === 0;
+
+  const lines = PRIVACY_CATEGORY_META.map((m) => {
+    const isPriv = m.getFlag(settings);
+    const icon = isPriv ? "🔒" : "🔓";
+    const state = isPriv ? "**Private**" : "Public";
+    return `${icon} **${m.label}** — ${state} · ${m.hint}`;
+  });
+
+  const makeToggleBtn = (cat: PrivacyCategory): DiscordButtonSpec => {
+    const meta = PRIVACY_CATEGORY_META.find((m) => m.key === cat)!;
+    const isPriv = meta.getFlag(settings);
+    return {
+      customId: `${PRIVACY_BUTTON_PREFIX}:${userId}:${cat}`,
+      label: `${isPriv ? "🔒" : "🔓"} ${meta.shortLabel}`,
+      disabled: false,
+      style: isPriv ? "primary" : "secondary",
+    };
+  };
+
+  const row1: DiscordButtonSpec[] = [
+    makeToggleBtn("inventory"),
+    makeToggleBtn("collection"),
+    makeToggleBtn("profile"),
+    makeToggleBtn("wishlist"),
+  ];
+  const row2: DiscordButtonSpec[] = [
+    makeToggleBtn("album"),
+    makeToggleBtn("leaderboard"),
+    {
+      customId: `${PRIVACY_BUTTON_PREFIX}:${userId}:all_private`,
+      label: "Private All",
+      disabled: allPrivate,
+      style: "danger",
+    },
+    {
+      customId: `${PRIVACY_BUTTON_PREFIX}:${userId}:all_public`,
+      label: "Public All",
+      disabled: allPublic,
+      style: "success",
+    },
+  ];
+
+  const footer = statusNote
+    ? `${statusNote} · ${privateCount}/${PRIVACY_CATEGORY_META.length} Private`
+    : `${privateCount}/${PRIVACY_CATEGORY_META.length} Private · Slash commands auto-hide private views`;
+
+  return {
+    ephemeral: true,
+    embed: new EmbedBuilder()
+      .setColor(privateCount > 0 ? COLOR_PRIMARY : COLOR_MINT)
+      .setTitle("Privacy Settings")
+      .setDescription(lines.join("\n"))
+      .setFooter({ text: footer }),
+    buttonRows: [row1, row2],
+  };
+}
+
+export function handlePrivacyCommand(
+  db: KageraDatabase,
+  userId: string,
+  rawArg: string = "",
+  now: number = Date.now()
+): DiscordCommandReply {
+  const parsed = parsePrivacyCategoryArg(rawArg);
+  if (parsed === "all_private") {
+    const settings = setAllUserPrivacyTx(db, userId, true, now);
+    return buildPrivacyPanelReply(userId, settings, "All categories set to Private");
+  }
+  if (parsed === "all_public") {
+    const settings = setAllUserPrivacyTx(db, userId, false, now);
+    return buildPrivacyPanelReply(userId, settings, "All categories set to Public");
+  }
+  if (parsed) {
+    const res = toggleUserPrivacyTx(db, userId, parsed, now);
+    const meta = PRIVACY_CATEGORY_META.find((m) => m.key === parsed)!;
+    return buildPrivacyPanelReply(
+      userId,
+      res.settings,
+      `${meta.label} is now ${res.isNowPrivate ? "Private" : "Public"}`
+    );
+  }
+
+  const settings = getUserPrivacySettings(db, userId);
+  return buildPrivacyPanelReply(userId, settings);
+}
+
+export function handlePrivacyButton(
+  db: KageraDatabase,
+  clickingUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 3 || parts[0] !== PRIVACY_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid privacy toggle button." };
+  }
+  const [, ownerId, rawAction] = parts;
+  if (ownerId !== clickingUserId) {
+    return {
+      ok: false,
+      ephemeralMessage: "Run `kprivate` or `/privacy` to manage your own privacy settings.",
+    };
+  }
+  const parsed = parsePrivacyCategoryArg(rawAction);
+  if (!parsed) {
+    return { ok: false, ephemeralMessage: "Unknown privacy action." };
+  }
+  return {
+    ok: true,
+    reply: handlePrivacyCommand(db, clickingUserId, rawAction, now),
+  };
 }

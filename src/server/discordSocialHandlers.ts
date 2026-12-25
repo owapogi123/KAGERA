@@ -1,5 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { renderFrameTransitionGif, renderSingleCardPng } from "../render";
+import { getHiddenLeaderboardUserIds } from "./codexProfileService";
 import { renderTradeSessionPng, type RenderTradeSessionOptions } from "./tradeSessionRenderer";
 import { getCharacterById } from "../web/data/characters";
 import {
@@ -4073,6 +4074,7 @@ export function handleLeaderboardCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   const entries = getLeaderboard(db, category, { limit: 10, now });
+  const hiddenIds = getHiddenLeaderboardUserIds(db);
   const meta = LEADERBOARD_META[category];
 
   const lines =
@@ -4081,7 +4083,10 @@ export function handleLeaderboardCommand(
       : entries.map((e) => {
           const rankBadge = `\`#${e.rank}\``;
           const youTag = e.userId === userId ? " (You)" : "";
-          return `${rankBadge} ${formatOwner(e.userId)}${youTag} — **${e.summaryText}**`;
+          const nameDisplay = hiddenIds.has(e.userId)
+            ? "*Anonymous Collector*"
+            : formatOwner(e.userId);
+          return `${rankBadge} ${nameDisplay}${youTag} — **${e.summaryText}**`;
         });
 
   const embed = new EmbedBuilder()

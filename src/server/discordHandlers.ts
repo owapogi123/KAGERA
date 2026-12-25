@@ -116,6 +116,7 @@ import { getFrameRelicById } from "../web/engine/frameGacha";
 import {
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
+  PRIVACY_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
@@ -126,6 +127,8 @@ import {
   handleCodexCommand,
   handleGiveawayButton,
   handleGiveawayCommand,
+  handlePrivacyButton,
+  handlePrivacyCommand,
   handleProfileThemeCommand,
   handleProfileThemeSelectMenu,
   handleRainCommand,
@@ -135,7 +138,10 @@ import {
   handleTitleCommand,
   handleTitleSelectMenu,
 } from "./discordCommunityFeaturesHandlers";
-import { getUserProfileCustomization } from "./codexProfileService";
+import {
+  getUserPrivacySettings,
+  getUserProfileCustomization,
+} from "./codexProfileService";
 import { handleInvitesCommand } from "./inviteTrackerService";
 import {
   VALUE_SELECT_PREFIX,
@@ -274,6 +280,7 @@ export {
   GIVE_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
+  PRIVACY_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
@@ -284,6 +291,8 @@ export {
   handleBountyActionButton,
   handleBountyCommand,
   handleLegacyCommand,
+  handlePrivacyButton,
+  handlePrivacyCommand,
   handleSignCommand,
   handleWantedCommand,
   handleCodexClaimButton,
@@ -555,6 +564,12 @@ export const SLASH_COMMANDS = [
         .setDescription("Power filters: s:5, p<20, dupes, framed, morphed, wl, locked, tag:<name>, or character")
         .setRequired(false)
         .setMaxLength(48)
+    )
+    .addUserOption((opt) =>
+      opt
+        .setName("user")
+        .setDescription("Collector to inspect (defaults to yourself; blocked if Private)")
+        .setRequired(false)
     ),
   new SlashCommandBuilder()
     .setName("burn")
@@ -580,6 +595,12 @@ export const SLASH_COMMANDS = [
           { name: "Items & Boosters", value: "items" },
           { name: "Owned Cosmetics", value: "cosmetics" }
         )
+    )
+    .addUserOption((opt) =>
+      opt
+        .setName("user")
+        .setDescription("Collector to inspect (defaults to yourself; blocked if Private)")
+        .setRequired(false)
     ),
   new SlashCommandBuilder()
     .setName("daily")
@@ -614,7 +635,15 @@ export const SLASH_COMMANDS = [
         )
     )
     .addSubcommand((sub) =>
-      sub.setName("list").setDescription("View all characters currently on your wishlist")
+      sub
+        .setName("list")
+        .setDescription("View all characters currently on your wishlist")
+        .addUserOption((opt) =>
+          opt
+            .setName("user")
+            .setDescription("Collector to inspect (defaults to yourself; blocked if Private)")
+            .setRequired(false)
+        )
     ),
   new SlashCommandBuilder()
     .setName("cooldown")
@@ -662,6 +691,26 @@ export const SLASH_COMMANDS = [
         .setName("reset")
         .setDescription("Reset your personal prefix back to the default")
         .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("privacy")
+    .setDescription("Control privacy for your inventory, collection, profile, wishlist, album & leaderboards")
+    .addStringOption((opt) =>
+      opt
+        .setName("action")
+        .setDescription("Optional quick toggle (leave blank to open interactive controls)")
+        .setRequired(false)
+        .addChoices(
+          { name: "Open Privacy Controls", value: "view" },
+          { name: "Toggle Inventory Privacy", value: "inventory" },
+          { name: "Toggle Collection Privacy", value: "collection" },
+          { name: "Toggle Profile & Rank Privacy", value: "profile" },
+          { name: "Toggle Wishlist Privacy", value: "wishlist" },
+          { name: "Toggle Showcase Album Privacy", value: "album" },
+          { name: "Toggle Leaderboard Anonymity", value: "leaderboard" },
+          { name: "Set Everything Private", value: "all_private" },
+          { name: "Set Everything Public", value: "all_public" }
+        )
     ),
   new SlashCommandBuilder()
     .setName("charinfo")
@@ -1577,26 +1626,44 @@ export function buildClaimButtonSpecs(
   });
 }
 
-export function buildInventoryCustomId(userId: string, tab: InventoryTab): string {
-  return `${INVENTORY_TAB_PREFIX}:${userId}:${tab}`;
+export function buildInventoryCustomId(
+  viewerUserId: string,
+  tab: InventoryTab,
+  targetUserId?: string
+): string {
+  if (targetUserId && targetUserId !== viewerUserId) {
+    return `${INVENTORY_TAB_PREFIX}:${viewerUserId}:${targetUserId}:${tab}`;
+  }
+  return `${INVENTORY_TAB_PREFIX}:${viewerUserId}:${tab}`;
 }
 
 export function parseInventoryCustomId(
   customId: string
-): { userId: string; tab: InventoryTab } | null {
+): { userId: string; targetUserId: string; tab: InventoryTab } | null {
   const parts = customId.split(":");
-  if (parts.length !== 3 || parts[0] !== INVENTORY_TAB_PREFIX) return null;
-  const [, userId, tab] = parts;
-  if (!userId || userId.length > 64) return null;
+  if (parts[0] !== INVENTORY_TAB_PREFIX) return null;
+  let userId = "";
+  let targetUserId = "";
+  let tab = "";
+  if (parts.length === 3) {
+    [, userId, tab] = parts;
+    targetUserId = userId;
+  } else if (parts.length === 4) {
+    [, userId, targetUserId, tab] = parts;
+  } else {
+    return null;
+  }
+  if (!userId || userId.length > 64 || !targetUserId || targetUserId.length > 64) return null;
   if (tab !== "wallet" && tab !== "materials" && tab !== "items" && tab !== "cosmetics") {
     return null;
   }
-  return { userId, tab };
+  return { userId, targetUserId, tab };
 }
 
 export function buildInventoryTabButtons(
-  userId: string,
-  activeTab: InventoryTab
+  viewerUserId: string,
+  activeTab: InventoryTab,
+  targetUserId?: string
 ): DiscordButtonSpec[] {
   const tabs: { id: InventoryTab; label: string }[] = [
     { id: "wallet", label: "Wallet" },
@@ -1606,7 +1673,7 @@ export function buildInventoryTabButtons(
   ];
 
   return tabs.map((t) => ({
-    customId: buildInventoryCustomId(userId, t.id),
+    customId: buildInventoryCustomId(viewerUserId, t.id, targetUserId),
     label: t.label,
     disabled: t.id === activeTab,
     style: t.id === activeTab ? "primary" : "secondary",
@@ -2291,14 +2358,18 @@ export async function handleLimitedEventCommand(
 const COLLECTION_PAGE_SIZE = 15;
 
 export function buildCollectionNavCustomId(
-  userId: string,
+  viewerUserId: string,
   page: number,
   sort: CollectionSortMode,
   filter: string,
-  slot: "prev" | "next" | "sort" = "sort"
+  slot: "prev" | "next" | "sort" = "sort",
+  targetUserId?: string
 ): string {
-  const safeFilter = encodeURIComponent(filter.trim().slice(0, 44));
-  return `${COLLECTION_NAV_PREFIX}:${userId}:${slot}:${page}:${sort}:${safeFilter}`;
+  const rawFilter = filter.trim().slice(0, 36);
+  const payload =
+    targetUserId && targetUserId !== viewerUserId ? `@${targetUserId}|${rawFilter}` : rawFilter;
+  const safeFilter = encodeURIComponent(payload).slice(0, 56);
+  return `${COLLECTION_NAV_PREFIX}:${viewerUserId}:${slot}:${page}:${sort}:${safeFilter}`;
 }
 
 function parseCollectionSortToken(raw: string): CollectionSortMode | null {
@@ -2315,20 +2386,43 @@ function parseCollectionSortToken(raw: string): CollectionSortMode | null {
 export function handleCollectionCommand(
   db: KageraDatabase,
   userId: string,
-  options: { sort?: CollectionSortMode; filter?: string; page?: number; now?: number } = {}
+  options: {
+    sort?: CollectionSortMode;
+    filter?: string;
+    page?: number;
+    now?: number;
+    viewerUserId?: string;
+  } = {}
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
+  const viewerUserId = options.viewerUserId ?? userId;
+  const isSelf = viewerUserId === userId;
+  const privacy = getUserPrivacySettings(db, userId);
+
+  if (!isSelf && privacy.hideCollection) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🔒 Private Collection")
+        .setDescription(`${formatOwnerDisplay(userId)} has set their **Collection** to private.`),
+    };
+  }
+
   let sort: CollectionSortMode = options.sort ?? "print";
   const rawFilterInput = (options.filter ?? "").trim();
   const state = getFullState(db, userId, now);
 
   if (state.cards.length === 0) {
     return {
+      ephemeral: isSelf && privacy.hideCollection,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("KAGERA Collection · 0 Cards")
         .setDescription(
-          `${formatOwnerDisplay(userId)}, your vault is currently empty.\nRun \`/drop\` to pull 3 full-art cards or \`/daily\` to claim your daily Gold & Drop Tickets.`
+          isSelf
+            ? `${formatOwnerDisplay(userId)}, your vault is currently empty.\nRun \`/drop\` to pull 3 full-art cards or \`/daily\` to claim your daily Gold & Drop Tickets.`
+            : `${formatOwnerDisplay(userId)}'s vault is currently empty.`
         ),
     };
   }
@@ -2476,6 +2570,7 @@ export function handleCollectionCommand(
 
   if (filteredCards.length === 0) {
     return {
+      ephemeral: isSelf && privacy.hideCollection,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
@@ -2543,12 +2638,13 @@ export function handleCollectionCommand(
         : sort === "effort"
           ? "Highest Effort"
           : "Most Recent";
+  const privSuffix = isSelf && privacy.hideCollection ? " · 🔒 Private" : "";
   const footerNote = dupesFiltered
-    ? `Page ${safePage}/${totalPages} · ${filteredCards.length} cards (${sortLabel}) · Tip: kmb dupes safely melts extra dupes`
-    : `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc s:5, kc p<20, kc dupes, kc framed`;
+    ? `Page ${safePage}/${totalPages} · ${filteredCards.length} cards (${sortLabel}) · Tip: kmb dupes safely melts extra dupes${privSuffix}`
+    : `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc s:5, kc p<20, kc dupes, kc framed${privSuffix}`;
 
   const sortRow: DiscordButtonSpec[] = (["print", "stars", "effort", "recent"] as const).map((mode) => ({
-    customId: buildCollectionNavCustomId(userId, 1, mode, canonicalFilter, "sort"),
+    customId: buildCollectionNavCustomId(viewerUserId, 1, mode, canonicalFilter, "sort", userId),
     label:
       mode === "print"
         ? "Sort: Print"
@@ -2565,24 +2661,32 @@ export function handleCollectionCommand(
   if (totalPages > 1) {
     buttonRows.push([
       {
-        customId: buildCollectionNavCustomId(userId, Math.max(1, safePage - 1), sort, canonicalFilter, "prev"),
+        customId: buildCollectionNavCustomId(
+          viewerUserId,
+          Math.max(1, safePage - 1),
+          sort,
+          canonicalFilter,
+          "prev",
+          userId
+        ),
         label: "◀ Prev",
         disabled: safePage <= 1,
         style: "secondary",
       },
       {
-        customId: `${COLLECTION_NAV_PREFIX}:${userId}:noop:${safePage}:${sort}:0`,
+        customId: `${COLLECTION_NAV_PREFIX}:${viewerUserId}:noop:${safePage}:${sort}:0`,
         label: `Page ${safePage} / ${totalPages}`,
         disabled: true,
         style: "secondary",
       },
       {
         customId: buildCollectionNavCustomId(
-          userId,
+          viewerUserId,
           Math.min(totalPages, safePage + 1),
           sort,
           canonicalFilter,
-          "next"
+          "next",
+          userId
         ),
         label: "Next ▶",
         disabled: safePage >= totalPages,
@@ -2592,11 +2696,14 @@ export function handleCollectionCommand(
   }
   buttonRows.push(sortRow);
 
+  const ownerHeader = !isSelf ? `${formatOwnerDisplay(userId)}\n\n` : "";
+
   return {
+    ephemeral: isSelf && privacy.hideCollection,
     embed: new EmbedBuilder()
       .setColor(EMBED_COLOR_PRIMARY)
       .setTitle(`Collection${filterBadge} · ${filteredCards.length}`)
-      .setDescription(lines.join("\n"))
+      .setDescription(`${ownerHeader}${lines.join("\n")}`)
       .setFooter({ text: footerNote }),
     buttonRows,
   };
@@ -2638,11 +2745,19 @@ export function handleCollectionNavButton(
     filter = encodedFilter;
   }
 
-  const reply = handleCollectionCommand(db, clickingUserId, {
+  let targetUserId = clickingUserId;
+  const targetMatch = /^@([^|]+)\|([\s\S]*)$/.exec(filter);
+  if (targetMatch) {
+    targetUserId = targetMatch[1];
+    filter = targetMatch[2];
+  }
+
+  const reply = handleCollectionCommand(db, targetUserId, {
     page: Number.isFinite(page) ? page : 1,
     sort,
     filter,
     now,
+    viewerUserId: clickingUserId,
   });
   return { ok: true, reply };
 }
@@ -2819,8 +2934,23 @@ export function handleInventoryCommand(
   db: KageraDatabase,
   userId: string,
   now: number = Date.now(),
-  tab: InventoryTab = "wallet"
+  tab: InventoryTab = "wallet",
+  options: { viewerUserId?: string } = {}
 ): DiscordCommandReply {
+  const viewerUserId = options.viewerUserId ?? userId;
+  const isSelf = viewerUserId === userId;
+  const privacy = getUserPrivacySettings(db, userId);
+
+  if (!isSelf && privacy.hideInventory) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🔒 Private Inventory")
+        .setDescription(`${formatOwnerDisplay(userId)} has set their **Inventory** to private.`),
+    };
+  }
+
   const state = getFullState(db, userId, now);
   const inv = state.inventory;
 
@@ -2848,12 +2978,15 @@ export function handleInventoryCommand(
     inv.wishlist_charm;
   const totalCosmetics = state.cosmeticInstances.length;
 
-  const footerText = dailyReady
+  const baseFooter = dailyReady
     ? `Daily ready`
     : `Next daily in ${formatDurationMs(dailyCountdown)}`;
+  const footerText = isSelf && privacy.hideInventory ? `${baseFooter} · 🔒 Private` : baseFooter;
+  const isPrivateSelf = isSelf && privacy.hideInventory;
 
-  const headerLine = `${formatOwnerDisplay(userId)} · **${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
-  const buttons = buildInventoryTabButtons(userId, tab);
+  const cardCountDisplay = !isSelf && privacy.hideCollection ? "Private" : `**${state.cards.length}** Card${state.cards.length === 1 ? "" : "s"}`;
+  const headerLine = `${formatOwnerDisplay(userId)} · ${cardCountDisplay}`;
+  const buttons = buildInventoryTabButtons(viewerUserId, tab, userId);
 
   if (tab === "materials") {
     const materialLines: string[] = [];
@@ -2873,6 +3006,7 @@ export function handleInventoryCommand(
         : `*No upgrade materials yet.*`;
 
     return {
+      ephemeral: isPrivateSelf,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("Inventory · Materials")
@@ -2908,6 +3042,7 @@ export function handleInventoryCommand(
     const body = lines.length > 0 ? lines.join("\n") : "*No items yet.*";
 
     return {
+      ephemeral: isPrivateSelf,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("Inventory · Items")
@@ -2941,6 +3076,7 @@ export function handleInventoryCommand(
             : "");
 
     return {
+      ephemeral: isPrivateSelf,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle(`Inventory · Cosmetics (${totalCosmetics})`)
@@ -2991,7 +3127,7 @@ export function handleInventoryCommand(
     .setDescription(description)
     .setFooter({ text: footerText });
 
-  return { embed, buttons };
+  return { ephemeral: isPrivateSelf, embed, buttons };
 }
 
 export function handleInventoryTabButton(
@@ -3010,7 +3146,12 @@ export function handleInventoryTabButton(
       ephemeralMessage: "Only the player who opened this Inventory can switch its tabs.",
     };
   }
-  return { ok: true, reply: handleInventoryCommand(db, parsed.userId, now, parsed.tab) };
+  return {
+    ok: true,
+    reply: handleInventoryCommand(db, parsed.targetUserId, now, parsed.tab, {
+      viewerUserId: actorUserId,
+    }),
+  };
 }
 
 export function handleDailyCommand(
@@ -3311,8 +3452,23 @@ export function handleWishlistRemoveCommand(
 export function handleWishlistListCommand(
   db: KageraDatabase,
   userId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  options: { viewerUserId?: string } = {}
 ): DiscordCommandReply {
+  const viewerUserId = options.viewerUserId ?? userId;
+  const isSelf = viewerUserId === userId;
+  const privacy = getUserPrivacySettings(db, userId);
+
+  if (!isSelf && privacy.hideWishlist) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🔒 Private Wishlist")
+        .setDescription(`${formatOwnerDisplay(userId)} has set their **Wishlist** to private.`),
+    };
+  }
+
   const state = getFullState(db, userId, now);
   const wishlistedChars = CHARACTERS.filter((ch) =>
     state.wishlistedCharacterIds.includes(ch.id)
@@ -3322,13 +3478,21 @@ export function handleWishlistListCommand(
       ? state.wishlistCharmUntil - now
       : 0;
 
+  const isPrivateSelf = isSelf && privacy.hideWishlist;
+
   if (wishlistedChars.length === 0) {
-    return {
-      embed: new EmbedBuilder()
-        .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("Wishlist · 0 Characters")
-        .setDescription(`${formatOwnerDisplay(userId)}, your wishlist is empty.`),
-    };
+    const emptyEmbed = new EmbedBuilder()
+      .setColor(EMBED_COLOR_PRIMARY)
+      .setTitle("Wishlist · 0 Characters")
+      .setDescription(
+        isSelf
+          ? `${formatOwnerDisplay(userId)}, your wishlist is empty.`
+          : `${formatOwnerDisplay(userId)}'s wishlist is empty.`
+      );
+    if (isPrivateSelf) {
+      emptyEmbed.setFooter({ text: "🔒 Private · Others can't view your wishlist" });
+    }
+    return { ephemeral: isPrivateSelf, embed: emptyEmbed };
   }
 
   const lines = wishlistedChars.map((ch, idx) => {
@@ -3341,14 +3505,17 @@ export function handleWishlistListCommand(
       ? `\n\nWishlist Charm active — **${formatDurationMs(charmRemainingMs)}**`
       : "";
 
-  return {
-    embed: new EmbedBuilder()
-      .setColor(EMBED_COLOR_PRIMARY)
-      .setTitle(
-        `Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
-      )
-      .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`),
-  };
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLOR_PRIMARY)
+    .setTitle(
+      `Wishlist · ${wishlistedChars.length} Character${wishlistedChars.length === 1 ? "" : "s"}`
+    )
+    .setDescription(`${formatOwnerDisplay(userId)}\n\n${lines.join("\n")}${charmLine}`);
+  if (isPrivateSelf) {
+    embed.setFooter({ text: "🔒 Private · Others can't view your wishlist" });
+  }
+
+  return { ephemeral: isPrivateSelf, embed };
 }
 
 export function handleWishlistSelectMenu(
@@ -3725,6 +3892,17 @@ export function handleUserInfoCommand(
 ): DiscordCommandReply {
   const now = options.now ?? Date.now();
   const isSelf = options.isSelf ?? true;
+  const privacy = getUserPrivacySettings(db, targetUserId);
+  if (!isSelf && privacy.hideProfile) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🔒 Private Profile")
+        .setDescription(`${formatOwnerDisplay(targetUserId)} has set their **Profile** to private.`),
+    };
+  }
+
   const profile = getUserProfileSummary(db, targetUserId, {
     createIfMissing: isSelf,
     now,
@@ -3751,6 +3929,10 @@ export function handleUserInfoCommand(
     .get(profile.userId) as { event_title: string | null } | undefined;
   const eventTitle = eventTitleRow?.event_title ?? null;
 
+  const hideCol = !isSelf && privacy.hideCollection;
+  const hideWl = !isSelf && privacy.hideWishlist;
+  const hideInv = !isSelf && privacy.hideInventory;
+
   const lines = [
     `${formatOwnerDisplay(profile.userId)}`,
     `Joined: <t:${joinedSec}:D> (<t:${joinedSec}:R>)`,
@@ -3761,11 +3943,20 @@ export function handleUserInfoCommand(
   if (clanPerks) {
     lines.push(`Clan: **[${clanPerks.clanTag}] ${clanPerks.clanName}** (Lv.${clanPerks.level})`);
   }
+
+  const collectionLine = hideCol
+    ? `Cards: **Private** · Wishlist: **${hideWl ? "Private" : profile.collection.wishlistCount}**`
+    : `Cards: **${profile.collection.totalCards.toLocaleString()}** · Low Prints: **${profile.collection.lowPrintCount}** · 5★: **${profile.collection.fiveStarCount}** · Wishlist: **${hideWl ? "Private" : profile.collection.wishlistCount}**`;
+
+  const walletLine = hideInv
+    ? `Wallet: **Private**`
+    : `${ICON_GOLD} **${profile.wallet.gold.toLocaleString()}** · ${ICON_TICKET} **${profile.wallet.tickets.toLocaleString()}** · ${ICON_GEM} **${profile.wallet.gems.toLocaleString()}**`;
+
   lines.push(
     "",
-    `Cards: **${profile.collection.totalCards.toLocaleString()}** · Low Prints: **${profile.collection.lowPrintCount}** · 5★: **${profile.collection.fiveStarCount}** · Wishlist: **${profile.collection.wishlistCount}**`,
+    collectionLine,
     `Drops: **${profile.lifetime.dropsCount.toLocaleString()}** · Grabs: **${profile.lifetime.grabsCount.toLocaleString()}** · Burns: **${profile.lifetime.burnsCount.toLocaleString()}** · Work: **${profile.lifetime.worksCount.toLocaleString()}**`,
-    `${ICON_GOLD} **${profile.wallet.gold.toLocaleString()}** · ${ICON_TICKET} **${profile.wallet.tickets.toLocaleString()}** · ${ICON_GEM} **${profile.wallet.gems.toLocaleString()}**`
+    walletLine
   );
 
   const grabFooter =
@@ -3776,18 +3967,19 @@ export function handleUserInfoCommand(
     profile.cooldowns.dropRemainingMs > 0
       ? formatDurationMs(profile.cooldowns.dropRemainingMs)
       : "Ready";
+  const privFooter = isSelf && privacy.hideProfile ? " · 🔒 Private" : "";
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle(clanPerks ? `[${clanPerks.clanTag}] ${titleBase}` : titleBase)
     .setDescription(lines.join("\n"))
-    .setFooter({ text: `Grab: ${grabFooter} · Drop: ${dropFooter}` });
+    .setFooter({ text: `Grab: ${grabFooter} · Drop: ${dropFooter}${privFooter}` });
 
   if (options.avatarUrl) {
     embed.setThumbnail(options.avatarUrl);
   }
 
-  return { embed };
+  return { ephemeral: isSelf && privacy.hideProfile, embed };
 }
 
 export async function handleProfileCommand(
@@ -3804,6 +3996,17 @@ export async function handleProfileCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const isSelf = options.isSelf ?? true;
+  const privacy = getUserPrivacySettings(db, targetUserId);
+  if (!isSelf && privacy.hideProfile) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_PRIMARY)
+        .setTitle("🔒 Private Profile")
+        .setDescription(`${formatOwnerDisplay(targetUserId)} has set their **Profile** to private.`),
+    };
+  }
+
   const profile = getUserProfileSummary(db, targetUserId, {
     createIfMissing: isSelf,
     now,
@@ -3852,6 +4055,8 @@ export async function handleProfileCommand(
     dropsCount: profile.lifetime.dropsCount,
     grabsCount: profile.lifetime.grabsCount,
     gold: profile.wallet.gold,
+    hideCollectionStats: !isSelf && privacy.hideCollection,
+    hideGold: !isSelf && privacy.hideInventory,
     avatar,
   });
   const filename = `kagera-profile-${profile.userId}.png`;
@@ -3862,8 +4067,12 @@ export async function handleProfileCommand(
     .setTitle(title)
     .setDescription(`${formatOwnerDisplay(profile.userId)} · Joined <t:${joinedSec}:D>`)
     .setImage(`attachment://${filename}`);
+  if (isSelf && privacy.hideProfile) {
+    embed.setFooter({ text: "🔒 Private · Others can't view your profile" });
+  }
 
   return {
+    ephemeral: isSelf && privacy.hideProfile,
     embed,
     attachment: { buffer: pngBuffer, filename },
   };
@@ -4630,13 +4839,13 @@ function parseDiscordUserIdArg(rawArg: string): string | null {
 
 export type ParsedPrefixCommand =
   | { command: "drop"; useDropPass: boolean }
-  | { command: "collection"; sort: CollectionSortMode; filter: string }
+  | { command: "collection"; sort: CollectionSortMode; filter: string; targetUserId: string | null }
   | { command: "view"; code: string }
   | { command: "burn"; code: string }
   | { command: "multiburn"; args: string }
   | { command: "lock"; code: string; locked: boolean }
   | { command: "tag"; code: string; tag: string }
-  | { command: "inventory"; tab: InventoryTab }
+  | { command: "inventory"; tab: InventoryTab; targetUserId: string | null }
   | { command: "daily" }
   | { command: "vote" }
   | { command: "event" }
@@ -4645,10 +4854,11 @@ export type ParsedPrefixCommand =
   | { command: "history" }
   | { command: "wishlist_add"; query: string }
   | { command: "wishlist_remove"; query: string }
-  | { command: "wishlist_list" }
+  | { command: "wishlist_list"; targetUserId: string | null }
   | { command: "cooldown" }
   | { command: "userinfo"; targetUserId: string | null }
   | { command: "profile"; targetUserId: string | null; sub?: string }
+  | { command: "privacy"; arg: string }
   | { command: "giveaway"; args: string }
   | { command: "codex"; query: string }
   | { command: "title"; arg: string }
@@ -4901,8 +5111,14 @@ export function parsePrefixCommand(
     case "coll":
     case "collection": {
       let sort: CollectionSortMode = "print";
+      let targetUserId: string | null = null;
       const filterTokens: string[] = [];
       for (const tok of tokens) {
+        const mentionId = parseDiscordUserIdArg(tok);
+        if (mentionId && !targetUserId) {
+          targetUserId = mentionId;
+          continue;
+        }
         const lower = tok.toLowerCase();
         if (lower === "stars" || lower === "effort" || lower === "recent" || lower === "print") {
           sort = lower;
@@ -4918,7 +5134,12 @@ export function parsePrefixCommand(
           filterTokens.push(tok);
         }
       }
-      return { command: "collection", sort, filter: filterTokens.join(" ").slice(0, 48) };
+      return {
+        command: "collection",
+        sort,
+        filter: filterTokens.join(" ").slice(0, 48),
+        targetUserId,
+      };
     }
     case "v":
     case "view":
@@ -4949,16 +5170,24 @@ export function parsePrefixCommand(
     case "bal":
     case "wallet":
     case "inventory": {
-      const argLower = firstArg.toLowerCase();
-      const tab: InventoryTab =
-        argLower === "materials" || argLower === "mat" || argLower === "dust"
-          ? "materials"
-          : argLower === "items" || argLower === "boosters" || argLower === "bag"
-            ? "items"
-            : argLower === "cosmetics" || argLower === "frames" || argLower === "auras"
-              ? "cosmetics"
-              : "wallet";
-      return { command: "inventory", tab };
+      let targetUserId: string | null = null;
+      let tab: InventoryTab = "wallet";
+      for (const tok of tokens) {
+        const mentionId = parseDiscordUserIdArg(tok);
+        if (mentionId && !targetUserId) {
+          targetUserId = mentionId;
+          continue;
+        }
+        const argLower = tok.toLowerCase();
+        if (argLower === "materials" || argLower === "mat" || argLower === "dust") {
+          tab = "materials";
+        } else if (argLower === "items" || argLower === "boosters" || argLower === "bag") {
+          tab = "items";
+        } else if (argLower === "cosmetics" || argLower === "frames" || argLower === "auras") {
+          tab = "cosmetics";
+        }
+      }
+      return { command: "inventory", tab, targetUserId };
     }
     case "daily":
       return { command: "daily" };
@@ -4996,7 +5225,7 @@ export function parsePrefixCommand(
       if (subWl === "top" || subWl === "lb" || subWl === "most" || subWl === "rank") {
         return { command: "mostwished" };
       }
-      return { command: "wishlist_list" };
+      return { command: "wishlist_list", targetUserId: parseDiscordUserIdArg(firstArg) };
     }
     case "mostwished":
     case "mw":
@@ -5084,6 +5313,10 @@ export function parsePrefixCommand(
       return { command: "lookup", query: rest.slice(0, 64) };
     case "prefix":
       return { command: "prefix", arg: rest.slice(0, 32) };
+    case "private":
+    case "privacy":
+    case "priv":
+      return { command: "privacy", arg: rest.slice(0, 32) };
     case "rm":
     case "remind":
     case "reminder":
@@ -5333,12 +5566,15 @@ export async function handlePrefixMessage(
         randomFn: options.randomFn,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
       });
-    case "collection":
-      return handleCollectionCommand(db, userId, {
+    case "collection": {
+      const targetId = parsed.targetUserId ?? userId;
+      return handleCollectionCommand(db, targetId, {
         sort: parsed.sort,
         filter: parsed.filter,
         now: options.now,
+        viewerUserId: userId,
       });
+    }
     case "view":
       return handleViewCommand(db, userId, parsed.code, {
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
@@ -5351,8 +5587,12 @@ export async function handlePrefixMessage(
       return handleLockCommand(db, userId, parsed.code, parsed.locked, options.now);
     case "tag":
       return handleTagCommand(db, userId, parsed.code, parsed.tag, options.now);
-    case "inventory":
-      return handleInventoryCommand(db, userId, options.now, parsed.tab);
+    case "inventory": {
+      const targetId = parsed.targetUserId ?? userId;
+      return handleInventoryCommand(db, targetId, options.now, parsed.tab, {
+        viewerUserId: userId,
+      });
+    }
     case "daily":
       return handleDailyCommand(db, userId, options.now);
     case "vote":
@@ -5424,8 +5664,12 @@ export async function handlePrefixMessage(
       return handleWishlistAddCommand(db, userId, parsed.query, options.now);
     case "wishlist_remove":
       return handleWishlistRemoveCommand(db, userId, parsed.query, options.now);
-    case "wishlist_list":
-      return handleWishlistListCommand(db, userId, options.now);
+    case "wishlist_list": {
+      const targetId = parsed.targetUserId ?? userId;
+      return handleWishlistListCommand(db, targetId, options.now, {
+        viewerUserId: userId,
+      });
+    }
     case "cooldown":
       return handleCooldownCommand(db, userId, options.now);
     case "userinfo": {
@@ -5466,6 +5710,8 @@ export async function handlePrefixMessage(
         set: parsed.arg,
         now: options.now,
       });
+    case "privacy":
+      return handlePrivacyCommand(db, userId, parsed.arg, options.now);
     case "reminders":
       return handleRemindersCommand(db, userId, parsed.target, {
         now: options.now,
@@ -5634,6 +5880,7 @@ export async function handlePrefixMessage(
         guildId: options.guildId ?? "global",
         guildName: options.guildName ?? "Kagera",
         userId: targetId,
+        viewerUserId: userId,
         displayName: options.targetDisplayName ?? `Collector ${targetId.slice(-4)}`,
         username: options.targetUsername ?? options.targetDisplayName ?? targetId,
         avatarUrl: options.targetAvatarUrl ?? null,

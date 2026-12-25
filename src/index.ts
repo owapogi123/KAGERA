@@ -62,6 +62,9 @@ import {
   prepareAnnouncementCommand,
 } from "./server/discordCommunityHandlers";
 import {
+  getUserPrivacySettings,
+} from "./server/codexProfileService";
+import {
   QUEST_CLAIM_BUTTON_PREFIX,
   handleAlbumCommand,
   handleBannerCommand,
@@ -131,6 +134,7 @@ import {
   MINIGAME_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
   MYSTIC_DYE_BUTTON_PREFIX,
+  PRIVACY_BUTTON_PREFIX,
   RAID_ACTION_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
@@ -227,6 +231,8 @@ import {
   handleMultiBurnCommand,
   handlePrefixCommand,
   handlePrefixMessage,
+  handlePrivacyButton,
+  handlePrivacyCommand,
   handleProfileThemeCommand,
   handleProfileThemeSelectMenu,
   handleRaidActionButton,
@@ -1495,6 +1501,22 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${PRIVACY_BUTTON_PREFIX}:`)) {
+      const result = handlePrivacyButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update privacy settings.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${RAID_ACTION_BUTTON_PREFIX}:`)) {
       await interaction.deferUpdate();
       const result = await handleRaidActionButton(db, interaction.user.id, interaction.customId);
@@ -1774,9 +1796,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "collection") {
     const rawSort = interaction.options.getString("sort");
     const rawFilter = interaction.options.getString("filter") ?? "";
+    const targetUser = interaction.options.getUser("user") ?? interaction.user;
     const sort: CollectionSortMode =
-      rawSort === "stars" || rawSort === "recent" ? rawSort : "print";
-    const reply = handleCollectionCommand(db, userId, { sort, filter: rawFilter });
+      rawSort === "stars" || rawSort === "effort" || rawSort === "recent" ? rawSort : "print";
+    const reply = handleCollectionCommand(db, targetUser.id, {
+      sort,
+      filter: rawFilter,
+      viewerUserId: userId,
+    });
     await interaction.reply({
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
@@ -1799,11 +1826,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "inventory") {
     const rawTab = interaction.options.getString("tab");
+    const targetUser = interaction.options.getUser("user") ?? interaction.user;
     const tab: InventoryTab =
       rawTab === "materials" || rawTab === "items" || rawTab === "cosmetics"
         ? rawTab
         : "wallet";
-    const reply = handleInventoryCommand(db, userId, Date.now(), tab);
+    const reply = handleInventoryCommand(db, targetUser.id, Date.now(), tab, {
+      viewerUserId: userId,
+    });
     await interaction.reply({
       embeds: [reply.embed],
       components: buildReplyComponents(reply),
@@ -2030,7 +2060,10 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       });
       return;
     }
-    const reply = handleWishlistListCommand(db, userId);
+    const targetUser = interaction.options.getUser("user") ?? interaction.user;
+    const reply = handleWishlistListCommand(db, targetUser.id, Date.now(), {
+      viewerUserId: userId,
+    });
     await interaction.reply({
       embeds: [reply.embed],
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
@@ -2069,6 +2102,17 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const reply = handlePrefixCommand(db, userId, { set: setVal, reset });
     await interaction.reply({
       embeds: [reply.embed],
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+    });
+    return;
+  }
+
+  if (cmd === "privacy") {
+    const action = interaction.options.getString("action") ?? "";
+    const reply = handlePrivacyCommand(db, userId, action);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -2748,8 +2792,12 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     const targetUser = sub === "view" ? interaction.options.getUser("user") ?? interaction.user : interaction.user;
     const slot = sub === "set" || sub === "remove" ? interaction.options.getInteger("slot", true) : undefined;
     const code = sub === "set" ? interaction.options.getString("code", true) : undefined;
+    const albumPrivacy = getUserPrivacySettings(db, targetUser.id);
+    const shouldBeEphemeral = sub === "view" && albumPrivacy.hideAlbum;
 
-    await interaction.deferReply();
+    await interaction.deferReply({
+      flags: shouldBeEphemeral ? MessageFlags.Ephemeral : undefined,
+    });
     const reply = await handleAlbumCommand(db, userId, {
       action: sub,
       slot,
@@ -2986,8 +3034,11 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   }
 
   if (cmd === "rank") {
-    await interaction.deferReply();
     const targetUser = interaction.options.getUser("user") ?? interaction.user;
+    const rankPrivacy = getUserPrivacySettings(db, targetUser.id);
+    await interaction.deferReply({
+      flags: rankPrivacy.hideProfile ? MessageFlags.Ephemeral : undefined,
+    });
     const guildIdVal = interaction.guildId ?? "global";
     const guildNameVal = interaction.guild?.name ?? "Kagera";
     const targetMember = interaction.guild
@@ -2999,6 +3050,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       guildId: guildIdVal,
       guildName: guildNameVal,
       userId: targetUser.id,
+      viewerUserId: userId,
       displayName: targetMember?.displayName ?? targetUser.displayName ?? targetUser.username,
       username: targetUser.username,
       avatarUrl: targetUser.displayAvatarURL({ extension: "png", size: 256 }),

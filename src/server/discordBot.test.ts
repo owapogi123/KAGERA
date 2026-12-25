@@ -77,7 +77,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-test("registers all 69 required KAGERA slash commands", () => {
+test("registers all 70 required KAGERA slash commands", () => {
   const names = SLASH_COMMANDS.map((c) => c.name).sort();
   assert.deepEqual(names, [
     "album",
@@ -120,6 +120,7 @@ test("registers all 69 required KAGERA slash commands", () => {
     "mostwished",
     "multiburn",
     "prefix",
+    "privacy",
     "quests",
     "raid",
     "rain",
@@ -675,34 +676,72 @@ test("parsePrefixCommand parses all k! short and full aliases case-insensitively
   assert.deepEqual(parsePrefixCommand("k!d"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("K!DROP"), { command: "drop", useDropPass: false });
   assert.deepEqual(parsePrefixCommand("k!d pass"), { command: "drop", useDropPass: true });
-  assert.deepEqual(parsePrefixCommand("k!c"), { command: "collection", sort: "print", filter: "" });
+  assert.deepEqual(parsePrefixCommand("k!c"), {
+    command: "collection",
+    sort: "print",
+    filter: "",
+    targetUserId: null,
+  });
   assert.deepEqual(parsePrefixCommand("K!Collection stars"), {
     command: "collection",
     sort: "stars",
     filter: "",
+    targetUserId: null,
   });
   assert.deepEqual(parsePrefixCommand("k!v K7M"), { command: "view", code: "K7M" });
   assert.deepEqual(parsePrefixCommand("K!view q9x"), { command: "view", code: "q9x" });
   assert.deepEqual(parsePrefixCommand("k!b k7m"), { command: "burn", code: "k7m" });
   assert.deepEqual(parsePrefixCommand("K!BURN b4r"), { command: "burn", code: "b4r" });
-  assert.deepEqual(parsePrefixCommand("k!i"), { command: "inventory", tab: "wallet" });
-  assert.deepEqual(parsePrefixCommand("k!inv"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("k!i"), {
+    command: "inventory",
+    tab: "wallet",
+    targetUserId: null,
+  });
+  assert.deepEqual(parsePrefixCommand("k!inv"), {
+    command: "inventory",
+    tab: "wallet",
+    targetUserId: null,
+  });
   assert.deepEqual(parsePrefixCommand("K!INV materials"), {
     command: "inventory",
     tab: "materials",
+    targetUserId: null,
   });
-  assert.deepEqual(parsePrefixCommand("k!col"), { command: "collection", sort: "print", filter: "" });
-  assert.deepEqual(parsePrefixCommand("K!Inventory"), { command: "inventory", tab: "wallet" });
-  assert.deepEqual(parsePrefixCommand("k!i materials"), { command: "inventory", tab: "materials" });
-  assert.deepEqual(parsePrefixCommand("k!i cosmetics"), { command: "inventory", tab: "cosmetics" });
+  assert.deepEqual(parsePrefixCommand("k!col"), {
+    command: "collection",
+    sort: "print",
+    filter: "",
+    targetUserId: null,
+  });
+  assert.deepEqual(parsePrefixCommand("K!Inventory"), {
+    command: "inventory",
+    tab: "wallet",
+    targetUserId: null,
+  });
+  assert.deepEqual(parsePrefixCommand("k!i materials"), {
+    command: "inventory",
+    tab: "materials",
+    targetUserId: null,
+  });
+  assert.deepEqual(parsePrefixCommand("k!i cosmetics"), {
+    command: "inventory",
+    tab: "cosmetics",
+    targetUserId: null,
+  });
   assert.deepEqual(parsePrefixCommand("K!DAILY"), { command: "daily" });
+  assert.deepEqual(parsePrefixCommand("k!private"), { command: "privacy", arg: "" });
+  assert.deepEqual(parsePrefixCommand("k!priv inv"), { command: "privacy", arg: "inv" });
 
   assert.equal(parsePrefixCommand("hello world"), null);
   assert.equal(parsePrefixCommand("k!"), null);
   assert.equal(parsePrefixCommand("k!unknown"), null);
 
   // Custom configurable prefix
-  assert.deepEqual(parsePrefixCommand("!inv", "!"), { command: "inventory", tab: "wallet" });
+  assert.deepEqual(parsePrefixCommand("!inv", "!"), {
+    command: "inventory",
+    tab: "wallet",
+    targetUserId: null,
+  });
   assert.deepEqual(parsePrefixCommand("?wa gojo", "?"), { command: "wishlist_add", query: "gojo" });
   assert.equal(parsePrefixCommand("k!d", "!"), null);
 });
@@ -822,7 +861,7 @@ test("k!wa adds immediately on exact full name and shows interactive list + sele
     query: "toji fushiguro",
   });
   assert.deepEqual(parsePrefixCommand("K!WA"), { command: "wishlist_add", query: "" });
-  assert.deepEqual(parsePrefixCommand("k!wl"), { command: "wishlist_list" });
+  assert.deepEqual(parsePrefixCommand("k!wl"), { command: "wishlist_list", targetUserId: null });
   assert.deepEqual(parsePrefixCommand("k!wr toji"), {
     command: "wishlist_remove",
     query: "toji",

@@ -11,10 +11,15 @@ import {
 } from "./economyService";
 import {
   GIVEAWAY_BUTTON_PREFIX,
+  PRIVACY_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   USEFRAME_SELECT_PREFIX,
+  handleCollectionNavButton,
   handleGiveawayButton,
+  handleInventoryTabButton,
+  handleLeaderboardCommand,
   handlePrefixMessage,
+  handlePrivacyButton,
   handleProfileThemeSelectMenu,
   handleSwapButton,
   handleTitleSelectMenu,
@@ -31,6 +36,7 @@ import {
 } from "./giveawayRainService";
 import {
   getUserCodexOverview,
+  getUserPrivacySettings,
   getUserProfileCustomization,
 } from "./codexProfileService";
 import {
@@ -749,6 +755,144 @@ test("Power Filters for kc, Smart Safe Multi-Burn (kmb dupes), Saved Duel Loadou
   const cleared = handleTeamActionButton(db, p1, clearBtn.customId, now + 65_000);
   assert.equal(cleared.ok, true);
   assert.equal(getSavedDuelTeam(db, p1, now + 65_000).savedCodes.length, 0);
+
+  db.close();
+});
+
+test("Player Privacy System (kprivate): toggles, @user blocks, granular kui masking, anonymous klb & live button guards", async () => {
+  const db = openKageraDatabase(":memory:");
+  const owner = "444444444444444444";
+  const viewer = "555555555555555555";
+  const now = 1_767_800_000_000;
+
+  ensureUserExists(db, owner, now);
+  ensureUserExists(db, viewer, now);
+  addItemQty(db, owner, "gold", 88_888);
+  seedCard(db, owner, "prv01", "gojo", 3, 5, now);
+  seedCard(db, owner, "prv02", "igris", 7, 5, now + 100);
+  addWishlistTx(db, owner, "gojo", now);
+  await handlePrefixMessage(db, owner, "kalbum auto", { now, allowRemoteAutoFetch: false });
+
+  // 1. Default is Public: viewer can inspect owner's inventory, collection, wishlist, userinfo, profile, album, rank
+  const pubInv = await handlePrefixMessage(db, viewer, `kinv <@${owner}>`, { now });
+  assert.ok(pubInv);
+  assert.match(pubInv.embed.toJSON().description ?? "", /88,888/);
+  const pubInvMaterialsBtn = pubInv.buttons!.find((b) => b.label === "Materials")!;
+
+  const pubCol = await handlePrefixMessage(db, viewer, `kc <@${owner}>`, { now });
+  assert.ok(pubCol);
+  assert.match(pubCol.embed.toJSON().description ?? "", /prv01/);
+  const pubColSortBtn = pubCol.buttonRows![0].find((b) => b.label === "Sort: Stars")!;
+
+  const pubWl = await handlePrefixMessage(db, viewer, `kwl <@${owner}>`, { now });
+  assert.ok(pubWl);
+  assert.match(pubWl.embed.toJSON().description ?? "", /Satoru Gojo/i);
+
+  // 2. Open kprivate panel & click Inventory + Collection toggle buttons (1-click)
+  const panel = await handlePrefixMessage(db, owner, "kprivate", { now });
+  assert.ok(panel?.buttonRows);
+  assert.equal(panel.ephemeral, true);
+  assert.equal(panel.buttonRows.length, 2);
+
+  const invBtn = panel.buttonRows[0].find((b) => b.customId === `${PRIVACY_BUTTON_PREFIX}:${owner}:inventory`)!;
+  const colBtn = panel.buttonRows[0].find((b) => b.customId === `${PRIVACY_BUTTON_PREFIX}:${owner}:collection`)!;
+  const allPrivBtn = panel.buttonRows[1].find((b) => b.customId === `${PRIVACY_BUTTON_PREFIX}:${owner}:all_private`)!;
+  const allPubBtn = panel.buttonRows[1].find((b) => b.customId === `${PRIVACY_BUTTON_PREFIX}:${owner}:all_public`)!;
+
+  // Outsider cannot click owner's privacy toggles
+  const outsiderClick = handlePrivacyButton(db, viewer, invBtn.customId, now);
+  assert.equal(outsiderClick.ok, false);
+
+  const toggledInv = handlePrivacyButton(db, owner, invBtn.customId, now);
+  assert.equal(toggledInv.ok, true);
+  const toggledCol = handlePrivacyButton(db, owner, colBtn.customId, now);
+  assert.equal(toggledCol.ok, true);
+
+  const privState = getUserPrivacySettings(db, owner);
+  assert.equal(privState.hideInventory, true);
+  assert.equal(privState.hideCollection, true);
+  assert.equal(privState.hideProfile, false);
+
+  // 3. Viewer is now blocked on kinv @owner, kc @owner, AND even stale tab/sort buttons from earlier!
+  const blockedInv = await handlePrefixMessage(db, viewer, `kinv <@${owner}>`, { now });
+  assert.match(blockedInv?.embed.toJSON().title ?? "", /Private Inventory/);
+  assert.doesNotMatch(blockedInv?.embed.toJSON().description ?? "", /88,888/);
+
+  const staleInvTab = handleInventoryTabButton(db, viewer, pubInvMaterialsBtn.customId, now);
+  assert.equal(staleInvTab.ok, true);
+  assert.match(staleInvTab.reply?.embed.toJSON().title ?? "", /Private Inventory/);
+
+  const blockedCol = await handlePrefixMessage(db, viewer, `kc <@${owner}>`, { now });
+  assert.match(blockedCol?.embed.toJSON().title ?? "", /Private Collection/);
+  assert.doesNotMatch(blockedCol?.embed.toJSON().description ?? "", /prv01/);
+
+  const staleColSort = handleCollectionNavButton(db, viewer, pubColSortBtn.customId, now);
+  assert.equal(staleColSort.ok, true);
+  assert.match(staleColSort.reply?.embed.toJSON().title ?? "", /Private Collection/);
+
+  // 4. Granular kui masking: Profile is still Public, so kui @owner opens, but masks Cards & Wallet as Private!
+  const maskedUi = await handlePrefixMessage(db, viewer, `kui <@${owner}>`, { now });
+  assert.ok(maskedUi);
+  assert.match(maskedUi.embed.toJSON().title ?? "", /User Info/);
+  assert.match(maskedUi.embed.toJSON().description ?? "", /Cards: \*\*Private\*\*/);
+  assert.match(maskedUi.embed.toJSON().description ?? "", /Wallet: \*\*Private\*\*/);
+  assert.doesNotMatch(maskedUi.embed.toJSON().description ?? "", /88,888/);
+
+  // Owner can still inspect their own inventory & collection, marked ephemeral for slash commands
+  const selfInv = await handlePrefixMessage(db, owner, "kinv", { now });
+  assert.equal(selfInv?.ephemeral, true);
+  assert.match(selfInv?.embed.toJSON().description ?? "", /88,888/);
+  assert.match(selfInv?.embed.toJSON().footer?.text ?? "", /Private/);
+
+  const selfCol = await handlePrefixMessage(db, owner, "kc", { now });
+  assert.equal(selfCol?.ephemeral, true);
+  assert.match(selfCol?.embed.toJSON().description ?? "", /prv01/);
+
+  // 5. Private All locks Profile, Wishlist, Album, Rank, and hides owner on klb as Anonymous Collector
+  const setAllPriv = handlePrivacyButton(db, owner, allPrivBtn.customId, now);
+  assert.equal(setAllPriv.ok, true);
+
+  const blockedWl = await handlePrefixMessage(db, viewer, `kwl <@${owner}>`, { now });
+  assert.match(blockedWl?.embed.toJSON().title ?? "", /Private Wishlist/);
+
+  const blockedUi = await handlePrefixMessage(db, viewer, `kui <@${owner}>`, { now });
+  assert.match(blockedUi?.embed.toJSON().title ?? "", /Private Profile/);
+
+  const blockedProf = await handlePrefixMessage(db, viewer, `kprofile <@${owner}>`, {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.match(blockedProf?.embed.toJSON().title ?? "", /Private Profile/);
+  assert.equal(blockedProf?.attachment, undefined);
+
+  const blockedAlb = await handlePrefixMessage(db, viewer, `kalbum <@${owner}>`, {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.match(blockedAlb?.embed.toJSON().title ?? "", /Private Album/);
+  assert.equal(blockedAlb?.attachment, undefined);
+
+  const blockedRank = await handlePrefixMessage(db, viewer, `krank <@${owner}>`, {
+    now,
+    guildId: "g1",
+    allowRemoteAutoFetch: false,
+  });
+  assert.match(blockedRank?.embed.toJSON().title ?? "", /Private Profile/);
+  assert.equal(blockedRank?.attachment, undefined);
+
+  // Leaderboard masks owner as Anonymous Collector for other viewers, and shows (You) for owner
+  const lbForViewer = handleLeaderboardCommand(db, viewer, "gold", now);
+  assert.match(lbForViewer.embed.toJSON().description ?? "", /Anonymous Collector/);
+  assert.doesNotMatch(lbForViewer.embed.toJSON().description ?? "", new RegExp(owner));
+
+  const lbForOwner = handleLeaderboardCommand(db, owner, "gold", now);
+  assert.match(lbForOwner.embed.toJSON().description ?? "", /Anonymous Collector\* \(You\)/);
+
+  // 6. Public All restores full visibility
+  const setAllPub = handlePrivacyButton(db, owner, allPubBtn.customId, now);
+  assert.equal(setAllPub.ok, true);
+  const restoredInv = await handlePrefixMessage(db, viewer, `kinv <@${owner}>`, { now });
+  assert.match(restoredInv?.embed.toJSON().description ?? "", /88,888/);
 
   db.close();
 });

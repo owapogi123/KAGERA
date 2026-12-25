@@ -131,6 +131,8 @@ export interface RenderProfileCardOptions {
   dropsCount: number;
   grabsCount: number;
   gold: number;
+  hideCollectionStats?: boolean;
+  hideGold?: boolean;
   avatar: LoadedNodeArtwork | null;
 }
 
@@ -239,8 +241,18 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
 
     // 2×2 Stat Grid cleanly positioned above the bottom-right wax seal (y=556..700)
     const gridCells = [
-      { label: "CARDS", value: formatCompactNum(options.totalCards), col: 0, row: 0 },
-      { label: "LOW PRINTS", value: formatCompactNum(options.lowPrintCount), col: 1, row: 0 },
+      {
+        label: "CARDS",
+        value: options.hideCollectionStats ? "PRIVATE" : formatCompactNum(options.totalCards),
+        col: 0,
+        row: 0,
+      },
+      {
+        label: "LOW PRINTS",
+        value: options.hideCollectionStats ? "PRIVATE" : formatCompactNum(options.lowPrintCount),
+        col: 1,
+        row: 0,
+      },
       { label: "DROPS", value: formatCompactNum(options.dropsCount), col: 0, row: 1 },
       { label: "GRABS", value: formatCompactNum(options.grabsCount), col: 1, row: 1 },
     ];
@@ -274,7 +286,11 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
 
     ctx.font = `700 13.5px ${FONT_MONO}`;
     ctx.fillStyle = inkPrimary;
-    ctx.fillText(`GOLD  ${formatCompactNum(options.gold)}`, 184, 756);
+    ctx.fillText(
+      `GOLD  ${options.hideGold ? "PRIVATE" : formatCompactNum(options.gold)}`,
+      184,
+      756
+    );
 
     ctx.font = `600 10.5px ${FONT_MONO}`;
     ctx.fillStyle = accentMid;
@@ -349,8 +365,18 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
   drawDiamond(ctx, CENTER_X, ruleY + 0.6, 4.2, accentMain);
 
   const gridCells = [
-    { label: "CARDS", value: formatCompactNum(options.totalCards), col: 0, row: 0 },
-    { label: "LOW PRINTS", value: formatCompactNum(options.lowPrintCount), col: 1, row: 0 },
+    {
+      label: "CARDS",
+      value: options.hideCollectionStats ? "PRIVATE" : formatCompactNum(options.totalCards),
+      col: 0,
+      row: 0,
+    },
+    {
+      label: "LOW PRINTS",
+      value: options.hideCollectionStats ? "PRIVATE" : formatCompactNum(options.lowPrintCount),
+      col: 1,
+      row: 0,
+    },
     { label: "DROPS", value: formatCompactNum(options.dropsCount), col: 0, row: 1 },
     { label: "GRABS", value: formatCompactNum(options.grabsCount), col: 1, row: 1 },
   ];
@@ -383,7 +409,11 @@ export async function renderProfileCardPng(options: RenderProfileCardOptions): P
 
   ctx.font = `700 14px ${FONT_MONO}`;
   ctx.fillStyle = "#F2E4CC";
-  ctx.fillText(`GOLD  ${formatCompactNum(options.gold)}`, 154, 796);
+  ctx.fillText(
+    `GOLD  ${options.hideGold ? "PRIVATE" : formatCompactNum(options.gold)}`,
+    154,
+    796
+  );
 
   ctx.font = `600 11px ${FONT_MONO}`;
   ctx.fillStyle = accentMid;

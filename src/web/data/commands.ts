@@ -798,6 +798,17 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     exampleToken: "prefix k",
   },
   {
+    id: "privacy",
+    name: "Privacy Settings",
+    category: "utility",
+    primaryToken: "private",
+    aliases: ["privacy", "priv"],
+    args: "[inv|col|profile|wl|album|lb|all|off]",
+    slash: "/privacy",
+    summary: "Private your Inventory, Collection, Profile/Rank, Wishlist, Album, or go Anonymous on Leaderboards with 1-click buttons.",
+    exampleToken: "private",
+  },
+  {
     id: "rank",
     name: "Server Rank Card",
     category: "social",

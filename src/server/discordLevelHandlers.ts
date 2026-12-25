@@ -2,6 +2,10 @@ import { EmbedBuilder, type Guild, type GuildMember, PermissionFlagsBits } from 
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { KageraDatabase } from "./db";
+import {
+  getHiddenLeaderboardUserIds,
+  getUserPrivacySettings,
+} from "./codexProfileService";
 import type { DiscordCommandReply } from "./discordHandlers";
 import {
   renderLevelTiersShowcasePng,
@@ -182,6 +186,7 @@ export interface HandleRankCommandOptions {
   guildId: string;
   guildName: string;
   userId: string;
+  viewerUserId?: string;
   displayName: string;
   username: string;
   avatarUrl?: string | null;
@@ -192,6 +197,19 @@ export async function handleRankCommand(
   db: KageraDatabase,
   options: HandleRankCommandOptions
 ): Promise<DiscordCommandReply> {
+  const viewerId = options.viewerUserId ?? options.userId;
+  const isSelf = viewerId === options.userId;
+  const privacy = getUserPrivacySettings(db, options.userId);
+  if (!isSelf && privacy.hideProfile) {
+    return {
+      ephemeral: true,
+      embed: new EmbedBuilder()
+        .setColor(0xd9383a)
+        .setTitle("🔒 Private Profile")
+        .setDescription(`<@${options.userId}> has set their **Profile & Rank** to private.`),
+    };
+  }
+
   const profile = getMemberXpProfile(db, options.guildId, options.userId);
   const { progress } = profile;
   const { tier } = progress;
@@ -227,10 +245,14 @@ export async function handleRankCommand(
     )
     .setImage(`attachment://${filename}`)
     .setFooter({
-      text: "Earn XP by chatting & hanging out in voice calls · Run /levels or klevels to view all tiers",
+      text:
+        isSelf && privacy.hideProfile
+          ? "🔒 Private · Others can't view your profile or rank"
+          : "Earn XP by chatting & hanging out in voice calls · Run /levels or klevels to view all tiers",
     });
 
   return {
+    ephemeral: isSelf && privacy.hideProfile,
     embed,
     attachment: {
       buffer: pngBuffer,
@@ -248,6 +270,7 @@ export async function handleLevelsCommand(
   }
 ): Promise<DiscordCommandReply> {
   const leaderboard = getGuildXpLeaderboard(db, options.guildId, 10);
+  const hiddenIds = getHiddenLeaderboardUserIds(db);
   const roleMap = getGuildLevelRoleMap(db, options.guildId);
   const emojiMap = getGuildLevelEmojiMap(db, options.guildId);
   const showcaseBuf = await renderLevelTiersShowcasePng(options.guildName);
@@ -274,7 +297,10 @@ export async function handleLevelsCommand(
           const voiceNote =
             entry.voiceMinutes > 0 ? ` · 🎙️ ${formatVoiceDuration(entry.voiceMinutes)}` : "";
           const tierIcon = emojiMap.get(entry.tier.level) ?? entry.tier.symbol;
-          return `${medal} <@${entry.userId}> — **Lv.${entry.level}** (${tierIcon} ${entry.tier.title}) · \`${entry.xp.toLocaleString("en-US")} XP\`${voiceNote}`;
+          const isHidden = hiddenIds.has(entry.userId);
+          const youTag = isHidden && entry.userId === options.viewerUserId ? " (You)" : "";
+          const nameDisplay = isHidden ? `*Anonymous Collector*${youTag}` : `<@${entry.userId}>`;
+          return `${medal} ${nameDisplay} — **Lv.${entry.level}** (${tierIcon} ${entry.tier.title}) · \`${entry.xp.toLocaleString("en-US")} XP\`${voiceNote}`;
         })
       : ["*No XP recorded yet — start chatting or join a voice channel to claim `#1`!*"];
 

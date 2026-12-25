@@ -480,6 +480,18 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       PRIMARY KEY (guild_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS user_privacy (
+      user_id TEXT PRIMARY KEY,
+      hide_inventory INTEGER NOT NULL DEFAULT 0 CHECK (hide_inventory IN (0, 1)),
+      hide_collection INTEGER NOT NULL DEFAULT 0 CHECK (hide_collection IN (0, 1)),
+      hide_profile INTEGER NOT NULL DEFAULT 0 CHECK (hide_profile IN (0, 1)),
+      hide_wishlist INTEGER NOT NULL DEFAULT 0 CHECK (hide_wishlist IN (0, 1)),
+      hide_album INTEGER NOT NULL DEFAULT 0 CHECK (hide_album IN (0, 1)),
+      hide_leaderboard INTEGER NOT NULL DEFAULT 0 CHECK (hide_leaderboard IN (0, 1)),
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_guild_memberships_guild ON guild_memberships(guild_id, is_in_guild);
     CREATE INDEX IF NOT EXISTS idx_member_telemetry_joined ON member_telemetry(joined_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);

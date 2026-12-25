@@ -11,6 +11,7 @@ import {
   TESTER_XMAS_EXPIRES_AT,
   TESTER_XMAS_TITLE,
   TESTER_XMAS_UNLOCK_AT,
+  getUserPrivacySettings,
   hasClaimedTesterChristmasGift,
 } from "./codexProfileService";
 import type { KageraDatabase } from "./db";
@@ -280,9 +281,11 @@ export function handleTransferHistoryCommand(
   db: KageraDatabase,
   userId: string
 ): DiscordCommandReply {
+  const privacy = getUserPrivacySettings(db, userId);
   const entries = getUserTransferHistory(db, userId, 10);
   if (entries.length === 0) {
     return {
+      ephemeral: privacy.hideInventory,
       embed: new EmbedBuilder()
         .setColor(COLOR_PRIMARY)
         .setTitle("Trade & Gift History")
@@ -298,6 +301,7 @@ export function handleTransferHistoryCommand(
   });
 
   return {
+    ephemeral: privacy.hideInventory,
     embed: new EmbedBuilder()
       .setColor(COLOR_GOLD)
       .setTitle("Trade & Gift History")

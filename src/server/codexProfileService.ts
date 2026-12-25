@@ -861,3 +861,144 @@ export function claimCompletedCodexSeriesTx(
 
   return tx();
 }
+
+// ===========================================================================
+// 5. PLAYER PRIVACY SETTINGS (`kprivate` / `kprivacy` / `/privacy`)
+// ===========================================================================
+
+export type PrivacyCategory =
+  | "inventory"
+  | "collection"
+  | "profile"
+  | "wishlist"
+  | "album"
+  | "leaderboard";
+
+export interface UserPrivacySettings {
+  hideInventory: boolean;
+  hideCollection: boolean;
+  hideProfile: boolean;
+  hideWishlist: boolean;
+  hideAlbum: boolean;
+  hideLeaderboard: boolean;
+  updatedAt: number;
+}
+
+const PRIVACY_COL_BY_CATEGORY: Readonly<Record<PrivacyCategory, string>> = {
+  inventory: "hide_inventory",
+  collection: "hide_collection",
+  profile: "hide_profile",
+  wishlist: "hide_wishlist",
+  album: "hide_album",
+  leaderboard: "hide_leaderboard",
+};
+
+interface UserPrivacyRow {
+  hide_inventory: number;
+  hide_collection: number;
+  hide_profile: number;
+  hide_wishlist: number;
+  hide_album: number;
+  hide_leaderboard: number;
+  updated_at: number;
+}
+
+function mapPrivacyRow(row?: UserPrivacyRow): UserPrivacySettings {
+  return {
+    hideInventory: Boolean(row?.hide_inventory),
+    hideCollection: Boolean(row?.hide_collection),
+    hideProfile: Boolean(row?.hide_profile),
+    hideWishlist: Boolean(row?.hide_wishlist),
+    hideAlbum: Boolean(row?.hide_album),
+    hideLeaderboard: Boolean(row?.hide_leaderboard),
+    updatedAt: row?.updated_at ?? 0,
+  };
+}
+
+export function getUserPrivacySettings(
+  db: KageraDatabase,
+  userId: string
+): UserPrivacySettings {
+  const row = db
+    .prepare(
+      `SELECT hide_inventory, hide_collection, hide_profile, hide_wishlist, hide_album, hide_leaderboard, updated_at
+       FROM user_privacy
+       WHERE user_id = ?`
+    )
+    .get(userId) as UserPrivacyRow | undefined;
+  return mapPrivacyRow(row);
+}
+
+export function toggleUserPrivacyTx(
+  db: KageraDatabase,
+  userId: string,
+  category: PrivacyCategory,
+  now: number = Date.now()
+): { settings: UserPrivacySettings; category: PrivacyCategory; isNowPrivate: boolean } {
+  const col = PRIVACY_COL_BY_CATEGORY[category];
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(
+      `INSERT OR IGNORE INTO user_privacy (user_id, updated_at) VALUES (?, ?)`
+    ).run(userId, now);
+    db.prepare(
+      `UPDATE user_privacy
+       SET ${col} = CASE WHEN ${col} = 1 THEN 0 ELSE 1 END,
+           updated_at = ?
+       WHERE user_id = ?`
+    ).run(now, userId);
+
+    const settings = getUserPrivacySettings(db, userId);
+    const isNowPrivate =
+      category === "inventory"
+        ? settings.hideInventory
+        : category === "collection"
+          ? settings.hideCollection
+          : category === "profile"
+            ? settings.hideProfile
+            : category === "wishlist"
+              ? settings.hideWishlist
+              : category === "album"
+                ? settings.hideAlbum
+                : settings.hideLeaderboard;
+
+    return { settings, category, isNowPrivate };
+  });
+
+  return tx();
+}
+
+export function setAllUserPrivacyTx(
+  db: KageraDatabase,
+  userId: string,
+  isPrivate: boolean,
+  now: number = Date.now()
+): UserPrivacySettings {
+  const flag = isPrivate ? 1 : 0;
+  const tx = db.transaction(() => {
+    ensureUserExists(db, userId, now);
+    db.prepare(
+      `INSERT INTO user_privacy
+        (user_id, hide_inventory, hide_collection, hide_profile, hide_wishlist, hide_album, hide_leaderboard, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+        hide_inventory = excluded.hide_inventory,
+        hide_collection = excluded.hide_collection,
+        hide_profile = excluded.hide_profile,
+        hide_wishlist = excluded.hide_wishlist,
+        hide_album = excluded.hide_album,
+        hide_leaderboard = excluded.hide_leaderboard,
+        updated_at = excluded.updated_at`
+    ).run(userId, flag, flag, flag, flag, flag, flag, now);
+    return getUserPrivacySettings(db, userId);
+  });
+
+  return tx();
+}
+
+export function getHiddenLeaderboardUserIds(db: KageraDatabase): Set<string> {
+  const rows = db
+    .prepare(`SELECT user_id FROM user_privacy WHERE hide_leaderboard = 1`)
+    .all() as Array<{ user_id: string }>;
+  return new Set(rows.map((r) => r.user_id));
+}
