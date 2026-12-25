@@ -654,6 +654,8 @@ app.get("/api/admin/auth/github/callback", async (req: AuthedRequest, res: Respo
   }
 });
 
+const LOCK_RELOGIN_GATE_TTL_MS = 15 * 60 * 1000; // 15m re-login window after Lock/Revoke All
+
 app.post("/api/admin/logout", requireFounderAuth, (req: AuthedRequest, res: Response) => {
   const session = req.founderSession!;
   sessionManager.revoke(session.sessionId);
@@ -662,10 +664,22 @@ app.post("/api/admin/logout", requireFounderAuth, (req: AuthedRequest, res: Resp
     action: "session_revoked",
     details: { ipHash: req.clientIpHash },
   });
-  res.setHeader("Set-Cookie", [
-    buildCookieString(COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
-    buildCookieString(GATE_COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
-  ]);
+  const httpsActive = isHttpsRequest(req);
+  const cookies = [buildCookieString(COOKIE_NAME, "", 0, httpsActive, "Strict")];
+  if (ADMIN_STEALTH_PATH) {
+    // Keep a short 15m gate cookie for this already-verified browser so Lock returns cleanly to the Login screen instead of 404
+    const gateToken = signGateToken(Date.now() + LOCK_RELOGIN_GATE_TTL_MS);
+    cookies.push(
+      buildCookieString(
+        GATE_COOKIE_NAME,
+        gateToken,
+        Math.floor(LOCK_RELOGIN_GATE_TTL_MS / 1000),
+        httpsActive,
+        "Lax"
+      )
+    );
+  }
+  res.setHeader("Set-Cookie", cookies);
   res.json({ ok: true });
 });
 
@@ -677,10 +691,21 @@ app.post("/api/admin/revoke-all", requireFounderAuth, (req: AuthedRequest, res: 
     action: "revoke_all_sessions",
     details: { ipHash: req.clientIpHash, revokedCount },
   });
-  res.setHeader("Set-Cookie", [
-    buildCookieString(COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
-    buildCookieString(GATE_COOKIE_NAME, "", 0, isHttpsRequest(req), "Strict"),
-  ]);
+  const httpsActive = isHttpsRequest(req);
+  const cookies = [buildCookieString(COOKIE_NAME, "", 0, httpsActive, "Strict")];
+  if (ADMIN_STEALTH_PATH) {
+    const gateToken = signGateToken(Date.now() + LOCK_RELOGIN_GATE_TTL_MS);
+    cookies.push(
+      buildCookieString(
+        GATE_COOKIE_NAME,
+        gateToken,
+        Math.floor(LOCK_RELOGIN_GATE_TTL_MS / 1000),
+        httpsActive,
+        "Lax"
+      )
+    );
+  }
+  res.setHeader("Set-Cookie", cookies);
   res.json({ ok: true, revokedCount });
 });
 
