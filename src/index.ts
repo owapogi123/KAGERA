@@ -3660,6 +3660,26 @@ async function main(): Promise<void> {
     const botStartedAt = Date.now();
     const runtimeCpuHistory: number[] = [];
     const runtimePingHistory: number[] = [];
+    let runtimeHostCountry: string | null = null;
+    let runtimeHostColo: string | null = null;
+
+    // Resolve the running bot server's true physical edge country ONCE via Cloudflare's public trace endpoint (zero API keys)
+    void (async () => {
+      try {
+        const ctrl = new AbortController();
+        const tId = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch("https://1.1.1.1/cdn-cgi/trace", { signal: ctrl.signal });
+        clearTimeout(tId);
+        if (!res.ok) return;
+        const txt = await res.text();
+        const locMatch = /^loc=([A-Z]{2})$/m.exec(txt);
+        const coloMatch = /^colo=([A-Z]{3})$/m.exec(txt);
+        if (locMatch?.[1]) runtimeHostCountry = locMatch[1];
+        if (coloMatch?.[1]) runtimeHostColo = coloMatch[1];
+      } catch {
+        // Non-fatal if offline/firewalled
+      }
+    })();
 
     const recordRuntimeHeartbeat = () => {
       try {
@@ -3702,6 +3722,8 @@ async function main(): Promise<void> {
           memberCount: totalHumans,
           guilds: connectedGuilds,
           hostNode: process.env.P_SERVER_LOCATION || os.hostname(),
+          hostCountry: runtimeHostCountry,
+          hostColo: runtimeHostColo,
           cpuHistory: [...runtimeCpuHistory],
           pingHistory: [...runtimePingHistory],
           updatedAt: Date.now(),

@@ -30,7 +30,7 @@ import {
   PRIMARY_KAGERA_GUILD_ID,
   adminAdjustItemTx,
   adminGetAuditLog,
-  adminGetGlobeMembers,
+  adminGetGlobeTelemetry,
   adminGetTelemetryOverview,
   adminGrantCosmeticTx,
   adminInspectUser,
@@ -718,7 +718,7 @@ app.get("/api/admin/telemetry", requireFounderAuth, (req: Request, res: Response
 app.get("/api/admin/globe", requireFounderAuth, (req: Request, res: Response) => {
   const q = String(req.query.q ?? "");
   const guildId = typeof req.query.guildId === "string" ? req.query.guildId : undefined;
-  res.json({ members: adminGetGlobeMembers(db, q, 300, guildId) });
+  res.json(adminGetGlobeTelemetry(db, q, 300, guildId));
 });
 
 app.get("/api/admin/catalog", requireFounderAuth, (_req: Request, res: Response) => {
@@ -1970,9 +1970,11 @@ const DASHBOARD_HTML = `<!doctype html>
         <!-- CENTER OPEN SPACE OVER PHOTOREALISTIC 3D EARTH -->
         <div class="center-stage">
           <div class="globe-pill">
-            <span><b id="beaconCountText">0</b> BEACONS</span>
+            <span><b id="beaconCountText">0</b> GEO</span>
             <span>·</span>
-            <span id="coordReadout">14.6°N 121.0°E</span>
+            <span><b id="routeCountText">0</b> ROUTES</span>
+            <span>·</span>
+            <span id="coordReadout">--</span>
             <button id="toggleSpinBtn" class="btn sec sm pill" style="height:24px;padding:0 10px;">Pause</button>
           </div>
 
@@ -2358,6 +2360,9 @@ const DASHBOARD_HTML = `<!doctype html>
 const $ = (id) => document.getElementById(id);
 let catalog = null;
 let globeMembers = [];
+let globeServerHub = null;
+let globeLinks = [];
+let globeStats = { totalCount: 0, geoVerifiedCount: 0, localePendingCount: 0, uniqueRegionCount: 0, routeCount: 0 };
 let selectedMemberId = null;
 let autoSpin = true;
 let liveUptimeBaseMs = 0;
@@ -2913,7 +2918,11 @@ let globeCx = 0;
 let globeCy = 0;
 let globeR = 240;
 let projectedBeacons = [];
+let projectedArcs = [];
+let projectedHub = null;
 let hoveredBeaconId = null;
+let hoveredArcId = null;
+let hoveredHub = false;
 
 const STARS = [];
 for (let i = 0; i < 240; i++) {
@@ -2926,22 +2935,16 @@ for (let i = 0; i < 240; i++) {
   });
 }
 
-function hashOffset(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const a = ((h & 0xffff) / 65535 - 0.5) * 6.0;
-  const b = (((h >>> 16) & 0xffff) / 65535 - 0.5) * 6.0;
-  return [a, b];
-}
-function memberLatLng(m) {
-  const off = hashOffset(m.userId);
-  if (typeof m.lat === "number" && typeof m.lng === "number") {
-    return [m.lat + off[0] * 0.45, m.lng + off[1] * 0.45];
-  }
-  return [14.6 + off[0] * 1.15, 121.0 + off[1] * 1.35];
+function memberLatLng(m, slotIdx, slotTotal) {
+  if (!m || typeof m.lat !== "number" || typeof m.lng !== "number") return null;
+  if (!slotTotal || slotTotal <= 1) return [m.lat, m.lng];
+  // Clean concentric micro-ring strictly within the verified region so pins never overlap
+  const idx = slotIdx || 0;
+  if (idx === 0) return [m.lat, m.lng];
+  const angle = idx * 2.399963229728653; // golden angle
+  const rad = Math.min(1.25, 0.28 + Math.sqrt(idx) * 0.24);
+  const cosLat = Math.max(0.28, Math.cos((m.lat * Math.PI) / 180));
+  return [m.lat + Math.sin(angle) * rad, m.lng + (Math.cos(angle) * rad) / cosLat];
 }
 function latLngToUnit(latDeg, lngDeg) {
   const lat = (latDeg * Math.PI) / 180;
@@ -2957,9 +2960,59 @@ function rotateUnit(p, rx, ry) {
   const z2 = p.y * sx + z1 * cx;
   return { x: x1, y: y2, z: z2 };
 }
+function slerpOrbitPoint(a, b, f, peakAlt) {
+  const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+  const omega = Math.acos(dot);
+  let ux, uy, uz;
+  if (omega < 0.0005) {
+    ux = a.x; uy = a.y; uz = a.z;
+  } else if (Math.PI - omega < 0.002) {
+    // Antipodal safe orthogonal axis so orbital arc still arches cleanly above the sphere
+    const ax = Math.abs(a.y) < 0.9 ? 0 : 1, ay = Math.abs(a.y) < 0.9 ? 1 : 0, az = 0;
+    let nx = a.y * az - a.z * ay, ny = a.z * ax - a.x * az, nz = a.x * ay - a.y * ax;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    const ang = f * Math.PI;
+    ux = a.x * Math.cos(ang) + nx * Math.sin(ang);
+    uy = a.y * Math.cos(ang) + ny * Math.sin(ang);
+    uz = a.z * Math.cos(ang) + nz * Math.sin(ang);
+  } else {
+    const sinO = Math.sin(omega);
+    const s0 = Math.sin((1 - f) * omega) / sinO;
+    const s1 = Math.sin(f * omega) / sinO;
+    ux = a.x * s0 + b.x * s1;
+    uy = a.y * s0 + b.y * s1;
+    uz = a.z * s0 + b.z * s1;
+  }
+  const r = 1.0 + Math.sin(Math.PI * f) * peakAlt;
+  return { x: ux * r, y: uy * r, z: uz * r };
+}
+function isOrbitVisible(pr) {
+  // Exact 3D Earth horizon limb occlusion: visible if in front of horizon OR elevated outside unit disk silhouette
+  return pr.z > 0.0 || (pr.x * pr.x + pr.y * pr.y) > 0.992;
+}
+function fmtCoordPair(lat, lng) {
+  return Math.abs(lat).toFixed(1) + (lat >= 0 ? "°N " : "°S ") + Math.abs(lng).toFixed(1) + (lng >= 0 ? "°E" : "°W");
+}
+function fmtAgeShort(ts) {
+  if (!ts) return "--";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return sec + "s ago";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + "m ago";
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return hr + "h ago";
+  return Math.floor(hr / 24) + "d ago";
+}
 function focusGlobeOnMember(m) {
-  if (!m) return;
-  const ll = memberLatLng(m);
+  const ll = memberLatLng(m, 0, 1);
+  if (!ll) {
+    if (globeServerHub) {
+      targetRotY = -(globeServerHub.lng * Math.PI) / 180;
+      targetRotX = Math.max(-0.85, Math.min(0.85, (globeServerHub.lat * Math.PI) / 180));
+    }
+    return;
+  }
   targetRotY = -(ll[1] * Math.PI) / 180;
   targetRotX = Math.max(-0.85, Math.min(0.85, (ll[0] * Math.PI) / 180));
 }
@@ -3196,62 +3249,271 @@ function renderSpaceAndEarth(t) {
   ctx.arc(globeCx, globeCy, globeR * 1.006, 0, Math.PI * 2);
   ctx.stroke();
 
-  const hubUnit = latLngToUnit(14.6, 121.0);
   const pulse = (t * 0.0012) % 1;
   projectedBeacons = [];
+  projectedArcs = [];
+  projectedHub = null;
   const labelCandidates = [];
+
+  const activeFocusUid = hoveredBeaconId || selectedMemberId;
+  const hasAnyArcFocus = Boolean(
+    hoveredArcId ||
+      hoveredHub ||
+      (activeFocusUid && globeLinks.some((lk) => lk.memberIds && lk.memberIds.includes(activeFocusUid)))
+  );
+
+  // ---- 1. REAL SQL GREAT-CIRCLE ORBITAL TELEMETRY ARCS (SLERP + 3D HORIZON OCCLUSION + COMET PACKETS) ----
+  const ARC_STEPS = 52;
+  for (let li = 0; li < globeLinks.length; li++) {
+    const lk = globeLinks[li];
+    const uA = latLngToUnit(lk.fromLat, lk.fromLng);
+    const uB = latLngToUnit(lk.toLat, lk.toLng);
+    const dotAB = Math.max(-1, Math.min(1, uA.x * uB.x + uA.y * uB.y + uA.z * uB.z));
+    const omega = Math.acos(dotAB);
+    if (omega < 0.025) continue;
+
+    const kindOffset = lk.kind === "region_uplink" ? 0 : lk.kind === "invite" ? 0.032 : 0.056;
+    const peakAlt = 0.085 + Math.min(0.28, (omega / Math.PI) * 0.31) + kindOffset;
+    const weight = Math.min(1, Math.log2((lk.memberCount || lk.eventCount || 1) + 1) / 4.2);
+
+    const isFocused =
+      hoveredArcId === lk.id ||
+      (hoveredHub && lk.kind === "region_uplink") ||
+      Boolean(activeFocusUid && lk.memberIds && lk.memberIds.includes(activeFocusUid));
+    const dimMul = hasAnyArcFocus ? (isFocused ? 1.0 : 0.34) : 0.86;
+
+    // Palette strictly tied to real SQL route type
+    let rgb = [125, 211, 252]; // region_uplink: aerospace cyan-ice
+    let headHex = "#e0f2fe";
+    if (lk.kind === "invite") {
+      rgb = [245, 196, 81]; // invite: sovereign gold
+      headHex = "#fff2be";
+    } else if (lk.kind === "trade" || lk.kind === "duel") {
+      rgb = [53, 212, 153]; // trade / duel: signal emerald
+      headHex = "#bbf7d0";
+    }
+    if (isFocused && lk.kind === "region_uplink") {
+      rgb = [246, 212, 118];
+      headHex = "#ffffff";
+    }
+
+    const pts = [];
+    for (let s = 0; s <= ARC_STEPS; s++) {
+      const f = s / ARC_STEPS;
+      const p3 = slerpOrbitPoint(uA, uB, f, peakAlt);
+      const pr = rotateUnit(p3, rotX, rotY);
+      pts.push({
+        f,
+        sx: globeCx + pr.x * globeR,
+        sy: globeCy - pr.y * globeR,
+        z: pr.z,
+        vis: isOrbitVisible(pr),
+      });
+    }
+
+    const visiblePts = [];
+    for (let s = 0; s < pts.length; s++) {
+      if (pts[s].vis) visiblePts.push(pts[s]);
+    }
+    if (visiblePts.length >= 2) {
+      projectedArcs.push({ link: lk, pts });
+    }
+
+    // Pass A: Soft atmospheric bloom halo
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    let penDown = false;
+    for (let s = 0; s <= ARC_STEPS; s++) {
+      const pt = pts[s];
+      if (pt.vis) {
+        if (!penDown) { ctx.moveTo(pt.sx, pt.sy); penDown = true; }
+        else ctx.lineTo(pt.sx, pt.sy);
+      } else {
+        penDown = false;
+      }
+    }
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + ((isFocused ? 0.24 : 0.10) * dimMul).toFixed(3) + ")";
+    ctx.lineWidth = ((isFocused ? 5.6 : 3.6) + weight * 2.2) * dpr;
+    ctx.stroke();
+
+    // Pass B: Tapered optical core filament (smooth endpoint fade + depth shading)
+    const coreBaseW = ((isFocused ? 1.85 : 1.15) + weight * 0.95) * dpr;
+    for (let s = 0; s < ARC_STEPS; s++) {
+      const p0 = pts[s], p1 = pts[s + 1];
+      if (!p0.vis || !p1.vis) continue;
+      const midF = (p0.f + p1.f) * 0.5;
+      const taper = Math.pow(Math.sin(Math.PI * midF), 0.58);
+      const depthFade = Math.max(0.28, Math.min(1, (p0.z + p1.z) * 0.5 + 0.72));
+      const alpha = (0.14 + (isFocused ? 0.76 : 0.52) * taper) * depthFade * dimMul;
+      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(3) + ")";
+      ctx.lineWidth = coreBaseW * (0.55 + 0.45 * taper);
+      ctx.beginPath();
+      ctx.moveTo(p0.sx, p0.sy);
+      ctx.lineTo(p1.sx, p1.sy);
+      ctx.stroke();
+    }
+
+    // Pass C: Subtle ground-anchor pulse ring at source region touchdown
+    const startRot = rotateUnit(uA, rotX, rotY);
+    if (startRot.z > 0.08) {
+      const ax = globeCx + startRot.x * globeR;
+      const ay = globeCy - startRot.y * globeR;
+      const rWave = (pulse + li * 0.23) % 1;
+      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (((1 - rWave) * (isFocused ? 0.62 : 0.28)) * dimMul).toFixed(3) + ")";
+      ctx.lineWidth = 1.05 * dpr;
+      ctx.beginPath();
+      ctx.arc(ax, ay, (3.5 + rWave * (isFocused ? 17 : 12)) * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Pass D: Tapered luminous orbital comets (1-3 per real SQL route scaled by member/event count)
+    const cometCount = lk.memberCount >= 10 || lk.eventCount >= 8 ? 3 : lk.memberCount >= 3 || lk.eventCount >= 3 ? 2 : 1;
+    const speed = 0.00018 + weight * 0.00009;
+    const tailSteps = 8;
+    for (let cIdx = 0; cIdx < cometCount; cIdx++) {
+      const headF = (t * speed + li * 0.21 + cIdx / cometCount) % 1;
+      for (let ts = tailSteps; ts >= 1; ts--) {
+        const f0 = headF - ts * 0.013;
+        const f1 = headF - (ts - 1) * 0.013;
+        if (f0 < 0 || f1 > 1) continue;
+        const rp0 = rotateUnit(slerpOrbitPoint(uA, uB, f0, peakAlt), rotX, rotY);
+        const rp1 = rotateUnit(slerpOrbitPoint(uA, uB, f1, peakAlt), rotX, rotY);
+        if (!isOrbitVisible(rp0) || !isOrbitVisible(rp1)) continue;
+        const fade = (1 - ts / (tailSteps + 1)) * Math.sin(Math.PI * Math.max(0, Math.min(1, f1)));
+        ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (fade * (isFocused ? 0.92 : 0.68) * dimMul).toFixed(3) + ")";
+        ctx.lineWidth = (1.1 + fade * (isFocused ? 2.4 : 1.7)) * dpr;
+        ctx.beginPath();
+        ctx.moveTo(globeCx + rp0.x * globeR, globeCy - rp0.y * globeR);
+        ctx.lineTo(globeCx + rp1.x * globeR, globeCy - rp1.y * globeR);
+        ctx.stroke();
+      }
+      const headRot = rotateUnit(slerpOrbitPoint(uA, uB, headF, peakAlt), rotX, rotY);
+      if (isOrbitVisible(headRot)) {
+        const hx = globeCx + headRot.x * globeR;
+        const hy = globeCy - headRot.y * globeR;
+        const endFade = Math.min(1, Math.sin(Math.PI * headF) * 2.4);
+        const cg = ctx.createRadialGradient(hx, hy, 0, hx, hy, (isFocused ? 9.5 : 6.5) * dpr);
+        cg.addColorStop(0, "rgba(255,255,255," + (0.95 * endFade * dimMul).toFixed(3) + ")");
+        cg.addColorStop(0.4, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.55 * endFade * dimMul).toFixed(3) + ")");
+        cg.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.arc(hx, hy, (isFocused ? 9.5 : 6.5) * dpr, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = headHex;
+        ctx.globalAlpha = Math.max(0.15, endFade * dimMul);
+        ctx.beginPath();
+        ctx.arc(hx, hy, (isFocused ? 2.4 : 1.85) * dpr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- 2. REAL LIVE SERVER CORE NODE RETICLE (FROM SQL bot_runtime_stats) ----
+  if (globeServerHub) {
+    const hu = latLngToUnit(globeServerHub.lat, globeServerHub.lng);
+    const hrp = rotateUnit(hu, rotX, rotY);
+    if (hrp.z > 0.04) {
+      const hx = globeCx + hrp.x * globeR;
+      const hy = globeCy - hrp.y * globeR;
+      projectedHub = { hub: globeServerHub, x: hx, y: hy, z: hrp.z };
+
+      ctx.save();
+      // Expanding cyan telemetry radar ring
+      const hw = (pulse * 1.15) % 1;
+      ctx.strokeStyle = "rgba(125, 211, 252, " + ((1 - hw) * (hoveredHub ? 0.85 : 0.55)).toFixed(3) + ")";
+      ctx.lineWidth = 1.3 * dpr;
+      ctx.beginPath();
+      ctx.arc(hx, hy, (6 + hw * 22) * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Rotating precision dashed orbital reticle
+      ctx.translate(hx, hy);
+      ctx.rotate(t * 0.00055);
+      ctx.setLineDash([4 * dpr, 3.5 * dpr]);
+      ctx.strokeStyle = hoveredHub ? "rgba(255, 255, 255, 0.95)" : "rgba(186, 230, 253, 0.72)";
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath();
+      ctx.arc(0, 0, (hoveredHub ? 13.5 : 11.5) * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Crisp diamond core beacon
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = "#ffffff";
+      ctx.shadowColor = "rgba(125, 211, 252, 0.9)";
+      ctx.shadowBlur = 10 * dpr;
+      const dSize = (hoveredHub ? 4.4 : 3.6) * dpr;
+      ctx.fillRect(-dSize, -dSize, dSize * 2, dSize * 2);
+      ctx.restore();
+
+      // Architectural monochrome server node pill tag
+      ctx.save();
+      const hubTag = "NODE · " + String(globeServerHub.label || globeServerHub.countryCode).toUpperCase();
+      ctx.font = "600 " + (9.5 * dpr) + "px Consolas, monospace";
+      const htw = ctx.measureText(hubTag).width + 22 * dpr;
+      const hth = 20 * dpr;
+      const hbx = hx + 16 * dpr;
+      const hby = hy - hth * 0.5;
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.55)";
+      ctx.lineWidth = 1 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(hx + 10 * dpr, hy);
+      ctx.lineTo(hbx, hy);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.roundRect(hbx, hby, htw, hth, hth / 2);
+      ctx.fillStyle = "rgba(10, 14, 22, 0.90)";
+      ctx.fill();
+      ctx.strokeStyle = hoveredHub ? "#ffffff" : "rgba(125, 211, 252, 0.45)";
+      ctx.lineWidth = 1.1 * dpr;
+      ctx.stroke();
+
+      ctx.fillStyle = globeServerHub.online ? "#7dd3fc" : "#94a3b8";
+      ctx.beginPath();
+      ctx.arc(hbx + 9 * dpr, hy, 2.5 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#e0f2fe";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hubTag, hbx + 16 * dpr, hy + 0.5 * dpr);
+      ctx.restore();
+    }
+  }
+
+  // ---- 3. REAL GEO-VERIFIED PLAYER BEACONS (ZERO FAKE FALLBACK COORDS!) ----
+  const regionTotals = new Map();
+  for (let i = 0; i < globeMembers.length; i++) {
+    const m = globeMembers[i];
+    if (typeof m.lat !== "number" || typeof m.lng !== "number") continue;
+    regionTotals.set(m.regionLabel, (regionTotals.get(m.regionLabel) || 0) + 1);
+  }
+  const regionSeen = new Map();
 
   for (let i = 0; i < globeMembers.length; i++) {
     const m = globeMembers[i];
-    const ll = memberLatLng(m);
+    if (typeof m.lat !== "number" || typeof m.lng !== "number") continue;
+    const rIdx = regionSeen.get(m.regionLabel) || 0;
+    regionSeen.set(m.regionLabel, rIdx + 1);
+    const ll = memberLatLng(m, rIdx, regionTotals.get(m.regionLabel) || 1);
+    if (!ll) continue;
+
     const u = latLngToUnit(ll[0], ll[1]);
     const rp = rotateUnit(u, rotX, rotY);
-
-    if (i < 12) {
-      const midRaw = { x: u.x + hubUnit.x, y: u.y + hubUnit.y, z: u.z + hubUnit.z };
-      const midLen = Math.hypot(midRaw.x, midRaw.y, midRaw.z) || 1;
-      const dist = Math.hypot(u.x - hubUnit.x, u.y - hubUnit.y, u.z - hubUnit.z);
-      if (dist > 0.06) {
-        const elev = 1.0 + Math.min(0.32, dist * 0.22);
-        const ctrl = { x: (midRaw.x / midLen) * elev, y: (midRaw.y / midLen) * elev, z: (midRaw.z / midLen) * elev };
-        ctx.beginPath();
-        let prevVis = false;
-        for (let s = 0; s <= 22; s++) {
-          const f = s / 22, inv = 1 - f;
-          const pr = rotateUnit({
-            x: inv * inv * u.x + 2 * inv * f * ctrl.x + f * f * hubUnit.x,
-            y: inv * inv * u.y + 2 * inv * f * ctrl.y + f * f * hubUnit.y,
-            z: inv * inv * u.z + 2 * inv * f * ctrl.z + f * f * hubUnit.z,
-          }, rotX, rotY);
-          const sx = globeCx + pr.x * globeR, sy = globeCy - pr.y * globeR;
-          if (pr.z > -0.08) { if (!prevVis) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy); prevVis = true; }
-          else prevVis = false;
-        }
-        ctx.strokeStyle = i % 2 === 0 ? "rgba(53, 212, 153, 0.34)" : "rgba(232, 188, 84, 0.38)";
-        ctx.lineWidth = 1.2 * dpr;
-        ctx.stroke();
-
-        const tf = (t * 0.00028 + i * 0.17) % 1, invT = 1 - tf;
-        const lr = rotateUnit({
-          x: invT * invT * u.x + 2 * invT * tf * ctrl.x + tf * tf * hubUnit.x,
-          y: invT * invT * u.y + 2 * invT * tf * ctrl.y + tf * tf * hubUnit.y,
-          z: invT * invT * u.z + 2 * invT * tf * ctrl.z + tf * tf * hubUnit.z,
-        }, rotX, rotY);
-        if (lr.z > 0) {
-          ctx.fillStyle = "#ffe388";
-          ctx.beginPath();
-          ctx.arc(globeCx + lr.x * globeR, globeCy - lr.y * globeR, 2.2 * dpr, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
 
     if (rp.z <= 0.06) continue;
     const sx = globeCx + rp.x * globeR;
     const sy = globeCy - rp.y * globeR;
     const isSel = m.userId === selectedMemberId;
     const isHov = m.userId === hoveredBeaconId;
-    const spikeH = (isSel ? 22 : 11 + Math.min(14, (m.cardCount || 1) * 0.9)) * dpr;
+    const spikeH = (isSel ? 22 : 10 + Math.min(14, (m.cardCount || 1) * 0.85)) * dpr;
     const tipX = globeCx + rp.x * (globeR + spikeH);
     const tipY = globeCy - rp.y * (globeR + spikeH);
 
@@ -3259,7 +3521,7 @@ function renderSpaceAndEarth(t) {
     gLine.addColorStop(0, "rgba(232, 188, 84, 0.95)");
     gLine.addColorStop(1, "rgba(223, 107, 36, 0.95)");
     ctx.strokeStyle = gLine;
-    ctx.lineWidth = (isSel || isHov ? 2.6 : 1.6) * dpr;
+    ctx.lineWidth = (isSel || isHov ? 2.6 : 1.55) * dpr;
     ctx.beginPath();
     ctx.moveTo(sx, sy);
     ctx.lineTo(tipX, tipY);
@@ -3276,13 +3538,13 @@ function renderSpaceAndEarth(t) {
 
     ctx.fillStyle = isSel ? "#ffffff" : "#e8bc54";
     ctx.beginPath();
-    ctx.arc(sx, sy, (isSel || isHov ? 4.4 : 2.9) * dpr, 0, Math.PI * 2);
+    ctx.arc(sx, sy, (isSel || isHov ? 4.4 : 2.8) * dpr, 0, Math.PI * 2);
     ctx.fill();
 
     if (isSel || i < 6) {
       const rpRing = (pulse + i * 0.18) % 1;
-      ctx.strokeStyle = "rgba(232, 188, 84, " + ((1 - rpRing) * (isSel ? 0.9 : 0.5)).toFixed(2) + ")";
-      ctx.lineWidth = (isSel ? 1.8 : 1.1) * dpr;
+      ctx.strokeStyle = "rgba(232, 188, 84, " + ((1 - rpRing) * (isSel ? 0.9 : 0.46)).toFixed(2) + ")";
+      ctx.lineWidth = (isSel ? 1.8 : 1.05) * dpr;
       ctx.beginPath();
       ctx.arc(sx, sy, (4 + rpRing * (isSel ? 22 : 13)) * dpr, 0, Math.PI * 2);
       ctx.stroke();
@@ -3367,6 +3629,13 @@ function renderSpaceAndEarth(t) {
   const overlay = $("earthOverlay");
   const tip = $("globeTip");
   if (!overlay) return;
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 0.0001) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
   function hitBeacon(clientX, clientY) {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const mx = clientX * dpr, my = clientY * dpr;
@@ -3374,6 +3643,26 @@ function renderSpaceAndEarth(t) {
     for (const b of projectedBeacons) {
       const d = Math.min(Math.hypot(mx - b.x, my - b.y), Math.hypot(mx - b.tipX, my - b.tipY));
       if (d < bestDist) { bestDist = d; best = b; }
+    }
+    return best;
+  }
+  function hitHub(clientX, clientY) {
+    if (!projectedHub) return null;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const d = Math.hypot(clientX * dpr - projectedHub.x, clientY * dpr - projectedHub.y);
+    return d < 22 * dpr ? projectedHub : null;
+  }
+  function hitArc(clientX, clientY) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const mx = clientX * dpr, my = clientY * dpr;
+    let best = null, bestDist = 11 * dpr;
+    for (const a of projectedArcs) {
+      const pts = a.pts;
+      for (let s = 0; s < pts.length - 1; s++) {
+        if (!pts[s].vis || !pts[s + 1].vis) continue;
+        const d = distToSegment(mx, my, pts[s].sx, pts[s].sy, pts[s + 1].sx, pts[s + 1].sy);
+        if (d < bestDist) { bestDist = d; best = a.link; }
+      }
     }
     return best;
   }
@@ -3392,22 +3681,86 @@ function renderSpaceAndEarth(t) {
     const hit = hitBeacon(e.clientX, e.clientY);
     if (hit) {
       hoveredBeaconId = hit.member.userId;
+      hoveredArcId = null;
+      hoveredHub = false;
       tip.innerHTML =
         '<div style="color:#ffffff;font-weight:600;font-size:12px;">' + esc(hit.member.displayName) + '</div>' +
         '<div style="color:var(--muted);font-size:10px;">ID: ' + esc(hit.member.userId) + '</div>' +
         '<div style="margin-top:4px;font-size:10.5px;color:rgba(255,255,255,0.78);">' + esc(hit.member.regionLabel) + '</div>' +
         '<div style="color:#ffffff;font-size:10.5px;margin-top:2px;">' + fmtNum(hit.member.cardCount) + ' Cards · ' + fmtNum(hit.member.gold) + ' Gold</div>';
-      tip.style.left = Math.min(window.innerWidth - 220, e.clientX + 16) + "px";
+      tip.style.left = Math.min(window.innerWidth - 230, e.clientX + 16) + "px";
       tip.style.top = Math.max(12, e.clientY - 14) + "px";
       tip.style.display = "block";
       overlay.style.cursor = "pointer";
-    } else {
-      hoveredBeaconId = null; tip.style.display = "none"; overlay.style.cursor = "grab";
+      return;
     }
+    const hubHit = hitHub(e.clientX, e.clientY);
+    if (hubHit) {
+      hoveredBeaconId = null;
+      hoveredArcId = null;
+      hoveredHub = true;
+      const h = hubHit.hub;
+      tip.innerHTML =
+        '<div style="color:#7dd3fc;font-weight:600;font-size:11px;letter-spacing:0.06em;">LIVE BOT CORE NODE</div>' +
+        '<div style="color:#ffffff;font-weight:600;font-size:12.5px;margin-top:2px;">' + esc(h.label) + '</div>' +
+        '<div style="color:var(--muted);font-size:10px;">Host: ' + esc(h.nodeName) + (h.pingMs != null ? ' · ' + h.pingMs + ' ms' : '') + '</div>' +
+        '<div style="color:rgba(255,255,255,0.82);font-size:10.5px;margin-top:4px;">' + fmtNum(globeStats.geoVerifiedCount) + ' Geo-Verified · ' + fmtNum(globeStats.routeCount) + ' Live Routes</div>';
+      tip.style.left = Math.min(window.innerWidth - 240, e.clientX + 16) + "px";
+      tip.style.top = Math.max(12, e.clientY - 14) + "px";
+      tip.style.display = "block";
+      overlay.style.cursor = "pointer";
+      return;
+    }
+    const arcHit = hitArc(e.clientX, e.clientY);
+    if (arcHit) {
+      hoveredBeaconId = null;
+      hoveredHub = false;
+      hoveredArcId = arcHit.id;
+      const kindLabel =
+        arcHit.kind === "region_uplink"
+          ? "REGION UPLINK"
+          : arcHit.kind === "invite"
+            ? "INVITE ROUTE"
+            : arcHit.kind === "trade"
+              ? "TRADE ROUTE"
+              : "DUEL ROUTE";
+      const badgeColor =
+        arcHit.kind === "region_uplink" ? "#7dd3fc" : arcHit.kind === "invite" ? "#f5c451" : "#35d499";
+      const metricLine =
+        arcHit.kind === "region_uplink"
+          ? fmtNum(arcHit.memberCount) + " Verified Player" + (arcHit.memberCount === 1 ? "" : "s") + " · " + fmtNum(arcHit.totalCards) + " Cards"
+          : fmtNum(arcHit.eventCount) + " SQL " + arcHit.kind + (arcHit.eventCount === 1 ? "" : "s") + " · " + fmtNum(arcHit.memberCount) + " Players";
+      tip.innerHTML =
+        '<div style="color:' + badgeColor + ';font-weight:600;font-size:10px;letter-spacing:0.08em;">' + kindLabel + '</div>' +
+        '<div style="color:#ffffff;font-weight:600;font-size:12px;margin-top:2px;">' + esc(arcHit.fromLabel) + ' → ' + esc(arcHit.toLabel) + '</div>' +
+        '<div style="color:rgba(255,255,255,0.82);font-size:10.5px;margin-top:4px;">' + metricLine + '</div>' +
+        '<div style="color:var(--muted);font-size:10px;margin-top:2px;">Last SQL activity: ' + esc(fmtAgeShort(arcHit.lastActivityAt)) + '</div>';
+      tip.style.left = Math.min(window.innerWidth - 260, e.clientX + 16) + "px";
+      tip.style.top = Math.max(12, e.clientY - 14) + "px";
+      tip.style.display = "block";
+      overlay.style.cursor = "pointer";
+      return;
+    }
+    hoveredBeaconId = null; hoveredArcId = null; hoveredHub = false;
+    tip.style.display = "none"; overlay.style.cursor = "grab";
   });
   overlay.addEventListener("click", (e) => {
     const hit = hitBeacon(e.clientX, e.clientY);
-    if (hit) selectMember(hit.member, true);
+    if (hit) { selectMember(hit.member, true); return; }
+    const hubHit = hitHub(e.clientX, e.clientY);
+    if (hubHit) {
+      targetRotY = -(hubHit.hub.lng * Math.PI) / 180;
+      targetRotX = Math.max(-0.85, Math.min(0.85, (hubHit.hub.lat * Math.PI) / 180));
+      $("coordReadout").textContent = "NODE · " + fmtCoordPair(hubHit.hub.lat, hubHit.hub.lng);
+      return;
+    }
+    const arcHit = hitArc(e.clientX, e.clientY);
+    if (arcHit) {
+      const midLat = (arcHit.fromLat + arcHit.toLat) * 0.5;
+      const midLng = (arcHit.fromLng + arcHit.toLng) * 0.5;
+      targetRotY = -(midLng * Math.PI) / 180;
+      targetRotX = Math.max(-0.85, Math.min(0.85, (midLat * Math.PI) / 180));
+    }
   });
 })();
 
@@ -3448,10 +3801,16 @@ function selectMember(m, focusGlobe) {
     switchTab("controls");
     inspectTargetUser();
   };
-  const ll = memberLatLng(m);
-  $("coordReadout").textContent = Math.abs(ll[0]).toFixed(1) + (ll[0] >= 0 ? "°N " : "°S ") + Math.abs(ll[1]).toFixed(1) + (ll[1] >= 0 ? "°E" : "°W");
+  const ll = memberLatLng(m, 0, 1);
+  if (ll) {
+    $("coordReadout").textContent = fmtCoordPair(ll[0], ll[1]);
+  } else if (globeServerHub) {
+    $("coordReadout").textContent = "LOCALE PENDING · NODE " + globeServerHub.countryCode;
+  } else {
+    $("coordReadout").textContent = "LOCALE PENDING";
+  }
   document.querySelectorAll("#joinManifestBody tr.pick").forEach((tr) => tr.classList.toggle("selected", tr.dataset.uid === m.userId));
-  if (focusGlobe) focusGlobeOnMember(m);
+  if (focusGlobe && ll) focusGlobeOnMember(m);
 }
 
 const liveCpuSamples = [];
@@ -3645,7 +4004,20 @@ async function refreshGlobeAndPlayers(isBackgroundPoll) {
   }
 
   globeMembers = incoming;
-  $("beaconCountText").textContent = String(globeMembers.length);
+  globeServerHub = data.serverHub || null;
+  globeLinks = Array.isArray(data.links) ? data.links : [];
+  globeStats = data.stats || {
+    totalCount: incoming.length,
+    geoVerifiedCount: incoming.filter((m) => typeof m.lat === "number" && typeof m.lng === "number").length,
+    localePendingCount: incoming.filter((m) => typeof m.lat !== "number" || typeof m.lng !== "number").length,
+    uniqueRegionCount: 0,
+    routeCount: globeLinks.length,
+  };
+  $("beaconCountText").textContent = globeStats.geoVerifiedCount + "/" + globeStats.totalCount;
+  if ($("routeCountText")) $("routeCountText").textContent = String(globeStats.routeCount);
+  if (!selectedMemberId && globeServerHub && $("coordReadout")) {
+    $("coordReadout").textContent = "NODE · " + globeServerHub.label;
+  }
 
   if (newlyJoined && isBackgroundPoll) {
     showToast("✦ New Member Joined: " + (newlyJoined.displayName || newlyJoined.username));

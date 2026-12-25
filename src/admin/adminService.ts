@@ -853,6 +853,8 @@ export interface BotRuntimeStatsSnapshot {
   memberCount: number;
   guilds?: ConnectedGuildInfo[];
   hostNode: string;
+  hostCountry?: string | null;
+  hostColo?: string | null;
   cpuHistory?: number[];
   pingHistory?: number[];
   updatedAt: number;
@@ -877,6 +879,7 @@ export interface GlobeMemberRecord {
   regionLabel: string;
   lat: number | null;
   lng: number | null;
+  geoVerified: boolean;
   inviteCode: string | null;
   inviterId: string | null;
   joinedAt: number;
@@ -1031,6 +1034,7 @@ export function adminGetGlobeMembers(
     regionLabel: r.region_label || "Discord Privacy (Locale Pending)",
     lat: r.lat,
     lng: r.lng,
+    geoVerified: typeof r.lat === "number" && typeof r.lng === "number",
     inviteCode: r.invite_code,
     inviterId: r.inviter_id,
     joinedAt: r.joined_at,
@@ -1043,6 +1047,341 @@ export function adminGetGlobeMembers(
     glassStarEntities: getItemQty(db, r.user_id, "glass_star_entity"),
     clanTag: r.clan_tag,
   }));
+}
+
+const HOST_COUNTRY_GEO: Record<string, { label: string; lat: number; lng: number }> = {
+  RO: { label: "Bucharest, RO", lat: 44.4268, lng: 26.1025 },
+  DE: { label: "Frankfurt, DE", lat: 50.1109, lng: 8.6821 },
+  NL: { label: "Amsterdam, NL", lat: 52.3676, lng: 4.9041 },
+  GB: { label: "London, UK", lat: 51.5072, lng: -0.1276 },
+  UK: { label: "London, UK", lat: 51.5072, lng: -0.1276 },
+  FR: { label: "Paris, FR", lat: 48.8566, lng: 2.3522 },
+  PL: { label: "Warsaw, PL", lat: 52.2297, lng: 21.0122 },
+  US: { label: "Virginia, US", lat: 39.0438, lng: -77.4874 },
+  CA: { label: "Toronto, CA", lat: 43.6532, lng: -79.3832 },
+  SG: { label: "Singapore, SG", lat: 1.3521, lng: 103.8198 },
+  PH: { label: "Manila, PH", lat: 14.5995, lng: 120.9842 },
+  JP: { label: "Tokyo, JP", lat: 35.6762, lng: 139.6503 },
+  KR: { label: "Seoul, KR", lat: 37.5665, lng: 126.978 },
+  AU: { label: "Sydney, AU", lat: -33.8688, lng: 151.2093 },
+  BR: { label: "Sao Paulo, BR", lat: -23.5505, lng: -46.6333 },
+  IN: { label: "Mumbai, IN", lat: 19.076, lng: 72.8777 },
+  ID: { label: "Jakarta, ID", lat: -6.2088, lng: 106.8456 },
+  VN: { label: "Hanoi, VN", lat: 21.0278, lng: 105.8342 },
+  TH: { label: "Bangkok, TH", lat: 13.7563, lng: 100.5018 },
+  MY: { label: "Kuala Lumpur, MY", lat: 3.139, lng: 101.6869 },
+  TW: { label: "Taipei, TW", lat: 25.033, lng: 121.5654 },
+  HK: { label: "Hong Kong, HK", lat: 22.3193, lng: 114.1694 },
+  ES: { label: "Madrid, ES", lat: 40.4168, lng: -3.7038 },
+  IT: { label: "Milan, IT", lat: 45.4642, lng: 9.19 },
+  SE: { label: "Stockholm, SE", lat: 59.3293, lng: 18.0686 },
+  FI: { label: "Helsinki, FI", lat: 60.1699, lng: 24.9384 },
+  NO: { label: "Oslo, NO", lat: 59.9139, lng: 10.7522 },
+  CH: { label: "Zurich, CH", lat: 47.3769, lng: 8.5417 },
+  CZ: { label: "Prague, CZ", lat: 50.0755, lng: 14.4378 },
+  AT: { label: "Vienna, AT", lat: 48.2082, lng: 16.3738 },
+  UA: { label: "Kyiv, UA", lat: 50.4501, lng: 30.5234 },
+  TR: { label: "Istanbul, TR", lat: 41.0082, lng: 28.9784 },
+  MX: { label: "Mexico City, MX", lat: 19.4326, lng: -99.1332 },
+  BG: { label: "Sofia, BG", lat: 42.6977, lng: 23.3219 },
+  HU: { label: "Budapest, HU", lat: 47.4979, lng: 19.0402 },
+};
+
+const TIMEZONE_TO_COUNTRY: Record<string, string> = {
+  "Asia/Manila": "PH",
+  "Europe/Bucharest": "RO",
+  "Europe/Berlin": "DE",
+  "Europe/Amsterdam": "NL",
+  "Europe/London": "GB",
+  "Europe/Paris": "FR",
+  "Europe/Warsaw": "PL",
+  "Asia/Singapore": "SG",
+  "Asia/Tokyo": "JP",
+  "Asia/Seoul": "KR",
+  "America/New_York": "US",
+  "America/Chicago": "US",
+  "America/Los_Angeles": "US",
+  "America/Toronto": "CA",
+  "Australia/Sydney": "AU",
+};
+
+export interface GlobeServerHub {
+  label: string;
+  nodeName: string;
+  countryCode: string;
+  colo: string | null;
+  lat: number;
+  lng: number;
+  pingMs: number | null;
+  online: boolean;
+}
+
+export type GlobeTelemetryLinkKind = "region_uplink" | "invite" | "trade" | "duel";
+
+export interface GlobeTelemetryLink {
+  id: string;
+  kind: GlobeTelemetryLinkKind;
+  fromLat: number;
+  fromLng: number;
+  fromLabel: string;
+  toLat: number;
+  toLng: number;
+  toLabel: string;
+  memberCount: number;
+  eventCount: number;
+  totalCards: number;
+  lastActivityAt: number;
+  memberIds: string[];
+}
+
+export interface GlobeTelemetryPayload {
+  members: GlobeMemberRecord[];
+  serverHub: GlobeServerHub | null;
+  links: GlobeTelemetryLink[];
+  stats: {
+    totalCount: number;
+    geoVerifiedCount: number;
+    localePendingCount: number;
+    uniqueRegionCount: number;
+    routeCount: number;
+  };
+}
+
+function inferCountryCodeFromNodeName(rawNode: string | null | undefined): string | null {
+  const upper = (rawNode ?? "").trim().toUpperCase();
+  if (!upper) return null;
+  // Match datacenter tokens such as FREE-EU-RO-13, EU-DE-02, US-EAST-1, SG-01, PH-MNL
+  const tokens = upper.split(/[^A-Z]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (tok.length === 2 && HOST_COUNTRY_GEO[tok]) return tok;
+  }
+  return null;
+}
+
+export function resolveHostHubGeo(
+  botStats: BotRuntimeStatsSnapshot | null,
+  now: number = Date.now()
+): GlobeServerHub | null {
+  const botFresh = Boolean(botStats && now - botStats.updatedAt < 180_000);
+  const rawNode = (botStats?.hostNode || process.env.P_SERVER_LOCATION || os.hostname() || "").trim();
+  const explicitCountry = (
+    botStats?.hostCountry ||
+    process.env.WISPBYTE_NODE_COUNTRY ||
+    ""
+  )
+    .trim()
+    .toUpperCase();
+  const inferredFromNode = inferCountryCodeFromNodeName(rawNode);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const inferredFromTz = TIMEZONE_TO_COUNTRY[tz] ?? null;
+
+  const countryCode =
+    (explicitCountry && HOST_COUNTRY_GEO[explicitCountry] ? explicitCountry : null) ??
+    inferredFromNode ??
+    inferredFromTz;
+
+  if (!countryCode || !HOST_COUNTRY_GEO[countryCode]) {
+    return null;
+  }
+  const geo = HOST_COUNTRY_GEO[countryCode];
+  const colo = botStats?.hostColo?.trim().toUpperCase() || null;
+  return {
+    label: colo ? `${geo.label} · ${colo}` : geo.label,
+    nodeName: rawNode || `NODE-${countryCode}`,
+    countryCode,
+    colo,
+    lat: geo.lat,
+    lng: geo.lng,
+    pingMs: botFresh && typeof botStats?.pingMs === "number" ? botStats.pingMs : null,
+    online: botFresh,
+  };
+}
+
+export function adminGetGlobeTelemetry(
+  db: KageraDatabase,
+  query: string = "",
+  limit: number = 300,
+  guildId?: string,
+  now: number = Date.now()
+): GlobeTelemetryPayload {
+  const members = adminGetGlobeMembers(db, query, limit, guildId);
+
+  let botStats: BotRuntimeStatsSnapshot | null = null;
+  try {
+    const raw = (
+      db.prepare(`SELECT value FROM global_meta WHERE key = 'bot_runtime_stats'`).get() as
+        | { value?: string }
+        | undefined
+    )?.value;
+    if (raw) botStats = JSON.parse(raw) as BotRuntimeStatsSnapshot;
+  } catch {
+    botStats = null;
+  }
+
+  const serverHub = resolveHostHubGeo(botStats, now);
+  const verifiedMembers = members.filter((m) => m.geoVerified);
+  const memberById = new Map<string, GlobeMemberRecord>();
+  for (const m of verifiedMembers) memberById.set(m.userId, m);
+
+  // 1. Deduplicated Region Uplinks -> Real Server Core Hub (1 crisp weighted orbital arc per unique verified region)
+  const regionGroups = new Map<
+    string,
+    {
+      regionLabel: string;
+      lat: number;
+      lng: number;
+      memberIds: string[];
+      totalCards: number;
+      lastActivityAt: number;
+    }
+  >();
+
+  for (const m of verifiedMembers) {
+    if (m.lat === null || m.lng === null) continue;
+    const key = m.regionLabel;
+    const prev = regionGroups.get(key);
+    if (prev) {
+      prev.memberIds.push(m.userId);
+      prev.totalCards += m.cardCount;
+      prev.lastActivityAt = Math.max(prev.lastActivityAt, m.lastSeenAt, m.joinedAt);
+    } else {
+      regionGroups.set(key, {
+        regionLabel: m.regionLabel,
+        lat: m.lat,
+        lng: m.lng,
+        memberIds: [m.userId],
+        totalCards: m.cardCount,
+        lastActivityAt: Math.max(m.lastSeenAt, m.joinedAt),
+      });
+    }
+  }
+
+  const links: GlobeTelemetryLink[] = [];
+  if (serverHub) {
+    for (const grp of regionGroups.values()) {
+      const dLat = Math.abs(grp.lat - serverHub.lat);
+      const dLng = Math.abs(grp.lng - serverHub.lng);
+      if (dLat < 1.5 && dLng < 1.5) continue;
+      links.push({
+        id: `uplink:${grp.regionLabel}`,
+        kind: "region_uplink",
+        fromLat: grp.lat,
+        fromLng: grp.lng,
+        fromLabel: grp.regionLabel,
+        toLat: serverHub.lat,
+        toLng: serverHub.lng,
+        toLabel: serverHub.label,
+        memberCount: grp.memberIds.length,
+        eventCount: grp.memberIds.length,
+        totalCards: grp.totalCards,
+        lastActivityAt: grp.lastActivityAt,
+        memberIds: grp.memberIds,
+      });
+    }
+  }
+
+  // Helper to aggregate real cross-region player-to-player SQL links (invites, trades, duels)
+  const peerLinkMap = new Map<string, GlobeTelemetryLink>();
+  const addPeerLink = (
+    kind: "invite" | "trade" | "duel",
+    a: GlobeMemberRecord | undefined,
+    b: GlobeMemberRecord | undefined,
+    ts: number
+  ) => {
+    if (!a || !b || a.lat === null || a.lng === null || b.lat === null || b.lng === null) return;
+    if (a.userId === b.userId) return;
+    const dLat = Math.abs(a.lat - b.lat);
+    const dLng = Math.abs(a.lng - b.lng);
+    if (dLat < 1.5 && dLng < 1.5) return;
+    const ordered = a.regionLabel <= b.regionLabel ? [a, b] : [b, a];
+    const key = `${kind}:${ordered[0].regionLabel}->${ordered[1].regionLabel}`;
+    const existing = peerLinkMap.get(key);
+    if (existing) {
+      existing.eventCount += 1;
+      existing.lastActivityAt = Math.max(existing.lastActivityAt, ts);
+      if (!existing.memberIds.includes(a.userId)) existing.memberIds.push(a.userId);
+      if (!existing.memberIds.includes(b.userId)) existing.memberIds.push(b.userId);
+      existing.memberCount = existing.memberIds.length;
+    } else {
+      peerLinkMap.set(key, {
+        id: key,
+        kind,
+        fromLat: ordered[0].lat!,
+        fromLng: ordered[0].lng!,
+        fromLabel: ordered[0].regionLabel,
+        toLat: ordered[1].lat!,
+        toLng: ordered[1].lng!,
+        toLabel: ordered[1].regionLabel,
+        memberCount: 2,
+        eventCount: 1,
+        totalCards: ordered[0].cardCount + ordered[1].cardCount,
+        lastActivityAt: ts,
+        memberIds: [a.userId, b.userId],
+      });
+    }
+  };
+
+  // 2. Real SQL Invite Routes (member_telemetry.inviter_id)
+  for (const m of verifiedMembers) {
+    if (m.inviterId) {
+      addPeerLink("invite", memberById.get(m.inviterId), m, m.joinedAt);
+    }
+  }
+
+  // 3. Real SQL Completed Trades
+  try {
+    const tradeRows = db
+      .prepare(
+        `SELECT initiator_id, partner_id, updated_at
+         FROM trades
+         WHERE status = 'completed'
+         ORDER BY updated_at DESC
+         LIMIT 200`
+      )
+      .all() as Array<{ initiator_id: string; partner_id: string; updated_at: number }>;
+    for (const tr of tradeRows) {
+      addPeerLink("trade", memberById.get(tr.initiator_id), memberById.get(tr.partner_id), tr.updated_at);
+    }
+  } catch {
+    // Non-fatal if table empty/migrating
+  }
+
+  // 4. Real SQL Completed Duels
+  try {
+    const duelRows = db
+      .prepare(
+        `SELECT challenger_id, opponent_id, created_at
+         FROM duel_challenges
+         WHERE status = 'completed'
+         ORDER BY created_at DESC
+         LIMIT 200`
+      )
+      .all() as Array<{ challenger_id: string; opponent_id: string; created_at: number }>;
+    for (const dl of duelRows) {
+      addPeerLink("duel", memberById.get(dl.challenger_id), memberById.get(dl.opponent_id), dl.created_at);
+    }
+  } catch {
+    // Non-fatal if table empty/migrating
+  }
+
+  for (const pl of peerLinkMap.values()) {
+    links.push(pl);
+  }
+
+  links.sort((a, b) => b.memberCount - a.memberCount || b.eventCount - a.eventCount || b.lastActivityAt - a.lastActivityAt);
+
+  return {
+    members,
+    serverHub,
+    links,
+    stats: {
+      totalCount: members.length,
+      geoVerifiedCount: verifiedMembers.length,
+      localePendingCount: members.length - verifiedMembers.length,
+      uniqueRegionCount: regionGroups.size,
+      routeCount: links.length,
+    },
+  };
 }
 
 let lastAdminCpuUsage = process.cpuUsage();

@@ -19,6 +19,7 @@ import {
   adminAdjustItemTx,
   adminGetAuditLog,
   adminGetGlobeMembers,
+  adminGetGlobeTelemetry,
   adminGetTelemetryOverview,
   adminGrantCosmeticTx,
   adminListUsers,
@@ -201,8 +202,48 @@ test("Member join telemetry, Discord locale geo-mapping, globe feed, and host ru
   const owa = globe.find((m) => m.userId === "1353346349680300032")!;
   assert.equal(owa.displayName, "Owa");
   assert.equal(owa.regionLabel, "Philippines (fil)");
+  assert.equal(owa.geoVerified, true);
   assert.equal(typeof owa.lat, "number");
   assert.equal(owa.avatarUrl, "https://cdn.discordapp.com/avatars/1353346349680300032/abc.png");
+
+  // Add 2 real en-US members (one invited by Owa) to verify region deduplication + real SQL invite arc!
+  upsertMemberTelemetry(db, {
+    userId: "333444555666777888",
+    guildId: "1579637612216590439",
+    username: "us_one",
+    displayName: "US One",
+    locale: "en-US",
+    inviterId: "1353346349680300032",
+    joinedAt: now - 3_000,
+    now,
+  });
+  upsertMemberTelemetry(db, {
+    userId: "333444555666777889",
+    guildId: "1579637612216590439",
+    username: "us_two",
+    displayName: "US Two",
+    locale: "en-US",
+    joinedAt: now - 2_000,
+    now,
+  });
+
+  const globeTelemetry = adminGetGlobeTelemetry(db, "", 50, "1579637612216590439", now);
+  assert.equal(globeTelemetry.serverHub?.countryCode, "RO");
+  assert.equal(globeTelemetry.stats.totalCount, 4);
+  assert.equal(globeTelemetry.stats.geoVerifiedCount, 3);
+  assert.equal(globeTelemetry.stats.localePendingCount, 1);
+  // 2 unique verified regions (Philippines + United States) -> 2 deduplicated uplinks (NOT 3 stacked!) + 1 real invite route
+  const uplinks = globeTelemetry.links.filter((l) => l.kind === "region_uplink");
+  assert.equal(uplinks.length, 2);
+  const usUplink = uplinks.find((l) => l.fromLabel === "United States (en-US)")!;
+  assert.equal(usUplink.memberCount, 2);
+  const inviteRoutes = globeTelemetry.links.filter((l) => l.kind === "invite");
+  assert.equal(inviteRoutes.length, 1);
+  assert.equal(inviteRoutes[0].eventCount, 1);
+
+  // Clean up test en-US helpers before legacy count assertions below
+  markMemberLeftGuild(db, "333444555666777888", "1579637612216590439");
+  markMemberLeftGuild(db, "333444555666777889", "1579637612216590439");
 
   const overview = adminGetTelemetryOverview(db, now);
   assert.equal(overview.economy.totalMembersTracked, 2);
