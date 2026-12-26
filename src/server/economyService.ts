@@ -6,6 +6,7 @@ import {
   KAGERA_DEC_2026_ID,
   getCharacterById,
   getLimitedCharacterById,
+  getReleasedCharacters,
   isLimitedEditionActive,
 } from "../web/data/characters";
 import {
@@ -400,7 +401,8 @@ function pickWeightedDistinctCharacters(
   randomFn: () => number,
   bannerFeaturedIds: readonly string[] = [],
   bannerFeaturedRate: number = 0,
-  wishlistMultiplierOverride?: number
+  wishlistMultiplierOverride?: number,
+  now: number = Date.now()
 ): CharacterDef[] {
   return pickSystemWeightedDistinctCharacters(
     CHARACTERS,
@@ -410,7 +412,8 @@ function pickWeightedDistinctCharacters(
     randomFn,
     bannerFeaturedIds,
     bannerFeaturedRate,
-    wishlistMultiplierOverride
+    wishlistMultiplierOverride,
+    now
   );
 }
 
@@ -987,7 +990,8 @@ export function performThreeCardDropTx(
       randomFn,
       activeBanner.featuredCharacterIds,
       activeBanner.featuredRatePerSlot,
-      wishlistMultiplier
+      wishlistMultiplier,
+      now
     );
     let dropCount = getGlobalDropsIssued(db);
 
@@ -1177,7 +1181,16 @@ export function performSinglePullTx(
     const wishlistedIds = wishRows.map((r) => r.character_id);
 
     const usedCodes = getUsedCardCodes(db);
-    const [character] = pickWeightedDistinctCharacters(1, wishlistedIds, charmActive, randomFn);
+    const [character] = pickWeightedDistinctCharacters(
+      1,
+      wishlistedIds,
+      charmActive,
+      randomFn,
+      [],
+      0,
+      undefined,
+      now
+    );
     const dropCount = getGlobalDropsIssued(db);
     const nextPrint = allocateNextPrintNumber(db, character.id);
     const code = generateUniqueCardCode(usedCodes, dropCount, randomFn, OG_CODE_THRESHOLD);
@@ -3246,14 +3259,19 @@ export function performWorkTx(
   };
 }
 
-function buildMinigameChallenge(randomFn: () => number): {
+function buildMinigameChallenge(
+  randomFn: () => number,
+  now: number = Date.now()
+): {
   prompt: string;
   characterId: string;
   options: string[];
   correctIndex: number;
 } {
-  const target = CHARACTERS[Math.floor(randomFn() * CHARACTERS.length) % CHARACTERS.length];
-  const uniqueSeries = Array.from(new Set(CHARACTERS.map((c) => c.series)));
+  const released = getReleasedCharacters(now);
+  const roster = released.length > 0 ? released : CHARACTERS;
+  const target = roster[Math.floor(randomFn() * roster.length) % roster.length];
+  const uniqueSeries = Array.from(new Set(roster.map((c) => c.series)));
   const askSeries = randomFn() < 0.5 && uniqueSeries.length >= 4;
 
   if (askSeries) {
@@ -3276,7 +3294,7 @@ function buildMinigameChallenge(randomFn: () => number): {
     };
   }
 
-  const distractors = CHARACTERS.filter((c) => c.series !== target.series).map((c) => c.name);
+  const distractors = roster.filter((c) => c.series !== target.series).map((c) => c.name);
   const chosen: string[] = [target.name];
   while (chosen.length < 4 && distractors.length > 0) {
     const idx = Math.floor(randomFn() * distractors.length) % distractors.length;
@@ -3335,7 +3353,7 @@ export function startMinigameTx(
       }
     }
 
-    const built = buildMinigameChallenge(randomFn);
+    const built = buildMinigameChallenge(randomFn, now);
     db.prepare(
       `INSERT INTO active_minigames (user_id, prompt, character_id, options_json, correct_index, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`

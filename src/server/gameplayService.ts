@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { CHARACTERS, getCharacterById } from "../web/data/characters";
+import { getCharacterById, getReleasedCharacters } from "../web/data/characters";
 import { FRAMES, type FrameId } from "../web/data/cosmetics";
 import { computeCardStats } from "../web/engine/cardStats";
 import type { ItemSlug } from "../web/engine/economy";
@@ -818,13 +818,20 @@ export function draftDuelSquad(
   return squad;
 }
 
-function buildAiChampionSquad(playerSquad: readonly OwnedCard[], format: DuelFormat, seed: number): OwnedCard[] {
+function buildAiChampionSquad(
+  playerSquad: readonly OwnedCard[],
+  format: DuelFormat,
+  seed: number,
+  now: number = Date.now()
+): OwnedCard[] {
   const needed = format === "5v5" ? 5 : format === "1v1" ? 1 : 3;
   const avgEffort =
     playerSquad.reduce((s, c) => s + computeCardStats(c).effort, 0) / Math.max(1, playerSquad.length);
   const aiStars = avgEffort >= 155 ? 5 : avgEffort >= 110 ? 4 : avgEffort >= 70 ? 3 : 2;
 
-  const pool = CHARACTERS.filter((c) => c.popularityTier === "ultra_popular" || c.popularityTier === "popular");
+  const pool = getReleasedCharacters(now).filter(
+    (c) => c.popularityTier === "ultra_popular" || c.popularityTier === "popular"
+  );
   const chosen: OwnedCard[] = [];
   let s = seed >>> 0;
   const pickedIds = new Set<string>();
@@ -1416,7 +1423,7 @@ export function runAiDuelTx(
     }
 
     const squadA = draftDuelSquad(db, userId, format, now, options.cardCode);
-    const squadB = buildAiChampionSquad(squadA, format, Math.floor(now / 1000) ^ userId.length);
+    const squadB = buildAiChampionSquad(squadA, format, Math.floor(now / 1000) ^ userId.length, now);
     const recap = simulateTacticalCardDuel(squadA, squadB, format, randomFn);
 
     const aiRating = Math.max(950, prof.rating);

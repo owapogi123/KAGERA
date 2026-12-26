@@ -642,6 +642,18 @@ export function isLimitedEditionActive(
   return now >= char.limitedEdition.startsAt && now < char.limitedEdition.endsAt;
 }
 
+export function isCharacterReleased(
+  charOrId: string | CharacterDef,
+  now: number = Date.now()
+): boolean {
+  const char = typeof charOrId === "string" ? getCharacterById(charOrId) : charOrId;
+  return !char.releaseAt || char.releaseAt <= now;
+}
+
+export function getReleasedCharacters(now: number = Date.now()): CharacterDef[] {
+  return CHARACTERS.filter((c) => !c.releaseAt || c.releaseAt <= now);
+}
+
 export function getCharacterMonogram(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";

@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import { CHARACTERS, type CharacterDef, getCharacterById } from "../web/data/characters";
+import {
+  CHARACTERS,
+  type CharacterDef,
+  getCharacterById,
+  getReleasedCharacters,
+  isCharacterReleased,
+} from "../web/data/characters";
 import { FRAMES, type FrameId, type AuraId } from "../web/data/cosmetics";
 import { CARD_GLOWS } from "../web/engine/cardGlows";
 import { computeCardStats } from "../web/engine/cardStats";
@@ -1753,20 +1759,27 @@ function spawnFreshBlackMarketCycleInternal(
   const cycleId = `bm_${Math.floor(now / 1000)}_${crypto.randomBytes(2).toString("hex")}`;
   const endsAt = now + BLACK_MARKET_CYCLE_MS;
 
-  const ultraPopularPool = CHARACTERS.filter(
+  const releasedRoster = getReleasedCharacters(now);
+  const safeFallbackPool = releasedRoster.length > 0 ? releasedRoster : CHARACTERS;
+
+  const ultraPopularPool = releasedRoster.filter(
     (c) => c.popularityTier === "ultra_popular" || c.popularityTier === "popular"
   );
-  const multiversePool = CHARACTERS.filter(
+  const multiversePool = releasedRoster.filter(
     (c) => c.mediaOrigin === "manhwa" || c.mediaOrigin === "comics" || c.mediaOrigin === "manga"
   );
-  const obscurePool = CHARACTERS.filter(
+  const obscurePool = releasedRoster.filter(
     (c) => c.popularityTier === "unpopular" || c.popularityTier === "very_unpopular"
   );
 
   const usedIds = new Set<string>();
   const pickDistinct = (pool: readonly CharacterDef[]): CharacterDef => {
     const filtered = pool.filter((c) => !usedIds.has(c.id));
-    const chosen = pickFromPool(filtered.length > 0 ? filtered : CHARACTERS, randomFn, CHARACTERS[0]);
+    const chosen = pickFromPool(
+      filtered.length > 0 ? filtered : safeFallbackPool,
+      randomFn,
+      safeFallbackPool[0]
+    );
     usedIds.add(chosen.id);
     return chosen;
   };
@@ -1890,6 +1903,38 @@ export function getOrRefreshBlackMarketTx(
            ORDER BY slot_letter ASC`
         )
         .all() as BlackMarketRow[];
+    } else {
+      // Auto-sanitize any unbid active slot holding an unreleased #upcoming-cards character
+      const unreleasedUnbid = activeRows.filter(
+        (r) => r.bid_count === 0 && !isCharacterReleased(r.character_id, now)
+      );
+      if (unreleasedUnbid.length > 0) {
+        const releasedPool = getReleasedCharacters(now).filter(
+          (c) => c.popularityTier === "ultra_popular" || c.popularityTier === "popular"
+        );
+        const usedIds = new Set(activeRows.map((r) => r.character_id));
+        const updateSlot = db.prepare(
+          `UPDATE black_market_slots SET character_id = ?, print_number = ? WHERE id = ?`
+        );
+        for (const badRow of unreleasedUnbid) {
+          const candidates = releasedPool.filter((c) => !usedIds.has(c.id));
+          const replacement = pickFromPool(
+            candidates.length > 0 ? candidates : getReleasedCharacters(now),
+            randomFn,
+            CHARACTERS[0]
+          );
+          usedIds.add(replacement.id);
+          const nextPrint = allocateNextPrintNumberDirect(db, replacement.id);
+          updateSlot.run(replacement.id, nextPrint, badRow.id);
+        }
+        activeRows = db
+          .prepare(
+            `SELECT * FROM black_market_slots
+             WHERE status = 'active'
+             ORDER BY slot_letter ASC`
+          )
+          .all() as BlackMarketRow[];
+      }
     }
 
     return activeRows;

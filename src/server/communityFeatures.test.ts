@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CHARACTERS } from "../web/data/characters";
+import { CHARACTERS, isCharacterReleased } from "../web/data/characters";
+import { getOrRefreshBlackMarketTx } from "./competitiveEconomyService";
 import { openKageraDatabase } from "./db";
 import {
   addItemQty,
@@ -893,6 +894,60 @@ test("Player Privacy System (kprivate): toggles, @user blocks, granular kui mask
   assert.equal(setAllPub.ok, true);
   const restoredInv = await handlePrefixMessage(db, viewer, `kinv <@${owner}>`, { now });
   assert.match(restoredInv?.embed.toJSON().description ?? "", /88,888/);
+
+  db.close();
+});
+
+test("Unreleased #upcoming-cards (rias_gremory, senju_kawarasagi, hakari, etc.) never spawn in Black Market & auto-sanitize stale slots", () => {
+  const db = openKageraDatabase(":memory:");
+  const beforeRelease = Date.UTC(2026, 11, 26, 6, 30, 0); // Dec 26, 2026 (all 7 upcoming cards are locked!)
+  const lockedUpcoming = [
+    "rias_gremory",
+    "senju_kawarasagi",
+    "kinji_hakari",
+    "yoruichi_shihouin",
+    "michael_kaiser",
+    "esdeath",
+    "pain_nagato",
+  ];
+  for (const id of lockedUpcoming) {
+    assert.equal(isCharacterReleased(id, beforeRelease), false, `${id} must be locked on Dec 26, 2026`);
+  }
+
+  // 1. Seed a stale unbid Black Market slot holding Rias Gremory -> getOrRefreshBlackMarketTx auto-sanitizes it!
+  db.prepare(
+    `INSERT INTO black_market_slots (
+       id, cycle_id, slot_letter, slot_label, character_id, stars, print_number,
+       frame_preset_id, aura_preset_id, currency, min_bid,
+       current_bid, highest_bidder_id, bid_count, overtime_count,
+       status, created_at, ends_at
+     ) VALUES ('bm_stale_A', 'bm_stale', 'A', 'Sovereign Vault', 'rias_gremory', 5, 1,
+               'azure_spirit', 'none', 'gems', 120, 0, NULL, 0, 0, 'active', ?, ?)`
+  ).run(beforeRelease, beforeRelease + 3_600_000);
+
+  const sanitized = getOrRefreshBlackMarketTx(db, { now: beforeRelease });
+  assert.equal(sanitized.slots.length, 1);
+  assert.notEqual(sanitized.slots[0].characterId, "rias_gremory");
+  assert.equal(isCharacterReleased(sanitized.slots[0].characterId, beforeRelease), true);
+
+  // 2. Fresh Black Market cycles across 30 deterministic spawns NEVER include any unreleased upcoming card
+  for (let i = 0; i < 30; i++) {
+    db.prepare(`DELETE FROM black_market_slots`).run();
+    let seed = 1001 + i * 7919;
+    const rng = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const cycle = getOrRefreshBlackMarketTx(db, { now: beforeRelease, randomFn: rng });
+    assert.equal(cycle.slots.length, 4);
+    for (const slot of cycle.slots) {
+      assert.equal(
+        isCharacterReleased(slot.characterId, beforeRelease),
+        true,
+        `Black Market leaked unreleased card ${slot.characterId}`
+      );
+    }
+  }
 
   db.close();
 });
