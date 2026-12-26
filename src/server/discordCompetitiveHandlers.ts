@@ -600,11 +600,32 @@ export interface BlackMarketCommandOptions {
   randomFn?: () => number;
 }
 
+export const BLACK_MARKET_LOCKED = true;
+
+export function isBlackMarketLocked(): boolean {
+  return BLACK_MARKET_LOCKED && process.env.KAGERA_UNLOCK_BLACK_MARKET?.trim().toLowerCase() !== "true";
+}
+
+function buildBlackMarketLockedReply(): DiscordCommandReply {
+  return {
+    ephemeral: true,
+    embed: new EmbedBuilder()
+      .setColor(COLOR_CRIMSON)
+      .setTitle("🔒 Black Market Locked")
+      .setDescription(
+        "The **KAGERA Black Market (`kbm`)** is currently locked.\nPlayer auctions (`kauction`) and the marketplace (`kmarket`) remain open."
+      ),
+  };
+}
+
 export async function handleBlackMarketCommand(
   db: KageraDatabase,
   userId: string = DEFAULT_PLAYER_ID,
   options: BlackMarketCommandOptions = {}
 ): Promise<DiscordCommandReply> {
+  if (isBlackMarketLocked()) {
+    return buildBlackMarketLockedReply();
+  }
   const now = options.now ?? Date.now();
   const { slots, settledPrevious } = getOrRefreshBlackMarketTx(db, {
     now,
@@ -691,6 +712,12 @@ export async function handleBlackMarketButton(
   _customId: string,
   options: BlackMarketCommandOptions = {}
 ): Promise<DiscordInteractiveButtonResult> {
+  if (isBlackMarketLocked()) {
+    return {
+      ok: false,
+      ephemeralMessage: "🔒 The Black Market (`kbm`) is currently locked.",
+    };
+  }
   const reply = await handleBlackMarketCommand(db, userId, options);
   return { ok: true, reply };
 }
@@ -723,6 +750,12 @@ export function handleBidCommand(
   try {
     const upperTarget = target.toUpperCase() as BlackMarketSlotLetter;
     if (BLACK_MARKET_SLOTS.includes(upperTarget)) {
+      if (isBlackMarketLocked()) {
+        return errReply(
+          "🔒 Black Market Locked",
+          "Bidding on Black Market slots (`A–D`) is currently locked.\nPlayer auctions (`kbid <auctionId> <gold>`) remain open."
+        );
+      }
       const res = placeBlackMarketBidTx(db, bidderId, upperTarget, amount, now);
       const curLabel = formatCurrencyLabel(res.slot.currency);
       const endsSec = Math.floor(res.slot.endsAt / 1000);

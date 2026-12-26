@@ -300,11 +300,9 @@ test("Art-Book Renderers & Prefix Routing: Clan Dossier (960x440), Black Market 
     allowRemoteAutoFetch: false,
     randomFn: () => 0.35,
   });
-  assert.ok(bmReply.attachment);
-  assert.deepEqual(readPngDimensions(bmReply.attachment!.buffer), {
-    width: BLACK_MARKET_W,
-    height: BLACK_MARKET_H,
-  });
+  assert.equal(bmReply.ephemeral, true);
+  assert.ok((bmReply.embed.data.title ?? "").includes("Black Market Locked"));
+  assert.equal(bmReply.attachment, undefined);
 
   // Verify direct renderer export too
   const cycle = getOrRefreshBlackMarketTx(db, { now });
@@ -322,18 +320,20 @@ test("Art-Book Renderers & Prefix Routing: Clan Dossier (960x440), Black Market 
     height: BLACK_MARKET_H,
   });
 
-  // Smart kbid routes 'A' to Black Market
+  // Smart kbid blocks Black Market slots A-D while locked
   const bidReply = handleBidCommand(db, "u1", ["A", "150"], { now: now + 1000 });
-  assert.ok((bidReply.embed.data.title ?? "").includes("Black Market Bid Placed"));
+  assert.equal(bidReply.ephemeral, true);
+  assert.ok((bidReply.embed.data.title ?? "").includes("Black Market Locked"));
 
-  // Prefix commands k!clan, k!bm, k!auction parse cleanly
+  // Prefix commands k!clan, k!bm (locked), k!auction parse cleanly
   const prefixClan = await handlePrefixMessage(db, "u1", "k!clan", { now: now + 2000 });
   assert.ok(prefixClan?.attachment);
   const prefixBm = await handlePrefixMessage(db, "u1", "k!bm", {
     now: now + 2000,
     allowRemoteAutoFetch: false,
   });
-  assert.ok(prefixBm?.attachment);
+  assert.equal(prefixBm?.ephemeral, true);
+  assert.ok((prefixBm?.embed.data.title ?? "").includes("Black Market Locked"));
   const prefixAuc = await handlePrefixMessage(db, "u1", "k!auction", { now: now + 2000 });
   assert.ok((prefixAuc?.embed.data.title ?? "").includes("Auction House"));
 
