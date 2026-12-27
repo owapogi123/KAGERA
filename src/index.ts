@@ -105,8 +105,16 @@ import {
 import { expireAndRefundStaleBountiesTx } from "./server/bountyLegacyService";
 import { refundExpiredDuelWagersTx } from "./server/gameplayService";
 import {
+  resolveAllDueSurgeEventsTx,
+  resolveSurgeEventTx,
+  setSurgeMessageRef,
+  settleExpiredCursedCrownsTx,
+  spawnSurgeEventTx,
+} from "./server/hypeEventsService";
+import {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
   AUCTION_ACTION_BUTTON_PREFIX,
+  AWAKEN_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
   BOUNTY_CLAIM_BUTTON_PREFIX,
   BURN_BUTTON_PREFIX,
@@ -114,6 +122,7 @@ import {
   CLAN_ACTION_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
   COLLECTION_NAV_PREFIX,
+  CROWN_BUTTON_PREFIX,
   type CollectionSortMode,
   DAILY_HUB_BUTTON_PREFIX,
   type DiscordCommandReply,
@@ -142,6 +151,7 @@ import {
   SHOP_TAB_PREFIX,
   SLASH_COMMANDS,
   STARTER_CLAIM_BUTTON_PREFIX,
+  SURGE_SNATCH_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   TEAM_ACTION_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
@@ -158,20 +168,27 @@ import {
   WISHLIST_SELECT_PREFIX,
   attachShopRelicsShowcaseGif,
   attachTradeSessionImage,
+  buildCrownSettledEmbed,
   buildDiscordActionRow,
   buildDueReminderMessage,
   buildGiveawayReply,
   buildReplyComponents,
   buildSettledGiveawayEmbed,
+  buildSurgeMessageReply,
+  buildSurgeResolvedEmbed,
   getEffectiveUserPrefix,
   handleAlbumAutoFillButton,
   handleAuctionActionButton,
   handleAuctionCommand,
   handleAuraCommand,
+  handleAwakenCommand,
+  handleAwakenConfirmButton,
   handleBidCommand,
   handleBioCommand,
   handleBountyActionButton,
   handleBountyCommand,
+  handleCrownActionButton,
+  handleCrownCommand,
   handleLegacyCommand,
   handleSignCommand,
   handleWantedCommand,
@@ -247,6 +264,8 @@ import {
   handleShopTabButton,
   handleStartCommand,
   handleStarterClaimButton,
+  handleSurgeCommand,
+  handleSurgeSnatchButton,
   handleSwapButton,
   handleSwapCommand,
   handleTagCommand,
@@ -553,6 +572,118 @@ function scheduleDelayedFinalReply(
     }).catch(() => {});
   }, delayMs);
   timer.unref();
+}
+
+const activeSurgeTimers = new Map<string, NodeJS.Timeout>();
+const lastSurgeEditAt = new Map<string, number>();
+const SURGE_EDIT_THROTTLE_MS = 1200;
+
+async function resolveAndAnnounceSurge(
+  client: Client,
+  db: ReturnType<typeof getSharedKageraDatabase>,
+  surgeId: string
+): Promise<void> {
+  const prev = activeSurgeTimers.get(surgeId);
+  if (prev) {
+    clearTimeout(prev);
+    activeSurgeTimers.delete(surgeId);
+  }
+  lastSurgeEditAt.delete(surgeId);
+
+  const result = resolveSurgeEventTx(db, surgeId, Date.now());
+  if (!result) return;
+
+  try {
+    const channel = await client.channels.fetch(result.surge.channelId).catch(() => null);
+    if (!channel || !channel.isTextBased() || !("send" in channel)) return;
+    if (result.surge.messageId && "messages" in channel) {
+      const orig = await channel.messages.fetch(result.surge.messageId).catch(() => null);
+      if (orig) {
+        await orig
+          .edit({
+            components: [
+              buildDiscordActionRow([
+                {
+                  customId: `${SURGE_SNATCH_BUTTON_PREFIX}:snatch:${result.surge.id}`,
+                  label: `FUSE BLOWN (${result.surge.snatchCount} Snatches)`,
+                  emoji: "💥",
+                  disabled: true,
+                  style: "secondary",
+                },
+              ]),
+            ],
+          })
+          .catch(() => {});
+      }
+    }
+    await channel
+      .send({
+        content: result.winnerId ? `💥 <@${result.winnerId}>` : undefined,
+        embeds: [buildSurgeResolvedEmbed(result)],
+      })
+      .catch(() => {});
+  } catch {
+    // Card mint is already atomically committed in SQLite
+  }
+}
+
+function scheduleSurgeResolution(
+  client: Client,
+  db: ReturnType<typeof getSharedKageraDatabase>,
+  surgeId: string,
+  fuseEndsAt: number
+): void {
+  const prev = activeSurgeTimers.get(surgeId);
+  if (prev) clearTimeout(prev);
+  const delayMs = Math.max(250, fuseEndsAt - Date.now());
+  const timer = setTimeout(() => {
+    void resolveAndAnnounceSurge(client, db, surgeId);
+  }, delayMs);
+  timer.unref();
+  activeSurgeTimers.set(surgeId, timer);
+}
+
+async function launchLiveSurgeDropInChannel(
+  client: Client,
+  db: ReturnType<typeof getSharedKageraDatabase>,
+  channel: TextBasedChannel | null,
+  guildId: string
+): Promise<void> {
+  if (!channel || !channel.isTextBased() || !("send" in channel)) return;
+  try {
+    const surge = spawnSurgeEventTx(db, {
+      guildId,
+      channelId: channel.id,
+      now: Date.now(),
+    });
+    const reply = await buildSurgeMessageReply(db, surge);
+    const sent = await channel.send({
+      content:
+        "🚨⚡ **100-DROP SERVER SURGE TRIGGERED!** A **5★ Natural Mint** Boss Card just exploded into chat — **SNATCH IT BEFORE THE SECRET FUSE BLOWS!**",
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    setSurgeMessageRef(db, surge.id, sent.id);
+    scheduleSurgeResolution(client, db, surge.id, surge.fuseEndsAt);
+  } catch {
+    // Non-fatal if another Surge is already active or channel lacks permissions
+  }
+}
+
+function createCrownProfileResolver(client: Client, guild: Guild | null) {
+  return async (uid: string) => {
+    const member = guild?.members.cache.get(uid);
+    const user =
+      member?.user ??
+      client.users.cache.get(uid) ??
+      (await client.users.fetch(uid).catch(() => null));
+    if (!user) return null;
+    return {
+      displayName: member?.displayName ?? user.displayName ?? user.username,
+      avatarUrl: user.displayAvatarURL({ extension: "png", size: 128 }),
+    };
+  };
 }
 
 // Per-user sliding-window anti-spam throttle (prevents macro flooding & race-condition abuse)
@@ -872,6 +1003,83 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
         content: "You're clicking too fast. Wait a few seconds and try again.",
         flags: MessageFlags.Ephemeral,
       });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${CROWN_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleCrownActionButton(db, interaction.user.id, interaction.customId, {
+        guildId: interaction.guildId ?? null,
+        guildName: interaction.guild?.name ?? "KAGERA",
+        channelId: interaction.channelId,
+        resolveUserProfile: createCrownProfileResolver(interaction.client, interaction.guild),
+      });
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to contest the Cursed Crown.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        attachments: [],
+        components: buildReplyComponents(result.reply),
+      });
+      if (result.publicAnnouncement && interaction.channel && "send" in interaction.channel) {
+        await interaction.channel.send({ content: result.publicAnnouncement }).catch(() => {});
+      }
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${SURGE_SNATCH_BUTTON_PREFIX}:`)) {
+      const result = handleSurgeSnatchButton(db, interaction.user.id, interaction.customId);
+      await interaction.reply({
+        content: result.ephemeralMessage,
+        flags: MessageFlags.Ephemeral,
+      });
+      if (result.updatedSurge && result.updatedEmbed && result.updatedButtons) {
+        scheduleSurgeResolution(
+          interaction.client,
+          db,
+          result.updatedSurge.id,
+          result.updatedSurge.fuseEndsAt
+        );
+        const nowMs = Date.now();
+        const prevEdit = lastSurgeEditAt.get(result.updatedSurge.id) ?? 0;
+        if (nowMs - prevEdit >= SURGE_EDIT_THROTTLE_MS) {
+          lastSurgeEditAt.set(result.updatedSurge.id, nowMs);
+          void interaction.message
+            .edit({
+              embeds: [result.updatedEmbed],
+              components: [buildDiscordActionRow(result.updatedButtons)],
+            })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${AWAKEN_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleAwakenConfirmButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to awaken this card.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        attachments: [],
+        components: buildReplyComponents(result.reply),
+      });
+      if (result.publicAnnouncement && interaction.channel && "send" in interaction.channel) {
+        await interaction.channel.send({ content: result.publicAnnouncement }).catch(() => {});
+      }
       return;
     }
 
@@ -1768,7 +1976,10 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
   if (cmd === "drop") {
     await interaction.deferReply();
     const useDropPass = interaction.options.getBoolean("use_drop_pass") ?? false;
-    const reply = await handleDropCommand(db, userId, { useDropPass });
+    const reply = await handleDropCommand(db, userId, {
+      useDropPass,
+      guildId: interaction.guildId ?? null,
+    });
     await interaction.editReply({
       content: reply.content,
       embeds: [reply.embed],
@@ -1778,6 +1989,14 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     scheduleDropButtonExpiration(reply.buttons, (components) =>
       interaction.editReply({ components })
     );
+    if (reply.surgeTriggered && interaction.guildId) {
+      void launchLiveSurgeDropInChannel(
+        interaction.client,
+        db,
+        interaction.channel,
+        interaction.guildId
+      );
+    }
     return;
   }
 
@@ -3023,6 +3242,75 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     return;
   }
 
+  if (cmd === "crown") {
+    await interaction.deferReply();
+    const reply = await handleCrownCommand(db, userId, {
+      guildId: interaction.guildId ?? null,
+      guildName: interaction.guild?.name ?? "KAGERA",
+      channelId: interaction.channelId,
+      resolveUserProfile: createCrownProfileResolver(interaction.client, interaction.guild),
+    });
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "surge") {
+    const trigger = interaction.options.getBoolean("trigger") ?? false;
+    const isStaff = Boolean(
+      interaction.inGuild() &&
+        interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
+    );
+    if (trigger) await interaction.deferReply();
+    const reply = await handleSurgeCommand(db, {
+      guildId: interaction.guildId ?? null,
+      channelId: interaction.channelId,
+      triggerRequested: trigger,
+      isStaff,
+    });
+    const basePayload = {
+      content: reply.spawnedSurge
+        ? "🚨⚡ **SERVER SURGE UNLEASHED!** A **5★ Natural Mint** Boss Card just exploded into chat — **SNATCH IT BEFORE THE SECRET FUSE BLOWS!**"
+        : undefined,
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    };
+    if (trigger) {
+      const sent = await interaction.editReply(basePayload);
+      if (reply.spawnedSurge) {
+        setSurgeMessageRef(db, reply.spawnedSurge.id, sent.id);
+        scheduleSurgeResolution(
+          interaction.client,
+          db,
+          reply.spawnedSurge.id,
+          reply.spawnedSurge.fuseEndsAt
+        );
+      }
+    } else {
+      await interaction.reply({
+        ...basePayload,
+        flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
+      });
+    }
+    return;
+  }
+
+  if (cmd === "awaken") {
+    const code = interaction.options.getString("code") ?? "";
+    await interaction.deferReply();
+    const reply = await handleAwakenCommand(db, userId, code);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
   if (cmd === "banner") {
     const select = interaction.options.getString("select");
     const reply = handleBannerCommand(db, userId, select);
@@ -3527,7 +3815,10 @@ async function handleMessageCreate(message: Message): Promise<void> {
       parsed.command === "duel" ||
       parsed.command === "legacy" ||
       parsed.command === "sign" ||
-      parsed.command === "wanted") &&
+      parsed.command === "wanted" ||
+      parsed.command === "crown" ||
+      parsed.command === "surge" ||
+      parsed.command === "awaken") &&
     "sendTyping" in message.channel &&
     typeof message.channel.sendTyping === "function"
   ) {
@@ -3597,6 +3888,7 @@ async function handleMessageCreate(message: Message): Promise<void> {
     isTesterRole,
     liveInviteTotals,
     resolveDisplayName,
+    resolveUserProfile: createCrownProfileResolver(message.client, message.guild),
   });
   if (!reply) return;
 
@@ -3624,6 +3916,18 @@ async function handleMessageCreate(message: Message): Promise<void> {
   }
   if (reply.giveawayId && !reply.ephemeral) {
     setGiveawayMessageRef(db, reply.giveawayId, sent.channelId, sent.id);
+  }
+  if (reply.spawnedSurge) {
+    setSurgeMessageRef(db, reply.spawnedSurge.id, sent.id);
+    scheduleSurgeResolution(
+      message.client,
+      db,
+      reply.spawnedSurge.id,
+      reply.spawnedSurge.fuseEndsAt
+    );
+  }
+  if (reply.surgeTriggered && message.guildId) {
+    void launchLiveSurgeDropInChannel(message.client, db, message.channel, message.guildId);
   }
 }
 
@@ -3866,6 +4170,39 @@ async function main(): Promise<void> {
           settleExpiredBlackMarketTx(db, now);
           refundExpiredDuelWagersTx(db, now);
           expireAndRefundStaleBountiesTx(db, now);
+          const settledCrowns = settleExpiredCursedCrownsTx(db, now);
+          for (const crownReport of settledCrowns) {
+            if (!crownReport.channelId) continue;
+            try {
+              const ch = await nextClient.channels.fetch(crownReport.channelId);
+              if (ch && ch.isTextBased() && "send" in ch) {
+                await ch
+                  .send({
+                    content: `👑 <@${crownReport.winnerId}>`,
+                    embeds: [buildCrownSettledEmbed(crownReport)],
+                  })
+                  .catch(() => {});
+              }
+            } catch {
+              // Jackpot already committed atomically in SQLite
+            }
+          }
+          const dueSurges = resolveAllDueSurgeEventsTx(db, now);
+          for (const surgeRes of dueSurges) {
+            try {
+              const ch = await nextClient.channels.fetch(surgeRes.surge.channelId);
+              if (ch && ch.isTextBased() && "send" in ch) {
+                await ch
+                  .send({
+                    content: surgeRes.winnerId ? `💥 <@${surgeRes.winnerId}>` : undefined,
+                    embeds: [buildSurgeResolvedEmbed(surgeRes)],
+                  })
+                  .catch(() => {});
+              }
+            } catch {
+              // Surge card already minted in SQLite
+            }
+          }
           const settledGiveaways = settleExpiredGiveawaysTx(db, now);
           for (const report of settledGiveaways) {
             const chId = report.giveaway.channelId;

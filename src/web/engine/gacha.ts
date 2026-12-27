@@ -98,6 +98,9 @@ export interface OwnedCard {
   isListedOnMarket?: boolean;
   bondLevel?: number;
   bondTitle?: string | null;
+  isAwakened?: boolean;
+  awakenedTitle?: string | null;
+  awakenedAt?: number | null;
 }
 
 export interface ActiveDropSlot {

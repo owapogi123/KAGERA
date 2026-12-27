@@ -492,6 +492,57 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS guild_cursed_crown (
+      guild_id TEXT PRIMARY KEY,
+      holder_id TEXT,
+      channel_id TEXT,
+      claimed_at INTEGER NOT NULL DEFAULT 0,
+      ends_at INTEGER NOT NULL DEFAULT 0,
+      last_challenged_at INTEGER NOT NULL DEFAULT 0,
+      steals_count INTEGER NOT NULL DEFAULT 0 CHECK (steals_count >= 0),
+      defenses_count INTEGER NOT NULL DEFAULT 0 CHECK (defenses_count >= 0),
+      reign_number INTEGER NOT NULL DEFAULT 1 CHECK (reign_number >= 1),
+      last_winner_id TEXT,
+      last_won_at INTEGER,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS crown_challenge_cooldowns (
+      guild_id TEXT NOT NULL,
+      challenger_id TEXT NOT NULL,
+      last_attempt_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, challenger_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_surge_progress (
+      guild_id TEXT PRIMARY KEY,
+      drops_since_surge INTEGER NOT NULL DEFAULT 0 CHECK (drops_since_surge >= 0),
+      total_surges INTEGER NOT NULL DEFAULT 0 CHECK (total_surges >= 0),
+      last_surge_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS active_surge_events (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT,
+      character_id TEXT NOT NULL,
+      print_number INTEGER NOT NULL CHECK (print_number >= 1),
+      stars INTEGER NOT NULL DEFAULT 5,
+      holder_id TEXT,
+      snatch_count INTEGER NOT NULL DEFAULT 0 CHECK (snatch_count >= 0),
+      snatchers_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'claimed', 'expired')),
+      minted_card_code TEXT,
+      started_at INTEGER NOT NULL,
+      fuse_ends_at INTEGER NOT NULL,
+      max_ends_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cursed_crown_holder ON guild_cursed_crown(holder_id, ends_at);
+    CREATE INDEX IF NOT EXISTS idx_surge_events_status ON active_surge_events(status, fuse_ends_at ASC);
+
     CREATE INDEX IF NOT EXISTS idx_guild_memberships_guild ON guild_memberships(guild_id, is_in_guild);
     CREATE INDEX IF NOT EXISTS idx_member_telemetry_joined ON member_telemetry(joined_at DESC);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
@@ -608,6 +659,15 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   }
   if (!cardCols.has("is_locked")) {
     db.exec(`ALTER TABLE cards ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!cardCols.has("is_awakened")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN is_awakened INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!cardCols.has("awakened_title")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN awakened_title TEXT`);
+  }
+  if (!cardCols.has("awakened_at")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN awakened_at INTEGER`);
   }
 
   const tradeCols = new Set(

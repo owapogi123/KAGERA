@@ -951,3 +951,251 @@ test("Unreleased #upcoming-cards (rias_gremory, senju_kawarasagi, hakari, etc.) 
 
   db.close();
 });
+
+test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurge), and Mythic Card Awakening (kawaken)", async () => {
+  const {
+    AWAKEN_COST_GOLD,
+    AWAKEN_COST_INK,
+    CROWN_CHAMPION_TITLE,
+    CROWN_DEFENSE_BOUNTY_GOLD,
+    CROWN_JACKPOT_GLASS_STARS,
+    CROWN_JACKPOT_GOLD,
+    CROWN_JACKPOT_TICKETS,
+    CROWN_REIGN_DURATION_MS,
+    SURGE_DROP_THRESHOLD,
+    claimOrStealCursedCrownTx,
+    getGuildCursedCrown,
+    isActiveCursedCrownHolder,
+    resolveSurgeEventTx,
+    settleExpiredCursedCrownsTx,
+    snatchSurgeCardTx,
+    spawnSurgeEventTx,
+  } = await import("./hypeEventsService");
+  const {
+    AWAKEN_BUTTON_PREFIX,
+    CROWN_BUTTON_PREFIX,
+    SURGE_SNATCH_BUTTON_PREFIX,
+    handleAwakenConfirmButton,
+    handleCrownActionButton,
+    handleSurgeSnatchButton,
+  } = await import("./discordHandlers");
+  const { computeCardStats } = await import("../web/engine/cardStats");
+  const { claimDailyReward, performThreeCardDropTx, performWorkTx } = await import("./economyService");
+
+  const db = openKageraDatabase(":memory:");
+  const guildId = "1579637612216590439";
+  const channelId = "1579637612216590999";
+  const alice = "990000000000000001";
+  const bob = "990000000000000002";
+  const now = Date.UTC(2026, 11, 28, 10, 0, 0);
+
+  // Seed cards so Alice & Bob can contest Crown & awaken Gojo
+  seedCard(db, alice, "gojo1", "gojo", 1, 5, now - 10_000);
+  seedCard(db, alice, "jin2", "jinwoo", 2, 5, now - 9_000);
+  seedCard(db, alice, "suk3", "sukuna", 3, 5, now - 8_000);
+  seedCard(db, bob, "weak1", "naruto_uzumaki", 400, 1, now - 7_000);
+
+  // =========================================================================
+  // 1. THE CURSED CROWN (kcrown)
+  // =========================================================================
+  const emptyCrownView = await handlePrefixMessage(db, alice, "kcrown", {
+    guildId,
+    guildName: "Kagera",
+    channelId,
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(emptyCrownView?.attachment?.buffer);
+  assert.equal(emptyCrownView.attachment.buffer[0], 0x89); // valid PNG
+  assert.ok(emptyCrownView.buttons && emptyCrownView.buttons.length > 0);
+  assert.ok(emptyCrownView.buttons[0].customId.startsWith(`${CROWN_BUTTON_PREFIX}:steal:`));
+
+  // Alice claims empty Throne via 1-click button
+  const claimedBtn = await handleCrownActionButton(
+    db,
+    alice,
+    emptyCrownView.buttons[0].customId,
+    { guildId, guildName: "Kagera", channelId, now, allowRemoteAutoFetch: false }
+  );
+  assert.equal(claimedBtn.ok, true);
+  assert.equal(isActiveCursedCrownHolder(db, alice, now), true);
+  assert.equal(getGuildCursedCrown(db, guildId, now).holderId, alice);
+
+  // Alice receives REAL +25% Gold bonus on Daily & Work while wearing Crown!
+  const dailyWithCrown = claimDailyReward(db, alice, now);
+  assert.ok(dailyWithCrown.crownBonusGold > 0, "Crown holder must earn +25% Daily Gold");
+
+  // Assign Gojo to Job Board slot 1 and verify Work +25% Crown Gold
+  db.prepare(
+    `INSERT INTO job_board_slots (user_id, slot_index, card_code, assigned_at) VALUES (?, 0, 'gojo1', ?)`
+  ).run(alice, now);
+  const workWithCrown = performWorkTx(db, alice, now + 5000);
+  assert.ok(workWithCrown.crownBonusGold > 0, "Crown holder must earn +25% Work Gold");
+
+  // Alice's kd drop activates Crown 2× 5★ Luck!
+  const dropWithCrown = performThreeCardDropTx(db, alice, {
+    guildId,
+    now: now + 10_000,
+    randomFn: () => 0.05, // triggers 1/9 crown 5★ upgrade!
+  });
+  assert.equal(dropWithCrown.crownLuckActive, true);
+  assert.equal(
+    dropWithCrown.drop.every((slot) => slot.card.stars === 5),
+    true,
+    "Crown 2× 5★ luck must upgrade slots cleanly"
+  );
+
+  // Weak Bob challenges Alice -> Alice defends & wins +150g Defense Bounty!
+  const goldBeforeDefense = getItemQty(db, alice, "gold");
+  const defenseRes = claimOrStealCursedCrownTx(db, {
+    guildId,
+    challengerId: bob,
+    channelId,
+    now: now + 120_000,
+    randomFn: () => 0.5,
+  });
+  assert.equal(defenseRes.kind, "defended");
+  assert.equal(defenseRes.crown.holderId, alice);
+  assert.equal(defenseRes.crown.defensesCount, 1);
+  assert.equal(getItemQty(db, alice, "gold"), goldBeforeDefense + CROWN_DEFENSE_BOUNTY_GOLD);
+
+  // After 24 hours, settleExpiredCursedCrownsTx pays 5,000g + 5 Tickets + 3 Glass Stars + Cursed Sovereign title!
+  const goldBeforeJackpot = getItemQty(db, alice, "gold");
+  const ticketsBeforeJackpot = getItemQty(db, alice, "tickets");
+  const starsBeforeJackpot = getItemQty(db, alice, "glass_star_entity");
+  const settled = settleExpiredCursedCrownsTx(db, now + CROWN_REIGN_DURATION_MS + 1000);
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].winnerId, alice);
+  assert.equal(settled[0].titleAwarded, CROWN_CHAMPION_TITLE);
+  assert.equal(getItemQty(db, alice, "gold"), goldBeforeJackpot + CROWN_JACKPOT_GOLD);
+  assert.equal(getItemQty(db, alice, "tickets"), ticketsBeforeJackpot + CROWN_JACKPOT_TICKETS);
+  assert.equal(getItemQty(db, alice, "glass_star_entity"), starsBeforeJackpot + CROWN_JACKPOT_GLASS_STARS);
+  const titleRow = db
+    .prepare(`SELECT 1 FROM user_titles WHERE user_id = ? AND title = ?`)
+    .get(alice, CROWN_CHAMPION_TITLE);
+  assert.ok(titleRow, "Cursed Sovereign permanent title must be stored in SQLite");
+  assert.equal(getGuildCursedCrown(db, guildId, now + CROWN_REIGN_DURATION_MS + 2000).reignNumber, 2);
+
+  // =========================================================================
+  // 2. 100-DROP SERVER SURGE ("HOT-POTATO SNATCH" BOSS DROP)
+  // =========================================================================
+  // Set guild progress to 99/100 so next kd drop hits exact 100/100 trigger!
+  db.prepare(
+    `INSERT INTO guild_surge_progress (guild_id, drops_since_surge, total_surges, last_surge_at)
+     VALUES (?, ?, 0, 0)
+     ON CONFLICT(guild_id) DO UPDATE SET drops_since_surge = excluded.drops_since_surge`
+  ).run(guildId, SURGE_DROP_THRESHOLD - 1);
+
+  const drop100 = await handlePrefixMessage(db, bob, "kd", {
+    guildId,
+    channelId,
+    now: now + 200_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(drop100);
+  assert.equal(drop100.surgeTriggered, true, "Drop #100 must set surgeTriggered = true");
+
+  // Spawn Surge -> strictly released character (NEVER leaks unreleased #upcoming-cards!)
+  const surge = spawnSurgeEventTx(db, {
+    guildId,
+    channelId,
+    now: now + 200_100,
+    fuseDurationMs: 25_000,
+  });
+  assert.equal(surge.stars, 5);
+  assert.equal(isCharacterReleased(surge.characterId, now + 200_100), true);
+
+  // Alice snatches first, then Bob snatches it right out of her hands!
+  const s1 = handleSurgeSnatchButton(
+    db,
+    alice,
+    `${SURGE_SNATCH_BUTTON_PREFIX}:snatch:${surge.id}`,
+    now + 202_000
+  );
+  assert.equal(s1.updatedSurge?.holderId, alice);
+  assert.equal(s1.updatedSurge?.snatchCount, 1);
+
+  // Alice cannot self-snatch
+  assert.throws(() => snatchSurgeCardTx(db, surge.id, alice, now + 203_000));
+
+  // Bob snatches it!
+  const s2 = handleSurgeSnatchButton(
+    db,
+    bob,
+    `${SURGE_SNATCH_BUTTON_PREFIX}:snatch:${surge.id}`,
+    now + 204_000
+  );
+  assert.equal(s2.updatedSurge?.holderId, bob);
+  assert.equal(s2.updatedSurge?.snatchCount, 2);
+
+  // Fuse blows -> Bob atomically mints & owns the 5★ Natural Mint low-print Surge card!
+  const resolvedSurge = resolveSurgeEventTx(db, surge.id, now + 250_000);
+  assert.ok(resolvedSurge?.mintedCard);
+  assert.equal(resolvedSurge.winnerId, bob);
+  assert.equal(resolvedSurge.mintedCard.stars, 5);
+  assert.equal(resolvedSurge.mintedCard.isNaturalMint, true);
+  assert.equal(getCardByCode(db, resolvedSurge.mintedCard.code)?.ownerId, bob);
+
+  // =========================================================================
+  // 3. MYTHIC CARD AWAKENING (kawaken)
+  // =========================================================================
+  // Before meeting KOs & Bond Lv.3, kawaken shows checklist WITHOUT confirm button
+  const preCheck = await handlePrefixMessage(db, alice, "kawaken gojo1", {
+    now: now + 300_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(preCheck);
+  assert.equal(preCheck.buttons, undefined, "Must block awakening before 5 KOs & Bond Lv.3");
+
+  const effortBeforeAwaken = computeCardStats(getCardByCode(db, "gojo1")!.card).effort;
+
+  // Fulfill 5 Duel KOs + Bond Lv.3 + Gold & Ink Essence
+  db.prepare(
+    `INSERT INTO card_legacy (card_code, duel_kos, updated_at) VALUES ('gojo1', 5, ?)
+     ON CONFLICT(card_code) DO UPDATE SET duel_kos = 5`
+  ).run(now + 300_000);
+  db.prepare(
+    `INSERT INTO card_bonds (card_code, bond_xp, bond_level, visits_count) VALUES ('gojo1', 500, 3, 5)
+     ON CONFLICT(card_code) DO UPDATE SET bond_level = 3`
+  ).run();
+  addItemQty(db, alice, "gold", AWAKEN_COST_GOLD);
+  addItemQty(db, alice, "ink_essence", AWAKEN_COST_INK);
+
+  const readyCheck = await handlePrefixMessage(db, alice, "kawaken gojo1", {
+    now: now + 301_000,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(readyCheck?.buttons && readyCheck.buttons.length === 2);
+  assert.ok(readyCheck.buttons[0].customId.startsWith(`${AWAKEN_BUTTON_PREFIX}:confirm:`));
+
+  // Confirm Awakening -> Gojo becomes "THE HONORED ONE" + permanent +15% Effort + engraved 600×840 PNG!
+  const awakenedBtn = await handleAwakenConfirmButton(
+    db,
+    alice,
+    readyCheck.buttons[0].customId,
+    { now: now + 302_000, allowRemoteAutoFetch: false }
+  );
+  assert.equal(awakenedBtn.ok, true);
+  assert.ok(awakenedBtn.publicAnnouncement?.includes("THE HONORED ONE"));
+  assert.ok(awakenedBtn.reply?.attachment?.buffer);
+  assert.equal(awakenedBtn.reply.attachment.buffer[0], 0x89); // valid 600x840 Awakened PNG
+
+  const awakenedGojo = getCardByCode(db, "gojo1")!.card;
+  assert.equal(awakenedGojo.isAwakened, true);
+  assert.equal(awakenedGojo.awakenedTitle, "THE HONORED ONE");
+  const statsAfterAwaken = computeCardStats(awakenedGojo);
+  assert.ok(
+    statsAfterAwaken.awakenedEffortBonus > 0 && statsAfterAwaken.effort > effortBeforeAwaken,
+    `Awakened card must gain permanent +15% Effort (${effortBeforeAwaken} -> ${statsAfterAwaken.effort})`
+  );
+
+  // `kc awakened` power filter finds ONLY Awakened cards!
+  const kcAwakened = await handlePrefixMessage(db, alice, "kc awakened", { now: now + 303_000 });
+  assert.ok(kcAwakened);
+  assert.match(kcAwakened.embed.toJSON().title ?? "", /Awakened/i);
+  assert.match(kcAwakened.embed.toJSON().description ?? "", /gojo1/);
+  assert.doesNotMatch(kcAwakened.embed.toJSON().description ?? "", /jin2/);
+
+  db.close();
+});
+

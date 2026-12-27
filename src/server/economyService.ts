@@ -216,6 +216,75 @@ interface CardRow {
   is_listed?: number;
   bond_level?: number;
   bond_title?: string | null;
+  is_awakened?: number;
+  awakened_title?: string | null;
+  awakened_at?: number | null;
+}
+
+const ECONOMY_CROWN_GOLD_BONUS_RATE = 0.25; // +25% bonus Gold while holding the Cursed Crown
+const ECONOMY_SURGE_DROP_THRESHOLD = 100;
+
+function isUserHoldingActiveCrownInternal(
+  db: KageraDatabase,
+  userId: string,
+  now: number
+): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 FROM guild_cursed_crown
+       WHERE holder_id = ? AND ends_at > ?
+       LIMIT 1`
+    )
+    .get(userId, now);
+  return Boolean(row);
+}
+
+function recordGuildSurgeDropInternal(
+  db: KageraDatabase,
+  guildId: string,
+  now: number
+): { drops: number; threshold: number; triggered: boolean } {
+  db.prepare(
+    `INSERT OR IGNORE INTO guild_surge_progress (guild_id, drops_since_surge, total_surges, last_surge_at)
+     VALUES (?, 0, 0, 0)`
+  ).run(guildId);
+
+  const row = db
+    .prepare(
+      `SELECT drops_since_surge, total_surges FROM guild_surge_progress WHERE guild_id = ?`
+    )
+    .get(guildId) as { drops_since_surge: number; total_surges: number };
+
+  const nextCount = row.drops_since_surge + 1;
+  const hasActiveSurge = Boolean(
+    db
+      .prepare(`SELECT 1 FROM active_surge_events WHERE guild_id = ? AND status = 'active' LIMIT 1`)
+      .get(guildId)
+  );
+
+  if (nextCount >= ECONOMY_SURGE_DROP_THRESHOLD && !hasActiveSurge) {
+    db.prepare(
+      `UPDATE guild_surge_progress
+       SET drops_since_surge = 0, total_surges = total_surges + 1, last_surge_at = ?
+       WHERE guild_id = ?`
+    ).run(now, guildId);
+    return {
+      drops: ECONOMY_SURGE_DROP_THRESHOLD,
+      threshold: ECONOMY_SURGE_DROP_THRESHOLD,
+      triggered: true,
+    };
+  }
+
+  const clamped = Math.min(ECONOMY_SURGE_DROP_THRESHOLD, nextCount);
+  db.prepare(`UPDATE guild_surge_progress SET drops_since_surge = ? WHERE guild_id = ?`).run(
+    clamped,
+    guildId
+  );
+  return {
+    drops: clamped,
+    threshold: ECONOMY_SURGE_DROP_THRESHOLD,
+    triggered: false,
+  };
 }
 
 interface ActiveSlotRow {
@@ -499,6 +568,9 @@ function mapCardRow(row: CardRow): OwnedCard {
     isListedOnMarket: row.is_listed === 1,
     bondLevel: Math.max(0, Math.min(10, Number(row.bond_level ?? 0))),
     bondTitle: row.bond_title ?? null,
+    isAwakened: row.is_awakened === 1,
+    awakenedTitle: row.awakened_title ?? null,
+    awakenedAt: row.awakened_at ?? null,
   };
 }
 
@@ -572,7 +644,10 @@ export function getFullState(
            WHERE ml.card_code = c.code AND ml.status = 'active'
          ) AS is_listed,
          COALESCE(cb.bond_level, 0) AS bond_level,
-         cb.custom_title AS bond_title
+         cb.custom_title AS bond_title,
+         COALESCE(c.is_awakened, 0) AS is_awakened,
+         c.awakened_title,
+         c.awakened_at
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
@@ -802,6 +877,7 @@ export function claimDailyReward(
   granted: Partial<Record<ItemSlug, number>>;
   streakPayout: DailyStipendPayout;
   unlockedMonthlyTiers: MonthlyPrizeTierDef[];
+  crownBonusGold: number;
 } {
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
@@ -877,11 +953,18 @@ export function claimDailyReward(
       }
     }
 
-    return { granted, streakPayout, unlockedMonthlyTiers };
+    let crownBonusGold = 0;
+    if (isUserHoldingActiveCrownInternal(db, userId, now) && (granted.gold ?? 0) > 0) {
+      crownBonusGold = Math.max(1, Math.round((granted.gold ?? 0) * ECONOMY_CROWN_GOLD_BONUS_RATE));
+      addItemQty(db, userId, "gold", crownBonusGold);
+      granted.gold = (granted.gold ?? 0) + crownBonusGold;
+    }
+
+    return { granted, streakPayout, unlockedMonthlyTiers, crownBonusGold };
   });
 
-  const { granted, streakPayout, unlockedMonthlyTiers } = tx();
-  return { state: getFullState(db, userId, now), granted, streakPayout, unlockedMonthlyTiers };
+  const { granted, streakPayout, unlockedMonthlyTiers, crownBonusGold } = tx();
+  return { state: getFullState(db, userId, now), granted, streakPayout, unlockedMonthlyTiers, crownBonusGold };
 }
 
 export function claimVoteRewardTx(
@@ -938,6 +1021,8 @@ export function performThreeCardDropTx(
   bonusGlassStarAwarded: boolean;
   dropPartyActive: boolean;
   dropPartyGoldBonus: number;
+  crownLuckActive: boolean;
+  surgeProgress: { drops: number; threshold: number; triggered: boolean } | null;
 } {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
@@ -1005,12 +1090,19 @@ export function performThreeCardDropTx(
     );
 
     const pityCheck = computeEffectiveFiveStarPityChance(user.pity_drops_since_5star ?? 0);
+    const crownLuckActive = isUserHoldingActiveCrownInternal(db, userId, now);
     const preparedSlots = picked.map((character, idx) => {
       const nextPrint = allocateNextPrintNumber(db, character.id);
       const code = generateUniqueCardCode(usedCodes, dropCount, randomFn, OG_CODE_THRESHOLD);
       usedCodes.add(code);
       dropCount += 1;
       let stars = rollStarQuality(randomFn);
+      // Cursed Crown holder receives exact 2x 5★ Natural Mint Drop Luck (10% -> 20% per slot)
+      if (stars < 5 && crownLuckActive) {
+        if (randomFn() < 1 / 9) {
+          stars = 5;
+        }
+      }
       if (stars < 5 && !pityCheck.guaranteed && pityCheck.extraBonusChance > 0) {
         if (1 - randomFn() < pityCheck.extraBonusChance) {
           stars = 5;
@@ -1070,10 +1162,30 @@ export function performThreeCardDropTx(
       addItemQty(db, userId, "gold", dropPartyGoldBonus);
     }
 
-    return { consumedPass, weekendActive, bonusGlassStarAwarded, dropPartyActive, dropPartyGoldBonus };
+    const surgeProgress = options.guildId
+      ? recordGuildSurgeDropInternal(db, options.guildId, now)
+      : null;
+
+    return {
+      consumedPass,
+      weekendActive,
+      bonusGlassStarAwarded,
+      dropPartyActive,
+      dropPartyGoldBonus,
+      crownLuckActive,
+      surgeProgress,
+    };
   });
 
-  const { consumedPass, weekendActive, bonusGlassStarAwarded, dropPartyActive, dropPartyGoldBonus } = tx();
+  const {
+    consumedPass,
+    weekendActive,
+    bonusGlassStarAwarded,
+    dropPartyActive,
+    dropPartyGoldBonus,
+    crownLuckActive,
+    surgeProgress,
+  } = tx();
   const state = getFullState(db, userId, now);
   return {
     state,
@@ -1083,6 +1195,8 @@ export function performThreeCardDropTx(
     bonusGlassStarAwarded,
     dropPartyActive,
     dropPartyGoldBonus,
+    crownLuckActive,
+    surgeProgress,
   };
 }
 
@@ -2497,7 +2611,10 @@ export function getCardByCode(
            WHERE ml.card_code = c.code AND ml.status = 'active'
          ) AS is_listed,
          COALESCE(cb.bond_level, 0) AS bond_level,
-         cb.custom_title AS bond_title
+         cb.custom_title AS bond_title,
+         COALESCE(c.is_awakened, 0) AS is_awakened,
+         c.awakened_title,
+         c.awakened_at
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
        LEFT JOIN cosmetic_instances ca ON ca.id = c.aura_instance_id
@@ -3118,6 +3235,7 @@ export function performWorkTx(
   workerCount: number;
   clanBonus: ClanWorkBonusInfo | null;
   glassStarHarvest: GlassStarHarvestResult;
+  crownBonusGold: number;
 } {
   const tx = db.transaction(() => {
     const user = ensureUserExists(db, userId, now);
@@ -3162,7 +3280,10 @@ export function performWorkTx(
            c.tag,
            c.is_locked,
            COALESCE(cb.bond_level, 0) AS bond_level,
-           cb.custom_title AS bond_title
+           cb.custom_title AS bond_title,
+           COALESCE(c.is_awakened, 0) AS is_awakened,
+           c.awakened_title,
+           c.awakened_at
          FROM job_board_slots jb
          JOIN cards c ON c.code = jb.card_code AND c.owner_id = jb.user_id
          LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
@@ -3221,6 +3342,12 @@ export function performWorkTx(
       };
     }
 
+    let crownBonusGold = 0;
+    if (isUserHoldingActiveCrownInternal(db, userId, now) && finalGold > 0) {
+      crownBonusGold = Math.max(1, Math.round(finalGold * ECONOMY_CROWN_GOLD_BONUS_RATE));
+      finalGold += crownBonusGold;
+    }
+
     const payout: WorkPayout = {
       ...basePayout,
       gold: finalGold,
@@ -3244,10 +3371,11 @@ export function performWorkTx(
       workerCount: workerRows.length,
       clanBonus,
       glassStarHarvest,
+      crownBonusGold,
     };
   });
 
-  const { payout, ownedCardCount, fiveStarCount, workerCount, clanBonus, glassStarHarvest } = tx();
+  const { payout, ownedCardCount, fiveStarCount, workerCount, clanBonus, glassStarHarvest, crownBonusGold } = tx();
   return {
     state: getFullState(db, userId, now),
     payout,
@@ -3256,6 +3384,7 @@ export function performWorkTx(
     workerCount,
     clanBonus,
     glassStarHarvest,
+    crownBonusGold,
   };
 }
 
@@ -3388,6 +3517,7 @@ export interface MinigameAnswerResult {
   correctOption: string;
   prompt: string;
   granted: Partial<Record<ItemSlug, number>>;
+  crownBonusGold: number;
 }
 
 export function answerMinigameTx(
@@ -3427,6 +3557,13 @@ export function answerMinigameTx(
       }
     }
 
+    let crownBonusGold = 0;
+    if (isUserHoldingActiveCrownInternal(db, userId, now) && (granted.gold ?? 0) > 0) {
+      crownBonusGold = Math.max(1, Math.round((granted.gold ?? 0) * ECONOMY_CROWN_GOLD_BONUS_RATE));
+      addItemQty(db, userId, "gold", crownBonusGold);
+      granted.gold = (granted.gold ?? 0) + crownBonusGold;
+    }
+
     db.prepare(`DELETE FROM active_minigames WHERE user_id = ?`).run(userId);
     db.prepare(
       `UPDATE users
@@ -3444,6 +3581,7 @@ export function answerMinigameTx(
       correctOption,
       prompt: active.prompt,
       granted,
+      crownBonusGold,
     };
   });
 

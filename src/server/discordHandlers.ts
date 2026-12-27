@@ -266,13 +266,30 @@ import {
   handleClanCommand,
 } from "./discordCompetitiveHandlers";
 import { getClanActivePerksForUser } from "./competitiveEconomyService";
+import {
+  AWAKEN_BUTTON_PREFIX,
+  CROWN_BUTTON_PREFIX,
+  SURGE_SNATCH_BUTTON_PREFIX,
+  buildCrownSettledEmbed,
+  buildSurgeMessageReply,
+  buildSurgeResolvedEmbed,
+  handleAwakenCommand,
+  handleAwakenConfirmButton,
+  handleCrownActionButton,
+  handleCrownCommand,
+  handleSurgeCommand,
+  handleSurgeSnatchButton,
+} from "./discordHypeEventsHandlers";
+import type { ActiveSurgeEventRecord } from "./hypeEventsService";
 
 export {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
   AUCTION_ACTION_BUTTON_PREFIX,
+  AWAKEN_BUTTON_PREFIX,
   BLACK_MARKET_BUTTON_PREFIX,
   BOUNTY_CLAIM_BUTTON_PREFIX,
   CLAN_ACTION_BUTTON_PREFIX,
+  CROWN_BUTTON_PREFIX,
   DROP_CONTEST_WINDOW_MS,
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
@@ -281,19 +298,29 @@ export {
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
   PRIVACY_BUTTON_PREFIX,
+  SURGE_SNATCH_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
   THEME_SELECT_PREFIX,
   TITLE_SELECT_PREFIX,
   USEFRAME_SELECT_PREFIX,
+  buildCrownSettledEmbed,
   buildGiveawayReply,
   buildSettledGiveawayEmbed,
+  buildSurgeMessageReply,
+  buildSurgeResolvedEmbed,
+  handleAwakenCommand,
+  handleAwakenConfirmButton,
   handleBioCommand,
   handleBountyActionButton,
   handleBountyCommand,
+  handleCrownActionButton,
+  handleCrownCommand,
   handleLegacyCommand,
   handlePrivacyButton,
   handlePrivacyCommand,
   handleSignCommand,
+  handleSurgeCommand,
+  handleSurgeSnatchButton,
   handleWantedCommand,
   handleCodexClaimButton,
   handleCodexCommand,
@@ -457,6 +484,10 @@ export interface DiscordCommandReply {
   tradeId?: string;
   /** Set on giveaway embeds so Discord can bind channelId + messageId for automatic winner settlement */
   giveawayId?: string;
+  /** True on a `kd` drop that just hit 100/100 on the Server Surge meter */
+  surgeTriggered?: boolean;
+  /** Set when staff manually spawns a Surge via `ksurge trigger` / `/surge trigger:true` */
+  spawnedSurge?: ActiveSurgeEventRecord;
   /** Optional delayed swap (e.g. play-once duel GIF -> static final VICTORY/DEFEATED PNG + result embed) */
   delayedFinalReply?: {
     delayMs: number;
@@ -483,6 +514,7 @@ export interface DiscordInteractiveButtonResult {
   ok: boolean;
   ephemeralMessage?: string;
   reply?: DiscordCommandReply;
+  publicAnnouncement?: string;
 }
 
 export { DROP_EXPIRATION_MS };
@@ -1534,6 +1566,28 @@ export const SLASH_COMMANDS = [
         .setRequired(false)
         .setMaxLength(48)
     ),
+  new SlashCommandBuilder()
+    .setName("crown")
+    .setDescription("The Cursed Crown — 1-click steal the server's 2× 5★ Luck & +25% Gold King-of-the-Hill throne"),
+  new SlashCommandBuilder()
+    .setName("surge")
+    .setDescription("Check the 100-Drop Server Surge meter for the next 5★ Hot-Potato Snatch Boss Drop")
+    .addBooleanOption((opt) =>
+      opt
+        .setName("trigger")
+        .setDescription("Moderators only: manually unleash a live 5★ Hot-Potato Surge drop right now")
+        .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("awaken")
+    .setDescription("Mythic Card Awakening — transcend a 5★ card (5 Duel KOs + Bond Lv.3) for a Title & +15% Effort")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code (leave blank for your most recent card)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1819,6 +1873,8 @@ export async function handleDropCommand(
   let bonusGlassStarAwarded = false;
   let dropPartyActive = false;
   let dropPartyGoldBonus = 0;
+  let crownLuckActive = false;
+  let surgeProgress: { drops: number; threshold: number; triggered: boolean } | null = null;
   try {
     const result = performThreeCardDropTx(db, userId, {
       useDropPass,
@@ -1832,6 +1888,8 @@ export async function handleDropCommand(
     bonusGlassStarAwarded = result.bonusGlassStarAwarded;
     dropPartyActive = result.dropPartyActive;
     dropPartyGoldBonus = result.dropPartyGoldBonus;
+    crownLuckActive = result.crownLuckActive;
+    surgeProgress = result.surgeProgress;
   } catch (err) {
     if (err instanceof EconomyError) {
       const state = getFullState(db, userId, now);
@@ -1885,6 +1943,7 @@ export async function handleDropCommand(
   const bannerPity = getUserBannerAndPity(db, userId);
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
+    crownLuckActive ? "👑 Cursed Crown 2× 5★" : null,
     weekendBoostActive ? "Weekend 2×" : null,
     dropPartyActive ? "Drop Party" : null,
     charmActive ? "Wishlist Charm" : null,
@@ -1936,13 +1995,19 @@ export async function handleDropCommand(
   ].filter((l): l is string => l !== null);
   const weekendBonusLine = bonusLines.length > 0 ? `\n${bonusLines.join(" · ")}` : "";
 
+  const surgeFooterPart = surgeProgress
+    ? surgeProgress.triggered
+      ? ` · ⚡ SURGE TRIGGERED (100/100)!`
+      : ` · ⚡ Surge: ${surgeProgress.drops}/${surgeProgress.threshold}`
+    : "";
+
   const embed = new EmbedBuilder()
     .setColor(hasLowPrintOrMint ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
     .setDescription(
       `${formatOwnerDisplay(userId)} is dropping 3 cards!${modifiers.length > 0 ? ` (${modifiers.join(" · ")})` : ""}${weekendBonusLine}`
     )
     .setFooter({
-      text: `Banner: ${bannerPity.banner.name} · 5★ Pity: ${bannerPity.pityDropsSince5Star}/${bannerPity.hardPityTarget}`,
+      text: `Banner: ${bannerPity.banner.name} · 5★ Pity: ${bannerPity.pityDropsSince5Star}/${bannerPity.hardPityTarget}${surgeFooterPart}`,
     })
     .setImage(`attachment://${filename}`);
 
@@ -1951,6 +2016,7 @@ export async function handleDropCommand(
     embed,
     attachment: { buffer: pngBuffer, filename },
     buttons: buildClaimButtonSpecs(userId, slots),
+    surgeTriggered: Boolean(surgeProgress?.triggered),
   };
 }
 
@@ -2288,16 +2354,28 @@ export async function handleViewCommand(
 
   const embed = new EmbedBuilder()
     .setColor(
-      card.printNumber <= 9 || card.stars === 5 ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY
+      card.isAwakened || card.printNumber <= 9 || card.stars === 5
+        ? EMBED_COLOR_GOLD
+        : EMBED_COLOR_PRIMARY
     )
-    .setTitle(`${character.name} · ${character.series}`)
+    .setTitle(
+      card.isAwakened && card.awakenedTitle
+        ? `✦ ${character.name} — ${card.awakenedTitle} · ${character.series}`
+        : `${character.name} · ${character.series}`
+    )
     .setDescription(
       `Owner: ${formatOwnerDisplay(ownerId)}${ownerId === viewerUserId ? " *(You)*" : ""}`
     )
     .addFields(
       { name: "Card Code", value: codeDisplay, inline: true },
       { name: "Print Number", value: formatPrintTierTag(card.printNumber), inline: true },
-      { name: "Quality", value: conditionText, inline: false }
+      {
+        name: "Quality",
+        value: card.isAwakened
+          ? `${conditionText} · ✦ **Awakened (+15% Effort)**`
+          : conditionText,
+        inline: false,
+      }
     )
     .setImage(`attachment://${filename}`);
 
@@ -2535,6 +2613,9 @@ export function handleCollectionCommand(
     } else if (tok === "glow" || tok === "aura" || tok === "dyed") {
       filteredCards = filteredCards.filter((c) => Boolean(c.auraInstanceId));
       badgeParts.push("Glow/Aura");
+    } else if (tok === "awakened" || tok === "awk" || tok === "mythic") {
+      filteredCards = filteredCards.filter((c) => Boolean(c.isAwakened));
+      badgeParts.push("✦ Awakened");
     } else if (tok === "wl" || tok === "wish" || tok === "wishlisted") {
       const wl = getWishlistSet();
       filteredCards = filteredCards.filter((c) => wl.has(c.characterId));
@@ -2617,6 +2698,7 @@ export function handleCollectionCommand(
   const lines = displaySlice.map((card, idx) => {
     const ch = getCharacterById(card.characterId);
     const ogTag = isOgCode(card.code) ? " `OG`" : "";
+    const awkTag = card.isAwakened ? " `✦`" : "";
     const mintTag = card.isNaturalMint ? " (Mint)" : "";
     const lockTag = card.isLocked ? " [Locked]" : "";
     const marketTag = card.isListedOnMarket ? " [Market]" : "";
@@ -2627,7 +2709,7 @@ export function handleCollectionCommand(
     if (ch.limitedEdition?.hideStarsAndPrint) {
       return `\`${num}.\` \`[${card.code}]\`${lockTag}${marketTag} · **${ch.limitedEdition.editionLabel}** — **${ch.name}**${tagBadge}`;
     }
-    return `\`${num}.\` \`[${card.code}]\`${ogTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag}${effortTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
+    return `\`${num}.\` \`[${card.code}]\`${ogTag}${awkTag}${lockTag}${marketTag} · ${printBadge} · ${formatStars(card.stars)}${mintTag}${effortTag} — **${ch.name}** *(${ch.series})*${tagBadge}`;
   });
 
   const sortLabel =
@@ -3160,8 +3242,13 @@ export function handleDailyCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   try {
-    const { state, streakPayout, unlockedMonthlyTiers } = claimDailyReward(db, userId, now);
-    const goldReward = streakPayout.total.gold;
+    const { state, streakPayout, unlockedMonthlyTiers, crownBonusGold } = claimDailyReward(
+      db,
+      userId,
+      now
+    );
+    const goldReward = streakPayout.total.gold + crownBonusGold;
+    const crownTag = crownBonusGold > 0 ? ` · 👑 +${crownBonusGold.toLocaleString()}g Crown` : "";
     const multLabel = formatStreakMultiplier(streakPayout.multiplier);
     const nextTier = getDailyStreakBonusTier(state.dailyStreak + 1);
     const monthLabel = formatMonthLabel(state.monthlyMonthKey);
@@ -3185,8 +3272,8 @@ export function handleDailyCommand(
         name: "Reward",
         value:
           streakPayout.bonus.gold > 0
-            ? `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold** *(+${streakPayout.bonus.gold} streak)*`
-            : `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold**`,
+            ? `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold** *(+${streakPayout.bonus.gold} streak${crownTag})*`
+            : `${ICON_GOLD} **+${goldReward.toLocaleString()} Gold**${crownTag}`,
         inline: true,
       },
       {
@@ -4339,9 +4426,13 @@ export async function handleWorkerInfoCommand(
 
   const bondNote =
     stats.bondEffortBonus > 0 ? ` · Bond **+${stats.bondEffortBonus}**` : "";
+  const awakenedNote =
+    stats.awakenedEffortBonus > 0
+      ? ` · ✦ Awakened **+${stats.awakenedEffortBonus}** (${card.awakenedTitle ?? "AWAKENED"})`
+      : "";
   const lines = [
     `**${character.name}** \`[${card.code}]\` · Print **#${card.printNumber}** · ${formatStars(card.stars)}`,
-    `Owner: ${formatOwnerDisplay(ownerId)} · Rank **${stats.overallGrade}** · **${stats.effort} Effort**${bondNote}`,
+    `Owner: ${formatOwnerDisplay(ownerId)} · Rank **${stats.overallGrade}** · **${stats.effort} Effort**${bondNote}${awakenedNote}`,
     `Toughness **${stats.toughness}** · Quickness **${stats.quickness}** · Style **${stats.style}** · Grab: **${grabText}**`,
   ];
 
@@ -4575,6 +4666,8 @@ export async function handleWorkCommand(
     const clanTagLine = res.clanBonus
       ? ` · [${res.clanBonus.clanTag}] +${res.clanBonus.bonusGold.toLocaleString()}g`
       : "";
+    const crownTagLine =
+      res.crownBonusGold > 0 ? ` · 👑 +${res.crownBonusGold.toLocaleString()}g Crown` : "";
     const inkEarnedText =
       res.payout.inkEssence > 0 ? ` · **+${res.payout.inkEssence} Ink**` : "";
 
@@ -4603,7 +4696,7 @@ export async function handleWorkCommand(
             : "Work Complete"
       )
       .setDescription(
-        `${formatOwnerDisplay(userId)} earned ${ICON_GOLD} **+${res.payout.gold.toLocaleString()} Gold**${inkEarnedText}${clanTagLine}${starLine}`
+        `${formatOwnerDisplay(userId)} earned ${ICON_GOLD} **+${res.payout.gold.toLocaleString()} Gold**${inkEarnedText}${clanTagLine}${crownTagLine}${starLine}`
       )
       .setImage("attachment://kagera-work-harvest.png")
       .setFooter({
@@ -4779,7 +4872,10 @@ export function handleMinigameButton(
   try {
     const res = answerMinigameTx(db, actorUserId, parsed.choiceIndex, now);
     const rewardParts: string[] = [];
-    if (res.granted.gold) rewardParts.push(`**+${res.granted.gold} Gold**`);
+    if (res.granted.gold) {
+      const crownBit = res.crownBonusGold > 0 ? ` *(👑 +${res.crownBonusGold}g Crown)*` : "";
+      rewardParts.push(`**+${res.granted.gold} Gold**${crownBit}`);
+    }
     if (res.granted.ink_essence) rewardParts.push(`**+${res.granted.ink_essence} Ink Essence**`);
     if (res.granted.tickets) rewardParts.push(`**+${res.granted.tickets} Drop Ticket**`);
 
@@ -4910,6 +5006,9 @@ export type ParsedPrefixCommand =
   | { command: "legacy"; args: string }
   | { command: "sign"; args: string }
   | { command: "wanted" }
+  | { command: "crown" }
+  | { command: "surge"; trigger: boolean }
+  | { command: "awaken"; code: string }
   | { command: "start" }
   | { command: "help"; query: string };
 
@@ -5492,6 +5591,21 @@ export function parsePrefixCommand(
     case "wanted":
     case "wtd":
       return { command: "wanted" };
+    case "crown":
+    case "cursedcrown":
+    case "koth":
+    case "throne":
+      return { command: "crown" };
+    case "surge":
+    case "dropsurge":
+    case "hotpotato": {
+      const sub = firstArg.toLowerCase();
+      return { command: "surge", trigger: sub === "trigger" || sub === "spawn" || sub === "start" };
+    }
+    case "awaken":
+    case "awk":
+    case "ascend":
+      return { command: "awaken", code: firstArg.slice(0, 16) };
     case "h":
     case "help":
     case "commands":
@@ -5552,6 +5666,9 @@ export async function handlePrefixMessage(
     isTesterRole?: boolean;
     liveInviteTotals?: ReadonlyMap<string, number> | null;
     resolveDisplayName?: (uid: string) => string;
+    resolveUserProfile?: (
+      uid: string
+    ) => Promise<{ displayName: string; avatarUrl: string | null } | null>;
   } = {}
 ): Promise<DiscordCommandReply | null> {
   const parsed = parsePrefixCommandForUser(db, userId, rawContent);
@@ -5957,6 +6074,28 @@ export async function handlePrefixMessage(
         now: options.now,
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
         resolveDisplayName: options.resolveDisplayName,
+      });
+    case "crown":
+      return handleCrownCommand(db, userId, {
+        guildId: options.guildId ?? null,
+        guildName: options.guildName,
+        channelId: options.channelId ?? null,
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+        resolveUserProfile: options.resolveUserProfile,
+      });
+    case "surge":
+      return handleSurgeCommand(db, {
+        guildId: options.guildId ?? null,
+        channelId: options.channelId ?? null,
+        triggerRequested: parsed.trigger,
+        isStaff: options.isAdmin,
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
+    case "awaken":
+      return handleAwakenCommand(db, userId, parsed.code, {
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
       });
     case "help":
       return handleHelpCommand(db, userId, parsed.query);

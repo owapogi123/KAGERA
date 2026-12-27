@@ -25,6 +25,7 @@ export interface CardStats {
   printBonusPercent: number;
   cosmeticEffortBonus: number;
   bondEffortBonus: number;
+  awakenedEffortBonus: number;
 }
 
 interface StarStatProfile {
@@ -159,11 +160,13 @@ export function computeCardStats(card: OwnedCard): CardStats {
   const quickness = Math.min(100, grabSpeed.quicknessBase + profile.quicknessBonus);
   const style = Math.min(100, profile.styleBase + printStyleBonus + cosmeticStyleBonus);
 
-  const effort = Math.round(
+  const rawEffort = Math.round(
     profile.baseEffort * grabSpeed.multiplier * printMultiplier +
       cosmeticEffortBonus +
       bondEffortBonus
   );
+  const awakenedEffortBonus = card.isAwakened ? Math.max(1, Math.round(rawEffort * 0.15)) : 0;
+  const effort = rawEffort + awakenedEffortBonus;
 
   return {
     effort,
@@ -180,5 +183,6 @@ export function computeCardStats(card: OwnedCard): CardStats {
     printBonusPercent,
     cosmeticEffortBonus,
     bondEffortBonus,
+    awakenedEffortBonus,
   };
 }
