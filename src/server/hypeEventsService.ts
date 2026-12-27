@@ -858,14 +858,34 @@ export function resolveAllDueSurgeEventsTx(
 }
 
 // ===========================================================================
-// 3. MYTHIC CARD AWAKENING (kawaken <code> / /awaken)
+// 3. MYTHIC CARD AWAKENING — 4-TIER ENHANCEMENT (5 → 10 → 15 → 25 TICKETS)
+//    Easy-Hook, Hardcore-Endgame · Zero Pity · 0% Card Break / Downgrade
 // ===========================================================================
 
 export const AWAKEN_MIN_STARS = 5;
 export const AWAKEN_MIN_DUEL_KOS = 5;
 export const AWAKEN_MIN_BOND_LEVEL = 3;
-export const AWAKEN_COST_GOLD = 2_500;
-export const AWAKEN_COST_INK = 5;
+export const AWAKEN_MAX_TIER = 4;
+
+export interface AwakeningTierSpec {
+  tier: 1 | 2 | 3 | 4;
+  name: string;
+  sealLabel: string;
+  ticketCost: number;
+  successRate: number; // Pure Flat RNG (Zero Pity!)
+  effortBonusPct: number;
+}
+
+export const AWAKENING_TIERS: readonly AwakeningTierSpec[] = [
+  { tier: 1, name: "Awakened I",   sealLabel: "AWAKENED I",   ticketCost: 5,  successRate: 1.00, effortBonusPct: 8  },
+  { tier: 2, name: "Awakened II",  sealLabel: "AWAKENED II",  ticketCost: 10, successRate: 0.65, effortBonusPct: 15 },
+  { tier: 3, name: "Awakened III", sealLabel: "AWAKENED III", ticketCost: 15, successRate: 0.40, effortBonusPct: 22 },
+  { tier: 4, name: "Mythic IV",    sealLabel: "MYTHIC IV",    ticketCost: 25, successRate: 0.20, effortBonusPct: 30 },
+];
+
+export function getAwakeningTierSpec(tier: number): AwakeningTierSpec | null {
+  return AWAKENING_TIERS.find((t) => t.tier === tier) ?? null;
+}
 
 export const AWAKENED_CHARACTER_TITLES: Readonly<Record<string, string>> = {
   gojo: "THE HONORED ONE",
@@ -946,17 +966,18 @@ export interface CardAwakeningCheck {
   characterName: string;
   series: string;
   targetAwakenedTitle: string;
-  alreadyAwakened: boolean;
+  currentTier: number; // 0..4
+  isMaxTier: boolean;
+  nextTier: AwakeningTierSpec | null;
   starsOk: boolean;
   duelKos: number;
   duelKosOk: boolean;
   bondLevel: number;
   bondOk: boolean;
-  goldOwned: number;
-  goldOk: boolean;
-  inkOwned: number;
-  inkOk: boolean;
-  canAwaken: boolean;
+  ticketsOwned: number;
+  ticketsRequired: number;
+  ticketsOk: boolean;
+  canEnhance: boolean;
   currentEffort: number;
   projectedEffort: number;
   effortGain: number;
@@ -983,37 +1004,48 @@ export function inspectCardAwakening(
   const duelKos = Number(legacyRow?.duel_kos ?? 0);
   const bondLevel = card.bondLevel ?? 0;
 
-  const goldOwned = getItemQty(db, userId, "gold");
-  const inkOwned = getItemQty(db, userId, "ink_essence");
+  const currentTier = Math.max(
+    card.isAwakened ? 1 : 0,
+    Math.min(AWAKEN_MAX_TIER, Math.floor(card.awakenedTier ?? 0))
+  );
+  const isMaxTier = currentTier >= AWAKEN_MAX_TIER;
+  const nextTier = isMaxTier ? null : getAwakeningTierSpec(currentTier + 1);
 
-  const starsOk = card.stars >= AWAKEN_MIN_STARS;
-  const duelKosOk = duelKos >= AWAKEN_MIN_DUEL_KOS;
-  const bondOk = bondLevel >= AWAKEN_MIN_BOND_LEVEL;
-  const goldOk = goldOwned >= AWAKEN_COST_GOLD;
-  const inkOk = inkOwned >= AWAKEN_COST_INK;
-  const alreadyAwakened = Boolean(card.isAwakened);
+  const ticketsOwned = getItemQty(db, userId, "tickets");
+  const ticketsRequired = nextTier?.ticketCost ?? 0;
+
+  const starsOk = currentTier >= 1 || card.stars >= AWAKEN_MIN_STARS;
+  const duelKosOk = currentTier >= 1 || duelKos >= AWAKEN_MIN_DUEL_KOS;
+  const bondOk = currentTier >= 1 || bondLevel >= AWAKEN_MIN_BOND_LEVEL;
+  const ticketsOk = !isMaxTier && ticketsOwned >= ticketsRequired;
 
   const currentEffort = computeCardStats(card).effort;
-  const projectedEffort = alreadyAwakened
-    ? currentEffort
-    : computeCardStats({ ...card, isAwakened: true }).effort;
+  const projectedEffort =
+    isMaxTier || !nextTier
+      ? currentEffort
+      : computeCardStats({
+          ...card,
+          isAwakened: true,
+          awakenedTier: nextTier.tier,
+        }).effort;
 
   return {
     card,
     characterName: ch.name,
     series: ch.series,
     targetAwakenedTitle: card.awakenedTitle ?? getAwakenedTitleForCharacter(card.characterId),
-    alreadyAwakened,
+    currentTier,
+    isMaxTier,
+    nextTier,
     starsOk,
     duelKos,
     duelKosOk,
     bondLevel,
     bondOk,
-    goldOwned,
-    goldOk,
-    inkOwned,
-    inkOk,
-    canAwaken: !alreadyAwakened && starsOk && duelKosOk && bondOk && goldOk && inkOk,
+    ticketsOwned,
+    ticketsRequired,
+    ticketsOk,
+    canEnhance: !isMaxTier && starsOk && duelKosOk && bondOk && ticketsOk,
     currentEffort,
     projectedEffort,
     effortGain: Math.max(0, projectedEffort - currentEffort),
@@ -1021,10 +1053,16 @@ export function inspectCardAwakening(
 }
 
 export interface AwakenCardResult {
+  succeeded: boolean;
   card: OwnedCard;
   characterName: string;
   series: string;
   awakenedTitle: string;
+  previousTier: number;
+  attemptedTier: AwakeningTierSpec;
+  newTier: number;
+  ticketsSpent: number;
+  ticketsRemaining: number;
   previousEffort: number;
   newEffort: number;
   effortGain: number;
@@ -1034,52 +1072,73 @@ export function awakenCardTx(
   db: KageraDatabase,
   userId: string,
   cardCode: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  randomFn: () => number = Math.random
 ): AwakenCardResult {
   const tx = db.transaction(() => {
     const check = inspectCardAwakening(db, userId, cardCode);
-    if (check.alreadyAwakened) {
+    if (check.isMaxTier || !check.nextTier) {
       throw new EconomyError(
         409,
-        `**${check.characterName}** \`[${check.card.code}]\` is already Awakened as **${check.targetAwakenedTitle}**!`
+        `**${check.characterName}** \`[${check.card.code}]\` is already at **MYTHIC IV (MAX)** as **${check.targetAwakenedTitle}**!`
       );
     }
     if (isCardInOpenTrade(db, check.card.code)) {
-      throw new EconomyError(409, `Cancel your open trade on \`[${check.card.code}]\` before awakening it.`);
+      throw new EconomyError(409, `Cancel your open trade on \`[${check.card.code}]\` before enhancing it.`);
     }
     if (check.card.isListedOnMarket) {
-      throw new EconomyError(409, `Unlist \`[${check.card.code}]\` from the Market before awakening it.`);
+      throw new EconomyError(409, `Unlist \`[${check.card.code}]\` from the Market before enhancing it.`);
     }
 
     const missing: string[] = [];
     if (!check.starsOk) missing.push(`5★ Quality (currently ${check.card.stars}★)`);
-    if (!check.duelKosOk) missing.push(`${AWAKEN_MIN_DUEL_KOS} Duel KOs (currently ${check.duelKos}/${AWAKEN_MIN_DUEL_KOS})`);
-    if (!check.bondOk) missing.push(`Bond Lv.${AWAKEN_MIN_BOND_LEVEL} (currently Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL})`);
-    if (!check.goldOk) missing.push(`${AWAKEN_COST_GOLD.toLocaleString()} Gold (have ${check.goldOwned.toLocaleString()})`);
-    if (!check.inkOk) missing.push(`${AWAKEN_COST_INK} Ink Essence (have ${check.inkOwned})`);
+    if (!check.duelKosOk) {
+      missing.push(`${AWAKEN_MIN_DUEL_KOS} Duel KOs (currently ${check.duelKos}/${AWAKEN_MIN_DUEL_KOS})`);
+    }
+    if (!check.bondOk) {
+      missing.push(`Bond Lv.${AWAKEN_MIN_BOND_LEVEL} (currently Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL})`);
+    }
+    if (!check.ticketsOk) {
+      missing.push(
+        `${check.ticketsRequired} Drop Tickets (have ${check.ticketsOwned})`
+      );
+    }
 
     if (missing.length > 0) {
       throw new EconomyError(400, `Missing Awakening requirements:\n• ${missing.join("\n• ")}`);
     }
 
-    consumeItemQty(db, userId, "gold", AWAKEN_COST_GOLD, "Gold");
-    consumeItemQty(db, userId, "ink_essence", AWAKEN_COST_INK, "Ink Essence");
+    const targetSpec = check.nextTier;
+    consumeItemQty(db, userId, "tickets", targetSpec.ticketCost, "Drop Tickets");
+    const ticketsRemaining = getItemQty(db, userId, "tickets");
 
+    // Pure Flat RNG (Zero Pity, 0% Break / 0% Downgrade)
+    const roll = Math.max(0, Math.min(0.999999, randomFn()));
+    const succeeded = targetSpec.successRate >= 1 || roll < targetSpec.successRate;
     const title = check.targetAwakenedTitle;
-    db.prepare(
-      `UPDATE cards
-       SET is_awakened = 1, awakened_title = ?, awakened_at = ?
-       WHERE code = ? AND owner_id = ?`
-    ).run(title, now, check.card.code, userId);
+
+    if (succeeded) {
+      db.prepare(
+        `UPDATE cards
+         SET is_awakened = 1, awakened_tier = ?, awakened_title = ?, awakened_at = ?
+         WHERE code = ? AND owner_id = ?`
+      ).run(targetSpec.tier, title, now, check.card.code, userId);
+    }
 
     const updatedLookup = getCardByCode(db, check.card.code)!;
     const newEffort = computeCardStats(updatedLookup.card).effort;
 
     return {
+      succeeded,
       card: updatedLookup.card,
       characterName: check.characterName,
       series: check.series,
       awakenedTitle: title,
+      previousTier: check.currentTier,
+      attemptedTier: targetSpec,
+      newTier: succeeded ? targetSpec.tier : check.currentTier,
+      ticketsSpent: targetSpec.ticketCost,
+      ticketsRemaining,
       previousEffort: check.currentEffort,
       newEffort,
       effortGain: Math.max(0, newEffort - check.currentEffort),

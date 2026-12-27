@@ -1580,7 +1580,7 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("awaken")
-    .setDescription("Mythic Card Awakening — transcend a 5★ card (5 Duel KOs + Bond Lv.3) for a Title & +15% Effort")
+    .setDescription("Mythic Card Awakening — enhance a 5★ card across Tiers I–IV (5→10→15→25 Tickets) for +30% Effort")
     .addStringOption((opt) =>
       opt
         .setName("code")
@@ -2372,7 +2372,7 @@ export async function handleViewCommand(
       {
         name: "Quality",
         value: card.isAwakened
-          ? `${conditionText} · ✦ **Awakened (+15% Effort)**`
+          ? `${conditionText} · ✦ **${card.awakenedTier === 4 ? "Mythic IV (+30%)" : card.awakenedTier === 3 ? "Awakened III (+22%)" : card.awakenedTier === 2 ? "Awakened II (+15%)" : "Awakened I (+8%)"} Effort**`
           : conditionText,
         inline: false,
       }
@@ -2698,7 +2698,17 @@ export function handleCollectionCommand(
   const lines = displaySlice.map((card, idx) => {
     const ch = getCharacterById(card.characterId);
     const ogTag = isOgCode(card.code) ? " `OG`" : "";
-    const awkTag = card.isAwakened ? " `✦`" : "";
+    const awkTier = Math.max(card.isAwakened ? 1 : 0, Math.min(4, Math.floor(card.awakenedTier ?? 0)));
+    const awkTag =
+      awkTier === 4
+        ? " `✦IV`"
+        : awkTier === 3
+          ? " `✦III`"
+          : awkTier === 2
+            ? " `✦II`"
+            : awkTier === 1
+              ? " `✦I`"
+              : "";
     const mintTag = card.isNaturalMint ? " (Mint)" : "";
     const lockTag = card.isLocked ? " [Locked]" : "";
     const marketTag = card.isListedOnMarket ? " [Market]" : "";

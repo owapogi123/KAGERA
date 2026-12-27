@@ -857,7 +857,7 @@ export const BOT_COMMANDS: readonly BotCommandEntry[] = [
     aliases: ["awk", "ascend"],
     args: "[code]",
     slash: "/awaken",
-    summary: "Permanently Awaken a 5★ card with 5+ Duel KOs & Bond Lv.3 into its Mythic Form (custom Character Title, permanent +15% Effort boost, engraved gold card seal, and server broadcast).",
+    summary: "4-tier Awakening Enhancement (5→10→15→25 Tickets · 100%→65%→40%→20% Pure RNG · 0% Downgrade). Unlocks Character Title, engraved Tier I–IV card seals, and up to +30% permanent Effort!",
     exampleToken: "awaken abc",
   },
   {

@@ -217,6 +217,7 @@ interface CardRow {
   bond_level?: number;
   bond_title?: string | null;
   is_awakened?: number;
+  awakened_tier?: number;
   awakened_title?: string | null;
   awakened_at?: number | null;
 }
@@ -568,7 +569,11 @@ function mapCardRow(row: CardRow): OwnedCard {
     isListedOnMarket: row.is_listed === 1,
     bondLevel: Math.max(0, Math.min(10, Number(row.bond_level ?? 0))),
     bondTitle: row.bond_title ?? null,
-    isAwakened: row.is_awakened === 1,
+    isAwakened: row.is_awakened === 1 || Number(row.awakened_tier ?? 0) >= 1,
+    awakenedTier: Math.max(
+      row.is_awakened === 1 ? 1 : 0,
+      Math.min(4, Math.floor(Number(row.awakened_tier ?? 0)))
+    ),
     awakenedTitle: row.awakened_title ?? null,
     awakenedAt: row.awakened_at ?? null,
   };
@@ -646,6 +651,7 @@ export function getFullState(
          COALESCE(cb.bond_level, 0) AS bond_level,
          cb.custom_title AS bond_title,
          COALESCE(c.is_awakened, 0) AS is_awakened,
+         COALESCE(c.awakened_tier, 0) AS awakened_tier,
          c.awakened_title,
          c.awakened_at
        FROM cards c
@@ -2613,6 +2619,7 @@ export function getCardByCode(
          COALESCE(cb.bond_level, 0) AS bond_level,
          cb.custom_title AS bond_title,
          COALESCE(c.is_awakened, 0) AS is_awakened,
+         COALESCE(c.awakened_tier, 0) AS awakened_tier,
          c.awakened_title,
          c.awakened_at
        FROM cards c
@@ -3282,6 +3289,7 @@ export function performWorkTx(
            COALESCE(cb.bond_level, 0) AS bond_level,
            cb.custom_title AS bond_title,
            COALESCE(c.is_awakened, 0) AS is_awakened,
+           COALESCE(c.awakened_tier, 0) AS awakened_tier,
            c.awakened_title,
            c.awakened_at
          FROM job_board_slots jb

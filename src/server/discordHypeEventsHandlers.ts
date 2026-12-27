@@ -17,8 +17,7 @@ import {
 } from "./economyService";
 import { renderCursedCrownCardPng } from "./hypeEventsRenderer";
 import {
-  AWAKEN_COST_GOLD,
-  AWAKEN_COST_INK,
+  AWAKENING_TIERS,
   AWAKEN_MIN_BOND_LEVEL,
   AWAKEN_MIN_DUEL_KOS,
   AWAKEN_MIN_STARS,
@@ -36,6 +35,7 @@ import {
   awakenCardTx,
   claimOrStealCursedCrownTx,
   getActiveSurgeForGuild,
+  getAwakeningTierSpec,
   getGuildCursedCrown,
   getGuildSurgeProgress,
   inspectCardAwakening,
@@ -645,20 +645,20 @@ export async function handleAwakenCommand(
     });
     const filename = `kagera-awaken-preview-${card.code}.png`;
 
-    if (check.alreadyAwakened) {
+    if (check.isMaxTier || !check.nextTier) {
       const embed = new EmbedBuilder()
         .setColor(COLOR_GOLD)
-        .setTitle(`✦ ALREADY AWAKENED · ${check.characterName.toUpperCase()}`)
+        .setTitle(`✦ MYTHIC IV (MAX) · ${check.characterName.toUpperCase()}`)
         .setDescription(
           [
-            `\`[${card.code}]\` **${check.characterName}** has already reached its Mythic Awakened form!`,
+            `\`[${card.code}]\` **${check.characterName}** has reached the **MYTHIC IV** peak!`,
             "",
-            `👑 **Awakened Title:** **✦ ${check.targetAwakenedTitle} ✦**`,
-            `⚡ **Permanent Effort:** **${check.currentEffort}** *(includes permanent +15% Awakened boost)*`,
-            `🎨 Engraved **AWAKENED** gold seal is permanently etched on \`kv ${card.code}\`!`,
+            `👑 **Awakened Form:** **✦ ${check.targetAwakenedTitle} ✦**`,
+            `⚡ **Permanent Effort:** **${check.currentEffort}** *(includes permanent **+30% Mythic IV** boost)*`,
+            `🎨 Sovereign **MYTHIC IV** gold-crimson crest is permanently etched on \`kv ${card.code}\`!`,
           ].join("\n")
         )
-        .setThumbnail(`attachment://${filename}`);
+        .setImage(`attachment://${filename}`);
 
       return {
         embed,
@@ -666,42 +666,71 @@ export async function handleAwakenCommand(
       };
     }
 
+    const nextSpec = check.nextTier;
+    const ratePct = Math.round(nextSpec.successRate * 100);
     const mark = (ok: boolean) => (ok ? "✅" : "⬜");
-    const checklist = [
-      `${mark(check.starsOk)} **${AWAKEN_MIN_STARS}★ Quality** — currently \`${card.stars}★\``,
-      `${mark(check.duelKosOk)} **${AWAKEN_MIN_DUEL_KOS} Duel KOs** — currently \`${check.duelKos}/${AWAKEN_MIN_DUEL_KOS}\` *(win \`kduel\` with this card)*`,
-      `${mark(check.bondOk)} **Bond Lv.${AWAKEN_MIN_BOND_LEVEL}** — currently \`Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL}\` *(grow via \`kvisit ${card.code}\`)*`,
-      `${mark(check.goldOk)} **${AWAKEN_COST_GOLD.toLocaleString()} Gold** — you have \`${check.goldOwned.toLocaleString()}g\``,
-      `${mark(check.inkOk)} **${AWAKEN_COST_INK} Ink Essence** — you have \`${check.inkOwned}\``,
-    ].join("\n");
+
+    const ladderLine = AWAKENING_TIERS.map((t) => {
+      if (t.tier <= check.currentTier) return `**${t.name}** ✓`;
+      if (t.tier === nextSpec.tier) return `**[${t.name}]**`;
+      return t.name;
+    }).join(" → ");
+
+    const checklistLines: string[] = [];
+    if (check.currentTier === 0) {
+      checklistLines.push(
+        `${mark(check.starsOk)} **${AWAKEN_MIN_STARS}★ Quality** — currently \`${card.stars}★\``,
+        `${mark(check.duelKosOk)} **${AWAKEN_MIN_DUEL_KOS} Duel KOs** — currently \`${check.duelKos}/${AWAKEN_MIN_DUEL_KOS}\` *(win \`kduel\` with this card)*`,
+        `${mark(check.bondOk)} **Bond Lv.${AWAKEN_MIN_BOND_LEVEL}** — currently \`Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL}\` *(grow via \`kvisit ${card.code}\`)*`
+      );
+    }
+    checklistLines.push(
+      `${mark(check.ticketsOk)} **${check.ticketsRequired} Drop Tickets** — you have \`${check.ticketsOwned.toLocaleString()}\``
+    );
+
+    const rateNote =
+      ratePct === 100
+        ? `**100% Guaranteed Unlock** *(unlocks permanent Character Title Ribbon!)*`
+        : `**${ratePct}% Pure RNG** *(Zero Pity · **0% Card Break / 0% Downgrade** on fail)*`;
 
     const embed = new EmbedBuilder()
-      .setColor(check.canAwaken ? COLOR_GOLD : 0x475569)
-      .setTitle(`✦ MYTHIC AWAKENING · ${check.characterName.toUpperCase()} [${card.code}]`)
+      .setColor(check.canEnhance ? COLOR_GOLD : 0x475569)
+      .setTitle(
+        `✦ MYTHIC AWAKENING · ${check.characterName.toUpperCase()} [${card.code}]`
+      )
       .setDescription(
         [
-          `**Awakened Form Title:** **✦ ${check.targetAwakenedTitle} ✦**`,
-          `**Permanent Effort Boost (+15%):** \`${check.currentEffort}\` → **\`${check.projectedEffort}\`** *(+${check.effortGain} Effort)*`,
-          `**Card Engraving:** Permanent gold **AWAKENED** seal + engraved Title Ribbon directly on \`kv ${card.code}\`!`,
+          `${ladderLine}`,
           "",
-          `**Awakening Requirements:**`,
-          checklist,
+          `👑 **Awakened Form:** **✦ ${check.targetAwakenedTitle} ✦**`,
+          `🎯 **Next Enhancement:** **${nextSpec.name}** (+${nextSpec.effortBonusPct}% total Effort)`,
+          `⚡ **Effort Preview:** \`${check.currentEffort}\` → **\`${check.projectedEffort}\`** *(+${check.effortGain} Effort)*`,
+          `🎲 **Success Rate:** ${rateNote}`,
           "",
-          check.canAwaken
-            ? "🔥 **ALL REQUIREMENTS MET!** Click **[✦ Awaken Card]** below to permanently transcend this card!"
-            : "Complete the remaining milestones above, then run `kawaken " + card.code + "` again.",
+          `**Requirements:**`,
+          checklistLines.join("\n"),
+          "",
+          check.canEnhance
+            ? `🔥 **READY!** Click the button below to attempt **${nextSpec.name}** for **${nextSpec.ticketCost} Drop Tickets**!`
+            : `Earn the remaining requirement${checklistLines.length > 1 ? "s" : ""} above, then run \`kawaken ${card.code}\` again.`,
         ].join("\n")
       )
-      .setThumbnail(`attachment://${filename}`);
+      .setThumbnail(`attachment://${filename}`)
+      .setFooter({
+        text: "Tier Costs: 5 → 10 → 15 → 25 Tickets · Rates: 100% → 65% → 40% → 20% (0% Downgrade)",
+      });
 
-    const buttons: DiscordButtonSpec[] | undefined = check.canAwaken
+    const buttons: DiscordButtonSpec[] | undefined = check.canEnhance
       ? [
           {
             customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${userId}:${card.code}`,
-            label: `Awaken Card (${AWAKEN_COST_GOLD.toLocaleString()}g · ${AWAKEN_COST_INK} Ink)`,
-            emoji: "✦",
+            label:
+              nextSpec.tier === 1
+                ? `Awaken Tier I (${nextSpec.ticketCost} Tickets · 100%)`
+                : `Enhance ${nextSpec.name} (${nextSpec.ticketCost} Tickets · ${ratePct}%)`,
+            emoji: "✨",
             disabled: false,
-            style: "success",
+            style: nextSpec.tier === 4 ? "danger" : "success",
           },
           {
             customId: `${AWAKEN_BUTTON_PREFIX}:cancel:${userId}:${card.code}`,
@@ -729,7 +758,7 @@ export async function handleAwakenConfirmButton(
   db: KageraDatabase,
   clickingUserId: string,
   customId: string,
-  options: { now?: number; allowRemoteAutoFetch?: boolean } = {}
+  options: { now?: number; allowRemoteAutoFetch?: boolean; randomFn?: () => number } = {}
 ): Promise<DiscordInteractiveButtonResult> {
   const parts = customId.split(":");
   if (parts.length !== 4 || parts[0] !== AWAKEN_BUTTON_PREFIX) {
@@ -738,7 +767,7 @@ export async function handleAwakenConfirmButton(
   const [, action, ownerUserId, cardCode] = parts;
 
   if (clickingUserId !== ownerUserId) {
-    return { ok: false, ephemeralMessage: "Only the card owner can confirm this Mythic Awakening." };
+    return { ok: false, ephemeralMessage: "Only the card owner can confirm this Awakening enhancement." };
   }
 
   if (action === "cancel") {
@@ -748,7 +777,7 @@ export async function handleAwakenConfirmButton(
         embed: new EmbedBuilder()
           .setColor(0x64748b)
           .setTitle("Awakening Cancelled")
-          .setDescription(`No Gold or Ink Essence was spent on \`[${cardCode}]\`.`),
+          .setDescription(`No Drop Tickets were spent on \`[${cardCode}]\`.`),
         buttons: [],
       },
     };
@@ -759,7 +788,13 @@ export async function handleAwakenConfirmButton(
   }
 
   try {
-    const res = awakenCardTx(db, clickingUserId, cardCode, options.now ?? Date.now());
+    const res = awakenCardTx(
+      db,
+      clickingUserId,
+      cardCode,
+      options.now ?? Date.now(),
+      options.randomFn
+    );
     const lookup = getCardByCode(db, res.card.code)!;
     const { rosterArtUrls, rosterArtCrops } = getEffectiveRosterConfig(db, clickingUserId);
     const resolved = await resolveAndLoadServerCardArtwork(
@@ -778,32 +813,105 @@ export async function handleAwakenConfirmButton(
       crop: resolved.crop,
       timeSec: 1.2,
     });
-    const filename = `kagera-awakened-${res.card.code}.png`;
+    const filename = `kagera-awakened-${res.card.code}-t${res.newTier}.png`;
+    const ratePct = Math.round(res.attemptedTier.successRate * 100);
 
+    if (!res.succeeded) {
+      const canRetry = res.ticketsRemaining >= res.attemptedTier.ticketCost;
+      const currentSpec = getAwakeningTierSpec(res.newTier);
+      const failEmbed = new EmbedBuilder()
+        .setColor(COLOR_CROWN)
+        .setTitle(`💥 ENHANCEMENT FAILED · ${res.attemptedTier.name.toUpperCase()} (${ratePct}%)`)
+        .setDescription(
+          [
+            `The seal cracked! ${formatMention(clickingUserId)} failed the **${ratePct}%** roll for **${res.attemptedTier.name}** on **${res.characterName}** \`[${res.card.code}]\`.`,
+            "",
+            `🛡️ **Card Protected:** Safely remains at **${currentSpec?.name ?? "Unawakened"}** *(0% downgrade)*`,
+            `🎟️ **Tickets Spent:** \`-${res.ticketsSpent}\` · Remaining: **\`${res.ticketsRemaining.toLocaleString()}\`**`,
+          ].join("\n")
+        )
+        .setThumbnail(`attachment://${filename}`)
+        .setFooter({ text: "Pure RNG · Zero Pity · Card never breaks or downgrades" });
+
+      const retryButtons: DiscordButtonSpec[] = canRetry
+        ? [
+            {
+              customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${clickingUserId}:${res.card.code}`,
+              label: `Try Again (${res.attemptedTier.ticketCost} Tickets · ${ratePct}%)`,
+              emoji: "✨",
+              disabled: false,
+              style: res.attemptedTier.tier === 4 ? "danger" : "primary",
+            },
+            {
+              customId: `${AWAKEN_BUTTON_PREFIX}:cancel:${clickingUserId}:${res.card.code}`,
+              label: "Stop",
+              disabled: false,
+              style: "secondary",
+            },
+          ]
+        : [];
+
+      return {
+        ok: true,
+        reply: {
+          embed: failEmbed,
+          attachment: { buffer: pngBuffer, filename },
+          buttons: retryButtons,
+        },
+      };
+    }
+
+    const nextAfterSuccess = getAwakeningTierSpec(res.newTier + 1);
+    const canPushNext =
+      Boolean(nextAfterSuccess) && res.ticketsRemaining >= (nextAfterSuccess?.ticketCost ?? 999);
+    const nextButtons: DiscordButtonSpec[] =
+      nextAfterSuccess && canPushNext
+        ? [
+            {
+              customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${clickingUserId}:${res.card.code}`,
+              label: `Push ${nextAfterSuccess.name} (${nextAfterSuccess.ticketCost} Tickets · ${Math.round(nextAfterSuccess.successRate * 100)}%)`,
+              emoji: "✨",
+              disabled: false,
+              style: nextAfterSuccess.tier === 4 ? "danger" : "success",
+            },
+          ]
+        : [];
+
+    const isMax = res.newTier >= 4;
     const embed = new EmbedBuilder()
       .setColor(COLOR_GOLD)
-      .setTitle(`✦ MYTHIC AWAKENING COMPLETE · ${res.characterName.toUpperCase()}!`)
+      .setTitle(
+        isMax
+          ? `👑 MYTHIC IV MAX ACHIEVED · ${res.characterName.toUpperCase()}!`
+          : `✦ ${res.attemptedTier.name.toUpperCase()} UNLOCKED · ${res.characterName.toUpperCase()}!`
+      )
       .setDescription(
         [
-          `${formatMention(clickingUserId)} permanently awakened **${res.characterName}** \`[${res.card.code}]\`!`,
+          `${formatMention(clickingUserId)} succeeded on **${res.attemptedTier.name}** (**${ratePct}%**) for **${res.characterName}** \`[${res.card.code}]\`!`,
           "",
-          `👑 **Awakened Form:** **✦ ${res.awakenedTitle} ✦**`,
-          `⚡ **Permanent Effort:** \`${res.previousEffort}\` → **\`${res.newEffort}\`** *(+${res.effortGain} permanent +15% boost)*`,
-          `🃏 **Print & Quality:** **#${res.card.printNumber}** · **★★★★★** · Permanent Gold Seal engraved!`,
+          `👑 **Awakened Form:** **✦ ${res.awakenedTitle} ✦** · **${res.attemptedTier.sealLabel}**`,
+          `⚡ **Permanent Effort:** \`${res.previousEffort}\` → **\`${res.newEffort}\`** *(+${res.effortGain} · **+${res.attemptedTier.effortBonusPct}%** total boost)*`,
+          `🎟️ **Tickets Remaining:** **\`${res.ticketsRemaining.toLocaleString()}\`**`,
         ].join("\n")
       )
       .setImage(`attachment://${filename}`)
       .setFooter({ text: `Filter all Awakened cards anytime with kc awakened` });
+
+    const broadcast =
+      res.newTier === 4
+        ? `👑🔥 **SERVER MYTHIC IV LEGEND!** ${formatMention(clickingUserId)} beat the raw **20%** roll and maxed **${res.characterName}** \`[${res.card.code}]\` to **✦ MYTHIC IV — ${res.awakenedTitle} ✦** (**${res.newEffort} Effort**)!`
+        : res.newTier === 1
+          ? `✦🔥 **SERVER AWAKENING BROADCAST!** ${formatMention(clickingUserId)} awakened **${res.characterName}** \`[${res.card.code}]\` into **✦ ${res.awakenedTitle} ✦** (**${res.attemptedTier.sealLabel}** · **${res.newEffort} Effort**)!`
+          : undefined;
 
     return {
       ok: true,
       reply: {
         embed,
         attachment: { buffer: pngBuffer, filename },
-        buttons: [],
+        buttons: nextButtons,
       },
-      publicAnnouncement:
-        `✦🔥 **SERVER AWAKENING BROADCAST!** ${formatMention(clickingUserId)} just awakened **${res.characterName}** \`[${res.card.code}]\` into **✦ ${res.awakenedTitle} ✦** (**${res.newEffort} Effort**)!`,
+      publicAnnouncement: broadcast,
     };
   } catch (err) {
     if (err instanceof EconomyError) {

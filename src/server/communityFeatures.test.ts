@@ -954,8 +954,7 @@ test("Unreleased #upcoming-cards (rias_gremory, senju_kawarasagi, hakari, etc.) 
 
 test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurge), and Mythic Card Awakening (kawaken)", async () => {
   const {
-    AWAKEN_COST_GOLD,
-    AWAKEN_COST_INK,
+    AWAKENING_TIERS,
     CROWN_CHAMPION_TITLE,
     CROWN_DEFENSE_BOUNTY_GOLD,
     CROWN_JACKPOT_GLASS_STARS,
@@ -975,6 +974,7 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
     AWAKEN_BUTTON_PREFIX,
     CROWN_BUTTON_PREFIX,
     SURGE_SNATCH_BUTTON_PREFIX,
+    buildReplyComponents,
     handleAwakenConfirmButton,
     handleCrownActionButton,
     handleSurgeSnatchButton,
@@ -1137,8 +1137,21 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
   assert.equal(getCardByCode(db, resolvedSurge.mintedCard.code)?.ownerId, bob);
 
   // =========================================================================
-  // 3. MYTHIC CARD AWAKENING (kawaken)
+  // 3. MYTHIC CARD AWAKENING (kawaken) — 4-TIER (5 -> 10 -> 15 -> 25 Tickets, ZERO PITY)
   // =========================================================================
+  assert.deepEqual(
+    AWAKENING_TIERS.map((t) => [t.ticketCost, t.successRate, t.effortBonusPct]),
+    [
+      [5, 1.0, 8],
+      [10, 0.65, 15],
+      [15, 0.4, 22],
+      [25, 0.2, 30],
+    ]
+  );
+
+  // Validate kcrown buttons serialize cleanly for Discord API
+  assert.equal(buildReplyComponents(emptyCrownView).length, 1);
+
   // Before meeting KOs & Bond Lv.3, kawaken shows checklist WITHOUT confirm button
   const preCheck = await handlePrefixMessage(db, alice, "kawaken gojo1", {
     now: now + 300_000,
@@ -1149,7 +1162,7 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
 
   const effortBeforeAwaken = computeCardStats(getCardByCode(db, "gojo1")!.card).effort;
 
-  // Fulfill 5 Duel KOs + Bond Lv.3 + Gold & Ink Essence
+  // Fulfill 5 Duel KOs + Bond Lv.3 + give exact Drop Tickets for full climb + 1 failed Tier II attempt (5 + 10 + 10 + 15 + 25 = 65)
   db.prepare(
     `INSERT INTO card_legacy (card_code, duel_kos, updated_at) VALUES ('gojo1', 5, ?)
      ON CONFLICT(card_code) DO UPDATE SET duel_kos = 5`
@@ -1158,8 +1171,10 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
     `INSERT INTO card_bonds (card_code, bond_xp, bond_level, visits_count) VALUES ('gojo1', 500, 3, 5)
      ON CONFLICT(card_code) DO UPDATE SET bond_level = 3`
   ).run();
-  addItemQty(db, alice, "gold", AWAKEN_COST_GOLD);
-  addItemQty(db, alice, "ink_essence", AWAKEN_COST_INK);
+  db.prepare(
+    `INSERT INTO user_inventory (user_id, item_slug, quantity) VALUES (?, 'tickets', 65)
+     ON CONFLICT(user_id, item_slug) DO UPDATE SET quantity = 65`
+  ).run(alice);
 
   const readyCheck = await handlePrefixMessage(db, alice, "kawaken gojo1", {
     now: now + 301_000,
@@ -1167,33 +1182,80 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
   });
   assert.ok(readyCheck?.buttons && readyCheck.buttons.length === 2);
   assert.ok(readyCheck.buttons[0].customId.startsWith(`${AWAKEN_BUTTON_PREFIX}:confirm:`));
+  assert.equal(buildReplyComponents(readyCheck).length, 1);
 
-  // Confirm Awakening -> Gojo becomes "THE HONORED ONE" + permanent +15% Effort + engraved 600×840 PNG!
-  const awakenedBtn = await handleAwakenConfirmButton(
-    db,
-    alice,
-    readyCheck.buttons[0].customId,
-    { now: now + 302_000, allowRemoteAutoFetch: false }
-  );
-  assert.equal(awakenedBtn.ok, true);
-  assert.ok(awakenedBtn.publicAnnouncement?.includes("THE HONORED ONE"));
-  assert.ok(awakenedBtn.reply?.attachment?.buffer);
-  assert.equal(awakenedBtn.reply.attachment.buffer[0], 0x89); // valid 600x840 Awakened PNG
+  // Tier I (5 Tickets · 100% Guaranteed) -> unlocks AWAKENED I (+8% Effort) & THE HONORED ONE!
+  const tier1Res = await handleAwakenConfirmButton(db, alice, readyCheck.buttons[0].customId, {
+    now: now + 302_000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.99, // still 100% guaranteed!
+  });
+  assert.equal(tier1Res.ok, true);
+  assert.ok(tier1Res.publicAnnouncement?.includes("THE HONORED ONE"));
+  assert.equal(getCardByCode(db, "gojo1")!.card.awakenedTier, 1);
+  assert.equal(getItemQty(db, alice, "tickets"), 60);
+  const effortTier1 = computeCardStats(getCardByCode(db, "gojo1")!.card).effort;
+  assert.ok(effortTier1 > effortBeforeAwaken);
 
-  const awakenedGojo = getCardByCode(db, "gojo1")!.card;
-  assert.equal(awakenedGojo.isAwakened, true);
-  assert.equal(awakenedGojo.awakenedTitle, "THE HONORED ONE");
-  const statsAfterAwaken = computeCardStats(awakenedGojo);
+  // Tier II FAIL (10 Tickets · 65% Pure RNG -> roll 0.80 fails!) -> Tickets spent, ZERO downgrade!
+  const tier2Fail = await handleAwakenConfirmButton(db, alice, readyCheck.buttons[0].customId, {
+    now: now + 303_000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.8,
+  });
+  assert.equal(tier2Fail.ok, true);
+  assert.match(tier2Fail.reply?.embed.toJSON().title ?? "", /ENHANCEMENT FAILED/i);
+  assert.equal(getCardByCode(db, "gojo1")!.card.awakenedTier, 1, "Failed roll must NEVER downgrade card!");
+  assert.equal(getItemQty(db, alice, "tickets"), 50);
+
+  // Tier II SUCCESS (10 Tickets · roll 0.50 < 0.65) -> AWAKENED II (+15% Effort)
+  const tier2Pass = await handleAwakenConfirmButton(db, alice, readyCheck.buttons[0].customId, {
+    now: now + 304_000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.5,
+  });
+  assert.equal(tier2Pass.ok, true);
+  assert.equal(getCardByCode(db, "gojo1")!.card.awakenedTier, 2);
+  assert.equal(getItemQty(db, alice, "tickets"), 40);
+
+  // Tier III SUCCESS (15 Tickets · roll 0.30 < 0.40) -> AWAKENED III (+22% Effort)
+  const tier3Pass = await handleAwakenConfirmButton(db, alice, readyCheck.buttons[0].customId, {
+    now: now + 305_000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.3,
+  });
+  assert.equal(tier3Pass.ok, true);
+  assert.equal(getCardByCode(db, "gojo1")!.card.awakenedTier, 3);
+  assert.equal(getItemQty(db, alice, "tickets"), 25);
+
+  // Tier IV MAX SUCCESS (25 Tickets · roll 0.15 < 0.20) -> MYTHIC IV (+30% Effort) + Server Legend Broadcast!
+  const tier4Pass = await handleAwakenConfirmButton(db, alice, readyCheck.buttons[0].customId, {
+    now: now + 306_000,
+    allowRemoteAutoFetch: false,
+    randomFn: () => 0.15,
+  });
+  assert.equal(tier4Pass.ok, true);
+  assert.ok(tier4Pass.publicAnnouncement?.includes("MYTHIC IV"));
+  assert.ok(tier4Pass.reply?.attachment?.buffer);
+  assert.equal(tier4Pass.reply.attachment.buffer[0], 0x89); // valid 600x840 MYTHIC IV PNG
+  assert.equal(getItemQty(db, alice, "tickets"), 0);
+
+  const mythicGojo = getCardByCode(db, "gojo1")!.card;
+  assert.equal(mythicGojo.isAwakened, true);
+  assert.equal(mythicGojo.awakenedTier, 4);
+  assert.equal(mythicGojo.awakenedTitle, "THE HONORED ONE");
+  const statsMax = computeCardStats(mythicGojo);
   assert.ok(
-    statsAfterAwaken.awakenedEffortBonus > 0 && statsAfterAwaken.effort > effortBeforeAwaken,
-    `Awakened card must gain permanent +15% Effort (${effortBeforeAwaken} -> ${statsAfterAwaken.effort})`
+    statsMax.effort > effortTier1 && statsMax.awakenedEffortBonus > 0,
+    `Mythic IV must boost Effort further (${effortBeforeAwaken} -> ${effortTier1} -> ${statsMax.effort})`
   );
 
-  // `kc awakened` power filter finds ONLY Awakened cards!
-  const kcAwakened = await handlePrefixMessage(db, alice, "kc awakened", { now: now + 303_000 });
+  // `kc awakened` power filter finds ONLY Awakened cards & shows `✦IV` badge!
+  const kcAwakened = await handlePrefixMessage(db, alice, "kc awakened", { now: now + 307_000 });
   assert.ok(kcAwakened);
   assert.match(kcAwakened.embed.toJSON().title ?? "", /Awakened/i);
   assert.match(kcAwakened.embed.toJSON().description ?? "", /gojo1/);
+  assert.match(kcAwakened.embed.toJSON().description ?? "", /✦IV/);
   assert.doesNotMatch(kcAwakened.embed.toJSON().description ?? "", /jin2/);
 
   db.close();

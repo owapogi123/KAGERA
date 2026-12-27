@@ -99,6 +99,7 @@ export interface OwnedCard {
   bondLevel?: number;
   bondTitle?: string | null;
   isAwakened?: boolean;
+  awakenedTier?: number;
   awakenedTitle?: string | null;
   awakenedAt?: number | null;
 }

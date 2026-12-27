@@ -1067,35 +1067,76 @@ function drawFloatingEditorialUi(
     ctx.fillText("OG", bx + bw / 2, by + bh / 2 + 0.5);
   }
 
-  // Top-Left Mythic Awakened Crest Seal (when permanently Awakened via kawaken)
-  if (card.isAwakened) {
+  // Top-Left Mythic Awakened Tier Seal (I / II / III / MYTHIC IV)
+  const awakenedTier = Math.max(
+    card.isAwakened ? 1 : 0,
+    Math.min(4, Math.floor(card.awakenedTier ?? 0))
+  );
+  if (awakenedTier >= 1) {
+    const sealText =
+      awakenedTier === 4
+        ? "MYTHIC IV"
+        : awakenedTier === 3
+          ? "AWAKENED III"
+          : awakenedTier === 2
+            ? "AWAKENED II"
+            : "AWAKENED I";
     ctx.save();
     ctx.font = `700 11.5px ${FONT_MONO}`;
-    const awkTextW = ctx.measureText("AWAKENED").width;
+    const awkTextW = ctx.measureText(sealText).width;
     const ax = edgePad + (og ? 60 : 0);
     const ay = edgePad;
     const aw = Math.ceil(24 + awkTextW + 12);
     const ah = 28;
     traceRoundedRect(ctx, ax, ay, aw, ah, 7);
     const crestBg = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah);
-    crestBg.addColorStop(0, "rgba(24, 10, 14, 0.90)");
-    crestBg.addColorStop(1, "rgba(12, 10, 14, 0.90)");
+    if (awakenedTier === 4) {
+      crestBg.addColorStop(0, "rgba(62, 12, 22, 0.94)");
+      crestBg.addColorStop(0.5, "rgba(28, 10, 14, 0.94)");
+      crestBg.addColorStop(1, "rgba(52, 28, 10, 0.94)");
+    } else if (awakenedTier === 3) {
+      crestBg.addColorStop(0, "rgba(46, 10, 18, 0.92)");
+      crestBg.addColorStop(1, "rgba(16, 10, 14, 0.92)");
+    } else {
+      crestBg.addColorStop(0, "rgba(24, 10, 14, 0.90)");
+      crestBg.addColorStop(1, "rgba(12, 10, 14, 0.90)");
+    }
     ctx.fillStyle = crestBg;
     ctx.fill();
+
     const crestStroke = ctx.createLinearGradient(ax, ay, ax + aw, ay);
-    crestStroke.addColorStop(0, "#E7C26A");
-    crestStroke.addColorStop(0.5, "#FFF0B8");
-    crestStroke.addColorStop(1, "#C9963A");
+    if (awakenedTier === 4) {
+      crestStroke.addColorStop(0, "#FFF4C2");
+      crestStroke.addColorStop(0.5, "#F5B841");
+      crestStroke.addColorStop(1, "#E53E5C");
+    } else if (awakenedTier === 3) {
+      crestStroke.addColorStop(0, "#E54864");
+      crestStroke.addColorStop(0.5, "#FCE49C");
+      crestStroke.addColorStop(1, "#C99235");
+    } else if (awakenedTier === 2) {
+      crestStroke.addColorStop(0, "#FCE9A8");
+      crestStroke.addColorStop(0.5, "#FFFFFF");
+      crestStroke.addColorStop(1, "#D8A644");
+    } else {
+      crestStroke.addColorStop(0, "#E7C26A");
+      crestStroke.addColorStop(0.5, "#FFF0B8");
+      crestStroke.addColorStop(1, "#C9963A");
+    }
     ctx.strokeStyle = crestStroke;
-    ctx.lineWidth = 1.45;
+    ctx.lineWidth = awakenedTier >= 3 ? 1.65 : 1.45;
     ctx.stroke();
 
-    // Small crisp gold 4-point star emblem on left of badge
-    drawDiamond(ctx, ax + 13, ay + ah / 2, 4.0, "#F6D986");
-    ctx.fillStyle = "#FCE7A6";
+    drawDiamond(
+      ctx,
+      ax + 13,
+      ay + ah / 2,
+      awakenedTier === 4 ? 4.6 : 4.0,
+      awakenedTier >= 3 ? "#FF6884" : "#F6D986"
+    );
+    ctx.fillStyle = awakenedTier === 4 ? "#FFF3C4" : "#FCE7A6";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("AWAKENED", ax + 23, ay + ah / 2 + 0.5);
+    ctx.fillText(sealText, ax + 23, ay + ah / 2 + 0.5);
     ctx.restore();
   }
 
@@ -1151,7 +1192,7 @@ function drawFloatingEditorialUi(
   }
 
   // Engraved Mythic Awakened Title Ribbon cleanly centered above the hairline divider
-  if (card.isAwakened && card.awakenedTitle) {
+  if (awakenedTier >= 1 && card.awakenedTitle) {
     const titleLabel = card.awakenedTitle.trim().toUpperCase();
     ctx.save();
     ctx.font = `700 12.5px ${FONT_MONO}`;
@@ -1162,34 +1203,46 @@ function drawFloatingEditorialUi(
     const pillX = Math.round((CARD_W - pillW) / 2);
     const pillY = 600;
 
-    // Subtle flanking gold hairline wings
-    const wingGradL = ctx.createLinearGradient(pillX - 42, 0, pillX - 6, 0);
+    // Subtle flanking gold/crimson hairline wings
+    const wingColor = awakenedTier >= 3 ? "rgba(229, 72, 100, 0.85)" : "rgba(232, 194, 104, 0.75)";
+    const wingGradL = ctx.createLinearGradient(pillX - 46, 0, pillX - 6, 0);
     wingGradL.addColorStop(0, "rgba(232, 194, 104, 0)");
-    wingGradL.addColorStop(1, "rgba(232, 194, 104, 0.75)");
+    wingGradL.addColorStop(1, wingColor);
     ctx.fillStyle = wingGradL;
-    ctx.fillRect(pillX - 42, pillY + pillH / 2 - 0.5, 36, 1.2);
+    ctx.fillRect(pillX - 46, pillY + pillH / 2 - 0.5, 40, awakenedTier === 4 ? 1.6 : 1.2);
 
-    const wingGradR = ctx.createLinearGradient(pillX + pillW + 6, 0, pillX + pillW + 42, 0);
-    wingGradR.addColorStop(0, "rgba(232, 194, 104, 0.75)");
+    const wingGradR = ctx.createLinearGradient(pillX + pillW + 6, 0, pillX + pillW + 46, 0);
+    wingGradR.addColorStop(0, wingColor);
     wingGradR.addColorStop(1, "rgba(232, 194, 104, 0)");
     ctx.fillStyle = wingGradR;
-    ctx.fillRect(pillX + pillW + 6, pillY + pillH / 2 - 0.5, 36, 1.2);
+    ctx.fillRect(pillX + pillW + 6, pillY + pillH / 2 - 0.5, 40, awakenedTier === 4 ? 1.6 : 1.2);
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 13);
-    ctx.fillStyle = "rgba(12, 9, 13, 0.88)";
+    ctx.fillStyle = awakenedTier === 4 ? "rgba(24, 8, 14, 0.94)" : "rgba(12, 9, 13, 0.88)";
     ctx.fill();
     const borderGrad = ctx.createLinearGradient(pillX, pillY, pillX + pillW, pillY);
-    borderGrad.addColorStop(0, "#C9963A");
-    borderGrad.addColorStop(0.5, "#FCE7A6");
-    borderGrad.addColorStop(1, "#C9963A");
+    if (awakenedTier === 4) {
+      borderGrad.addColorStop(0, "#E53E5C");
+      borderGrad.addColorStop(0.5, "#FFF2BE");
+      borderGrad.addColorStop(1, "#E53E5C");
+    } else if (awakenedTier === 3) {
+      borderGrad.addColorStop(0, "#C93B56");
+      borderGrad.addColorStop(0.5, "#F9DC8E");
+      borderGrad.addColorStop(1, "#C93B56");
+    } else {
+      borderGrad.addColorStop(0, "#C9963A");
+      borderGrad.addColorStop(0.5, "#FCE7A6");
+      borderGrad.addColorStop(1, "#C9963A");
+    }
     ctx.strokeStyle = borderGrad;
-    ctx.lineWidth = 1.35;
+    ctx.lineWidth = awakenedTier === 4 ? 1.65 : 1.35;
     ctx.stroke();
 
-    drawDiamond(ctx, pillX + 14, pillY + pillH / 2, 3.2, "#F4D17A");
-    drawDiamond(ctx, pillX + pillW - 14, pillY + pillH / 2, 3.2, "#F4D17A");
+    const gemColor = awakenedTier >= 3 ? "#FF6884" : "#F4D17A";
+    drawDiamond(ctx, pillX + 14, pillY + pillH / 2, awakenedTier === 4 ? 3.8 : 3.2, gemColor);
+    drawDiamond(ctx, pillX + pillW - 14, pillY + pillH / 2, awakenedTier === 4 ? 3.8 : 3.2, gemColor);
 
-    ctx.fillStyle = "#FBE5A2";
+    ctx.fillStyle = awakenedTier === 4 ? "#FFF4C8" : "#FBE5A2";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
@@ -1198,15 +1251,19 @@ function drawFloatingEditorialUi(
     ctx.restore();
   }
 
-  // Morph-tinted (or Awakened gold) hairline divider above character name
-  const ruleHalfW = isMorphed || card.isAwakened ? 74 : 52;
+  // Morph-tinted (or Awakened gold/crimson) hairline divider above character name
+  const ruleHalfW = isMorphed || awakenedTier >= 1 ? 74 : 52;
   const ruleGrad = ctx.createLinearGradient(CARD_W / 2 - ruleHalfW, 0, CARD_W / 2 + ruleHalfW, 0);
   ruleGrad.addColorStop(0, "rgba(255,255,255,0)");
   if (isMorphed) {
     ruleGrad.addColorStop(0.28, hexToRgba(m.mid, 0.92));
     ruleGrad.addColorStop(0.5, m.accent);
     ruleGrad.addColorStop(0.72, hexToRgba(m.mid, 0.92));
-  } else if (card.isAwakened) {
+  } else if (awakenedTier >= 3) {
+    ruleGrad.addColorStop(0.22, "rgba(218, 56, 86, 0.92)");
+    ruleGrad.addColorStop(0.5, "#FFF0B8");
+    ruleGrad.addColorStop(0.78, "rgba(218, 56, 86, 0.92)");
+  } else if (awakenedTier >= 1) {
     ruleGrad.addColorStop(0.25, "rgba(201, 150, 58, 0.90)");
     ruleGrad.addColorStop(0.5, "#FCE7A6");
     ruleGrad.addColorStop(0.75, "rgba(201, 150, 58, 0.90)");
@@ -1215,11 +1272,11 @@ function drawFloatingEditorialUi(
   }
   ruleGrad.addColorStop(1, "rgba(255,255,255,0)");
   ctx.fillStyle = ruleGrad;
-  ctx.fillRect(CARD_W / 2 - ruleHalfW, 637, ruleHalfW * 2, isMorphed || card.isAwakened ? 2 : 1.5);
+  ctx.fillRect(CARD_W / 2 - ruleHalfW, 637, ruleHalfW * 2, isMorphed || awakenedTier >= 1 ? 2 : 1.5);
   if (isMorphed) {
     drawDiamond(ctx, CARD_W / 2, 638, 4.6, m.accent);
-  } else if (card.isAwakened) {
-    drawDiamond(ctx, CARD_W / 2, 638, 4.6, "#F8DC88");
+  } else if (awakenedTier >= 1) {
+    drawDiamond(ctx, CARD_W / 2, 638, awakenedTier === 4 ? 5.2 : 4.6, awakenedTier >= 3 ? "#FF6884" : "#F8DC88");
   }
 
   // Character Name

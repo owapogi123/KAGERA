@@ -663,6 +663,10 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
   if (!cardCols.has("is_awakened")) {
     db.exec(`ALTER TABLE cards ADD COLUMN is_awakened INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!cardCols.has("awakened_tier")) {
+    db.exec(`ALTER TABLE cards ADD COLUMN awakened_tier INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`UPDATE cards SET awakened_tier = 1 WHERE is_awakened = 1 AND awakened_tier = 0`);
+  }
   if (!cardCols.has("awakened_title")) {
     db.exec(`ALTER TABLE cards ADD COLUMN awakened_title TEXT`);
   }

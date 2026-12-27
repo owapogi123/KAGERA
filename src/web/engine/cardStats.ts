@@ -127,6 +127,20 @@ export function formatGrabSpeedText(grabDeltaMs: number): string {
   return `${mins}m ${secs}s`;
 }
 
+export const AWAKENED_TIER_EFFORT_PCT: Readonly<Record<number, number>> = {
+  0: 0,
+  1: 8,
+  2: 15,
+  3: 22,
+  4: 30,
+};
+
+export function getEffectiveAwakenedTier(card: Pick<OwnedCard, "isAwakened" | "awakenedTier">): number {
+  const raw = Math.floor(card.awakenedTier ?? 0);
+  if (raw >= 1) return Math.min(4, raw);
+  return card.isAwakened ? 1 : 0;
+}
+
 export function computeCardStats(card: OwnedCard): CardStats {
   const profile =
     card.stars === 5 && card.isNaturalMint
@@ -165,7 +179,10 @@ export function computeCardStats(card: OwnedCard): CardStats {
       cosmeticEffortBonus +
       bondEffortBonus
   );
-  const awakenedEffortBonus = card.isAwakened ? Math.max(1, Math.round(rawEffort * 0.15)) : 0;
+  const awakenedTier = getEffectiveAwakenedTier(card);
+  const awakenedPct = AWAKENED_TIER_EFFORT_PCT[awakenedTier] ?? 0;
+  const awakenedEffortBonus =
+    awakenedPct > 0 ? Math.max(1, Math.round((rawEffort * awakenedPct) / 100)) : 0;
   const effort = rawEffort + awakenedEffortBonus;
 
   return {
