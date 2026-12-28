@@ -188,35 +188,26 @@ async function buildCrownViewReply(
     lines.push(options.headlineBanner);
   }
   if (isHeld && crown.holderId) {
-    lines.push(
-      `👑 **Sovereign:** ${formatMention(crown.holderId)} · Settlement <t:${endsUnix}:R> · **${crown.stealsCount}** steals · **${crown.defensesCount}** defenses`
-    );
+    lines.push(`Sovereign: ${formatMention(crown.holderId)} · Ends <t:${endsUnix}:R>`);
   } else {
-    lines.push(
-      `👑 **The Throne stands empty!** Click **[👑 Claim Throne]** to ignite **Reign #${crown.reignNumber}** (24h).`
-    );
+    lines.push(`Throne vacant · Reign #${crown.reignNumber}`);
   }
 
   const embed = new EmbedBuilder()
     .setColor(isHeld ? COLOR_CROWN : COLOR_GOLD)
     .setDescription(lines.join("\n"))
-    .setImage(`attachment://${filename}`)
-    .setFooter({
-      text: "1-click Steal pits your squad (kteam / top 3) against the Sovereign · 5m challenger CD",
-    });
+    .setImage(`attachment://${filename}`);
 
   const buttons: DiscordButtonSpec[] = [
     {
       customId: `${CROWN_BUTTON_PREFIX}:steal:${options.guildId}`,
       label: isHeld ? "Steal Crown" : "Claim Throne",
-      emoji: isHeld ? "⚔️" : "👑",
       disabled: false,
       style: isHeld ? "danger" : "success",
     },
     {
       customId: `${CROWN_BUTTON_PREFIX}:refresh:${options.guildId}`,
       label: "Refresh",
-      emoji: "🔄",
       disabled: false,
       style: "secondary",
     },
@@ -278,29 +269,16 @@ export async function handleCrownActionButton(
     let publicAnnouncement = "";
 
     if (outcome.kind === "claimed_empty") {
-      headline = `👑 **${formatMention(clickingUserId)} claimed the empty Cursed Crown!** The 24-hour Reign has begun!`;
-      publicAnnouncement =
-        `👑 **THE CURSED CROWN HAS AWAKENED!** ${formatMention(clickingUserId)} seized the Throne (Reign **#${outcome.crown.reignNumber}**)! ` +
-        `Click **[⚔️ Steal Crown]** to rip it off their head before the 24h timer hits zero!`;
+      headline = `${formatMention(clickingUserId)} claimed the Throne.`;
+      publicAnnouncement = `**Cursed Crown** — ${formatMention(clickingUserId)} claimed the Throne (Reign #${outcome.crown.reignNumber}).`;
     } else if (outcome.kind === "stolen") {
-      const scoreSummary = outcome.recap
-        ? `${outcome.recap.format.toUpperCase()} · ${outcome.recap.totalTurns} turns · MVP: ${outcome.recap.mvpName}`
-        : "Auto-Forfeit";
-      const overtimeNote = outcome.overtimeExtended
-        ? " *(⏱️ Sudden-Death Overtime: +30m revenge window!)*"
-        : "";
-      headline =
-        `⚔️ **THRONE STOLEN!** ${formatMention(clickingUserId)} dethroned ${formatMention(outcome.previousHolderId!)} (${scoreSummary})!${overtimeNote}`;
-      publicAnnouncement =
-        `⚔️👑 **CROWN STOLEN!** ${formatMention(clickingUserId)} ripped the **Cursed Crown** straight off ${formatMention(outcome.previousHolderId!)}'s head (${scoreSummary})!${overtimeNote}`;
+      const overtimeNote = outcome.overtimeExtended ? " (+30m overtime)" : "";
+      headline = `${formatMention(clickingUserId)} stole the Crown from ${formatMention(outcome.previousHolderId!)}${overtimeNote}.`;
+      publicAnnouncement = `**Throne Stolen** — ${formatMention(clickingUserId)} took the Crown from ${formatMention(outcome.previousHolderId!)}${overtimeNote}.`;
     } else {
-      const scoreSummary = outcome.recap
-        ? `${outcome.recap.format.toUpperCase()} · ${outcome.recap.totalTurns} turns · MVP: ${outcome.recap.mvpName}`
-        : "Defended";
-      headline =
-        `🛡️ **THRONE DEFENDED!** ${formatMention(outcome.previousHolderId!)} crushed ${formatMention(clickingUserId)}'s ambush (${scoreSummary}) and claimed **+${outcome.defenseBountyGold ?? CROWN_DEFENSE_BOUNTY_GOLD}g** Defense Bounty!`;
-      publicAnnouncement =
-        `🛡️👑 **THRONE DEFENDED!** ${formatMention(outcome.previousHolderId!)} repelled ${formatMention(clickingUserId)} (${scoreSummary}) and earned **+${outcome.defenseBountyGold ?? CROWN_DEFENSE_BOUNTY_GOLD}g**!`;
+      const bounty = outcome.defenseBountyGold ?? CROWN_DEFENSE_BOUNTY_GOLD;
+      headline = `${formatMention(outcome.previousHolderId!)} held off ${formatMention(clickingUserId)} (+${bounty}g).`;
+      publicAnnouncement = `**Throne Defended** — ${formatMention(outcome.previousHolderId!)} held off ${formatMention(clickingUserId)} (+${bounty}g).`;
     }
 
     const view = await buildCrownViewReply(db, {
@@ -316,7 +294,7 @@ export async function handleCrownActionButton(
     };
   } catch (err) {
     if (err instanceof EconomyError) {
-      return { ok: false, ephemeralMessage: `⚠️ ${err.message}` };
+      return { ok: false, ephemeralMessage: err.message };
     }
     throw err;
   }
@@ -325,16 +303,11 @@ export async function handleCrownActionButton(
 export function buildCrownSettledEmbed(report: SettledCrownReport): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(COLOR_GOLD)
-    .setTitle(`👑 REIGN #${report.reignNumber} CONCLUDED · CURSED SOVEREIGN CROWNED!`)
+    .setTitle(`Reign #${report.reignNumber} Winner`)
     .setDescription(
       [
-        `${formatMention(report.winnerId)} held **The Cursed Crown** until the 24-hour timer hit zero!`,
-        "",
-        `🏆 **Jackpot Claimed:** **+${report.goldAwarded.toLocaleString()} Gold** · **+${report.ticketsAwarded} Drop Tickets** · **+${report.glassStarsAwarded} Glass Stars**`,
-        `🎖️ **Permanent Title Unlocked:** **${report.titleAwarded}** (\`ktitle\`)`,
-        `⚔️ **Reign Stats:** ${report.stealsCount} steals survived · ${report.defensesCount} challenges repelled`,
-        "",
-        `The Throne is now **EMPTY** for Reign **#${report.reignNumber + 1}** — run \`kcrown\` to seize it first!`,
+        `${formatMention(report.winnerId)} held the Cursed Crown for 24h.`,
+        `Jackpot: **+${report.goldAwarded.toLocaleString()}g** · **+${report.ticketsAwarded} Tickets** · **+${report.glassStarsAwarded} Glass Stars** · Title: **${report.titleAwarded}**`,
       ].join("\n")
     );
 }
@@ -362,25 +335,19 @@ function buildPreviewCardForSurge(surge: ActiveSurgeEventRecord): OwnedCard {
 
 export function buildSurgeEmbed(surge: ActiveSurgeEventRecord): EmbedBuilder {
   const holderLine = surge.holderId
-    ? `🔥 **CURRENTLY HOLDING:** ${formatMention(surge.holderId)}`
-    : `⚡ **UNCLAIMED!** Click **[⚡ SNATCH THE CARD]** before anyone else!`;
+    ? `Holding: ${formatMention(surge.holderId)} · Snatches: \`${surge.snatchCount}\``
+    : `Unclaimed · Click **Snatch Card** before the hidden fuse blows.`;
 
   return new EmbedBuilder()
     .setColor(COLOR_SURGE)
-    .setTitle(`⚡ 100-DROP SERVER SURGE · HOT-POTATO 5★ BOSS DROP!`)
+    .setTitle("100-Drop Server Surge")
     .setDescription(
       [
-        `**${surge.characterName}** *(${surge.series})* · **★★★★★ Natural Mint** · **#${surge.printNumber}**`,
-        "",
+        `**${surge.characterName}** *(${surge.series})* · 5★ Natural Mint · **#${surge.printNumber}**`,
         holderLine,
-        `🔁 **Total Snatches:** \`${surge.snatchCount}\``,
-        "",
-        `💣 **SECRET FUSE IS TICKING!** Every click snatches the card and nudges the hidden fuse. Whoever holds it the exact split-second it explodes **KEEPS THIS 5★ CARD FOREVER!**`,
       ].join("\n")
     )
-    .setFooter({
-      text: "3s cooldown per snatch · Fuse duration is hidden — don't blink!",
-    });
+    .setFooter({ text: "Hidden fuse · Last holder keeps the card · 3s cooldown" });
 }
 
 export function buildSurgeSnatchButtons(
@@ -392,11 +359,10 @@ export function buildSurgeSnatchButtons(
     {
       customId: `${SURGE_SNATCH_BUTTON_PREFIX}:snatch:${surgeId}`,
       label: disabled
-        ? `FUSE BLOWN (${snatchCount} Snatches)`
+        ? `Fuse Blown (${snatchCount})`
         : snatchCount > 0
-          ? `SNATCH THE CARD (${snatchCount})`
-          : "SNATCH THE CARD",
-      emoji: "⚡",
+          ? `Snatch Card (${snatchCount})`
+          : "Snatch Card",
       style: disabled ? "secondary" : "danger",
       disabled,
     },
@@ -491,30 +457,21 @@ export async function handleSurgeCommand(
   const descLines = [
     `\`${bar}\` **${progress.dropsSinceSurge} / ${progress.threshold}** drops`,
     remaining === 0
-      ? "⚡ **NEXT `kd` DROP IGNITES THE SERVER SURGE!**"
-      : `Drop **${remaining}** more \`kd\` spread${remaining === 1 ? "" : "s"} as a server to unleash a **guaranteed 5★ Natural Mint Low-Print Boss Drop**!`,
-    "",
-    `🔥 **How Hot-Potato Snatch Works:**`,
-    `• On drop #${SURGE_DROP_THRESHOLD}, a surprise 5★ card explodes into chat with a **secret ticking fuse**.`,
-    `• Every click on **[⚡ SNATCH THE CARD]** steals it & nudges the fuse slightly.`,
-    `• Whoever holds it the exact millisecond the fuse blows **keeps it forever**!`,
-    "",
-    `📊 **Server Surges Triggered:** \`${progress.totalSurges}\``,
+      ? `Next \`kd\` triggers a 5★ Natural Mint Surge drop.`
+      : `**${remaining}** more \`kd\` drop${remaining === 1 ? "" : "s"} until the next 5★ Boss Drop · Total Surges: \`${progress.totalSurges}\``,
   ];
 
   if (active) {
     descLines.push(
-      "",
-      `🚨 **ACTIVE SURGE LIVE RIGHT NOW!** **${active.characterName}** \`#${active.printNumber}\` (${active.snatchCount} snatches · holder: ${active.holderId ? formatMention(active.holderId) : "None yet"})`
+      `Active now: **${active.characterName}** \`#${active.printNumber}\` (${active.snatchCount} snatches · ${active.holderId ? formatMention(active.holderId) : "Unclaimed"})`
     );
   }
 
   return {
     embed: new EmbedBuilder()
       .setColor(COLOR_SURGE)
-      .setTitle("⚡ 100-DROP SERVER SURGE METER")
-      .setDescription(descLines.join("\n"))
-      .setFooter({ text: "Every kd across the whole server charges this meter!" }),
+      .setTitle("Server Surge")
+      .setDescription(descLines.join("\n")),
   };
 }
 
@@ -543,17 +500,17 @@ export function handleSurgeSnatchButton(
     const updatedEmbed = buildSurgeEmbed(res.surge).setImage(`attachment://${filename}`);
     const updatedButtons = buildSurgeSnatchButtons(res.surge.id, res.surge.snatchCount, false);
     const snatchedFrom = res.previousHolderId
-      ? ` right out of ${formatMention(res.previousHolderId)}'s hands`
+      ? ` from ${formatMention(res.previousHolderId)}`
       : "";
     return {
-      ephemeralMessage: `⚡ **SNATCHED!** You grabbed **${res.surge.characterName}** \`#${res.surge.printNumber}\`${snatchedFrom}! Hold on until the secret fuse blows!`,
+      ephemeralMessage: `Snatched **${res.surge.characterName}** \`#${res.surge.printNumber}\`${snatchedFrom}. Hold on until the fuse blows.`,
       updatedSurge: res.surge,
       updatedEmbed,
       updatedButtons,
     };
   } catch (err) {
     if (err instanceof EconomyError) {
-      return { ephemeralMessage: `⚠️ ${err.message}` };
+      return { ephemeralMessage: err.message };
     }
     throw err;
   }
@@ -564,23 +521,15 @@ export function buildSurgeResolvedEmbed(result: ResolvedSurgeResult): EmbedBuild
   if (!winnerId || !mintedCard) {
     return new EmbedBuilder()
       .setColor(0x64748b)
-      .setTitle("💨 SERVER SURGE FIZZLED OUT")
-      .setDescription(
-        `Nobody snatched **${surge.characterName}** \`#${surge.printNumber}\` before the secret fuse expired!`
-      );
+      .setTitle("Server Surge Expired")
+      .setDescription(`Nobody claimed **${surge.characterName}** \`#${surge.printNumber}\`.`);
   }
 
   return new EmbedBuilder()
     .setColor(COLOR_GOLD)
-    .setTitle(`💥 BOOM! SURGE WINNER · ${surge.characterName.toUpperCase()}!`)
+    .setTitle(`Surge Winner — ${surge.characterName}`)
     .setDescription(
-      [
-        `⚡ ${formatMention(winnerId)} was holding **${surge.characterName}** the exact split-second the fuse blew!`,
-        "",
-        `🃏 **Minted Forever:** \`[${mintedCard.code}]\` · **${surge.characterName}** *(${surge.series})*`,
-        `⭐ **Quality:** **★★★★★ Natural Mint** · **Print #${mintedCard.printNumber}**`,
-        `🔥 **Chaos Survived:** **${surge.snatchCount}** total snatches *(etched permanently in \`klegacy ${mintedCard.code}\`!)*`,
-      ].join("\n")
+      `${formatMention(winnerId)} won \`[${mintedCard.code}]\` **${surge.characterName}** · 5★ Natural Mint · **#${surge.printNumber}** (${surge.snatchCount} snatches).`
     );
 }
 
@@ -633,15 +582,9 @@ export async function handleAwakenCommand(
     if (check.isMaxTier || !check.nextTier) {
       const embed = new EmbedBuilder()
         .setColor(COLOR_GOLD)
-        .setTitle(`✦ MYTHIC IV (MAX) · ${check.characterName.toUpperCase()}`)
+        .setTitle(`MYTHIC IV (MAX) · ${check.characterName}`)
         .setDescription(
-          [
-            `\`[${card.code}]\` **${check.characterName}** has reached the **MYTHIC IV** peak!`,
-            "",
-            `👑 **Awakened Form:** **✦ ${check.targetAwakenedTitle} ✦**`,
-            `⚡ **Permanent Effort:** **${check.currentEffort}** *(includes permanent **+30% Mythic IV** boost)*`,
-            `🎨 Sovereign **MYTHIC IV** gold-crimson crest is permanently etched on \`kv ${card.code}\`!`,
-          ].join("\n")
+          `\`[${card.code}]\` **${check.targetAwakenedTitle}** · **${check.currentEffort} Effort** (+30% max).`
         )
         .setImage(`attachment://${filename}`);
 
@@ -653,56 +596,34 @@ export async function handleAwakenCommand(
 
     const nextSpec = check.nextTier;
     const ratePct = Math.round(nextSpec.successRate * 100);
-    const mark = (ok: boolean) => (ok ? "✅" : "⬜");
-
-    const ladderLine = AWAKENING_TIERS.map((t) => {
-      if (t.tier <= check.currentTier) return `**${t.name}** ✓`;
-      if (t.tier === nextSpec.tier) return `**[${t.name}]**`;
-      return t.name;
-    }).join(" → ");
+    const mark = (ok: boolean) => (ok ? "[x]" : "[ ]");
 
     const checklistLines: string[] = [];
     if (check.currentTier === 0) {
       checklistLines.push(
-        `${mark(check.starsOk)} **${AWAKEN_MIN_STARS}★ Quality** — currently \`${card.stars}★\``,
-        `${mark(check.duelKosOk)} **${AWAKEN_MIN_DUEL_KOS} Duel KOs** — currently \`${check.duelKos}/${AWAKEN_MIN_DUEL_KOS}\` *(win \`kduel\` with this card)*`,
-        `${mark(check.bondOk)} **Bond Lv.${AWAKEN_MIN_BOND_LEVEL}** — currently \`Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL}\` *(grow via \`kvisit ${card.code}\`)*`
+        `\`${mark(check.starsOk)}\` 5★ Quality (${card.stars}★)`,
+        `\`${mark(check.duelKosOk)}\` ${AWAKEN_MIN_DUEL_KOS} Duel KOs (${check.duelKos}/${AWAKEN_MIN_DUEL_KOS})`,
+        `\`${mark(check.bondOk)}\` Bond Lv.${AWAKEN_MIN_BOND_LEVEL} (Lv.${check.bondLevel}/${AWAKEN_MIN_BOND_LEVEL})`
       );
     }
     checklistLines.push(
-      `${mark(check.ticketsOk)} **${check.ticketsRequired} Drop Tickets** — you have \`${check.ticketsOwned.toLocaleString()}\``
+      `\`${mark(check.ticketsOk)}\` ${check.ticketsRequired} Drop Tickets (have ${check.ticketsOwned.toLocaleString()})`
     );
-
-    const rateNote =
-      ratePct === 100
-        ? `**100% Guaranteed Unlock** *(unlocks permanent Character Title Ribbon!)*`
-        : `**${ratePct}% Pure RNG** *(Zero Pity · **0% Card Break / 0% Downgrade** on fail)*`;
 
     const embed = new EmbedBuilder()
       .setColor(check.canEnhance ? COLOR_GOLD : 0x475569)
-      .setTitle(
-        `✦ MYTHIC AWAKENING · ${check.characterName.toUpperCase()} [${card.code}]`
-      )
+      .setTitle(`Awakening · ${check.characterName} [${card.code}]`)
       .setDescription(
         [
-          `${ladderLine}`,
+          `Title: **${check.targetAwakenedTitle}** · Next: **${nextSpec.name}** (${ratePct}% · 0% downgrade)`,
+          `Effort: \`${check.currentEffort}\` → **\`${check.projectedEffort}\`** (+${check.effortGain} · +${nextSpec.effortBonusPct}% total)`,
           "",
-          `👑 **Awakened Form:** **✦ ${check.targetAwakenedTitle} ✦**`,
-          `🎯 **Next Enhancement:** **${nextSpec.name}** (+${nextSpec.effortBonusPct}% total Effort)`,
-          `⚡ **Effort Preview:** \`${check.currentEffort}\` → **\`${check.projectedEffort}\`** *(+${check.effortGain} Effort)*`,
-          `🎲 **Success Rate:** ${rateNote}`,
-          "",
-          `**Requirements:**`,
           checklistLines.join("\n"),
-          "",
-          check.canEnhance
-            ? `🔥 **READY!** Click the button below to attempt **${nextSpec.name}** for **${nextSpec.ticketCost} Drop Tickets**!`
-            : `Earn the remaining requirement${checklistLines.length > 1 ? "s" : ""} above, then run \`kawaken ${card.code}\` again.`,
         ].join("\n")
       )
       .setThumbnail(`attachment://${filename}`)
       .setFooter({
-        text: "Tier Costs: 5 → 10 → 15 → 25 Tickets · Rates: 100% → 65% → 40% → 20% (0% Downgrade)",
+        text: "Costs: 5 → 10 → 15 → 25 Tickets · Rates: 100% → 65% → 40% → 20%",
       });
 
     const buttons: DiscordButtonSpec[] | undefined = check.canEnhance
@@ -711,9 +632,8 @@ export async function handleAwakenCommand(
             customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${userId}:${card.code}`,
             label:
               nextSpec.tier === 1
-                ? `Awaken Tier I (${nextSpec.ticketCost} Tickets · 100%)`
+                ? `Awaken Tier I (${nextSpec.ticketCost} Tickets)`
                 : `Enhance ${nextSpec.name} (${nextSpec.ticketCost} Tickets · ${ratePct}%)`,
-            emoji: "✨",
             disabled: false,
             style: nextSpec.tier === 4 ? "danger" : "success",
           },
@@ -806,24 +726,20 @@ export async function handleAwakenConfirmButton(
       const currentSpec = getAwakeningTierSpec(res.newTier);
       const failEmbed = new EmbedBuilder()
         .setColor(COLOR_CROWN)
-        .setTitle(`💥 ENHANCEMENT FAILED · ${res.attemptedTier.name.toUpperCase()} (${ratePct}%)`)
+        .setTitle(`Enhancement Failed · ${res.attemptedTier.name}`)
         .setDescription(
           [
-            `The seal cracked! ${formatMention(clickingUserId)} failed the **${ratePct}%** roll for **${res.attemptedTier.name}** on **${res.characterName}** \`[${res.card.code}]\`.`,
-            "",
-            `🛡️ **Card Protected:** Safely remains at **${currentSpec?.name ?? "Unawakened"}** *(0% downgrade)*`,
-            `🎟️ **Tickets Spent:** \`-${res.ticketsSpent}\` · Remaining: **\`${res.ticketsRemaining.toLocaleString()}\`**`,
+            `${formatMention(clickingUserId)} missed the **${ratePct}%** roll on **${res.characterName}** \`[${res.card.code}]\`.`,
+            `Tier safe at **${currentSpec?.name ?? "Unawakened"}** · Tickets left: **${res.ticketsRemaining.toLocaleString()}**`,
           ].join("\n")
         )
-        .setThumbnail(`attachment://${filename}`)
-        .setFooter({ text: "Pure RNG · Zero Pity · Card never breaks or downgrades" });
+        .setThumbnail(`attachment://${filename}`);
 
       const retryButtons: DiscordButtonSpec[] = canRetry
         ? [
             {
               customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${clickingUserId}:${res.card.code}`,
               label: `Try Again (${res.attemptedTier.ticketCost} Tickets · ${ratePct}%)`,
-              emoji: "✨",
               disabled: false,
               style: res.attemptedTier.tier === 4 ? "danger" : "primary",
             },
@@ -854,8 +770,7 @@ export async function handleAwakenConfirmButton(
         ? [
             {
               customId: `${AWAKEN_BUTTON_PREFIX}:confirm:${clickingUserId}:${res.card.code}`,
-              label: `Push ${nextAfterSuccess.name} (${nextAfterSuccess.ticketCost} Tickets · ${Math.round(nextAfterSuccess.successRate * 100)}%)`,
-              emoji: "✨",
+              label: `Enhance ${nextAfterSuccess.name} (${nextAfterSuccess.ticketCost} Tickets · ${Math.round(nextAfterSuccess.successRate * 100)}%)`,
               disabled: false,
               style: nextAfterSuccess.tier === 4 ? "danger" : "success",
             },
@@ -867,26 +782,22 @@ export async function handleAwakenConfirmButton(
       .setColor(COLOR_GOLD)
       .setTitle(
         isMax
-          ? `👑 MYTHIC IV MAX ACHIEVED · ${res.characterName.toUpperCase()}!`
-          : `✦ ${res.attemptedTier.name.toUpperCase()} UNLOCKED · ${res.characterName.toUpperCase()}!`
+          ? `MYTHIC IV MAX · ${res.characterName}`
+          : `${res.attemptedTier.name} · ${res.characterName}`
       )
       .setDescription(
         [
-          `${formatMention(clickingUserId)} succeeded on **${res.attemptedTier.name}** (**${ratePct}%**) for **${res.characterName}** \`[${res.card.code}]\`!`,
-          "",
-          `👑 **Awakened Form:** **✦ ${res.awakenedTitle} ✦** · **${res.attemptedTier.sealLabel}**`,
-          `⚡ **Permanent Effort:** \`${res.previousEffort}\` → **\`${res.newEffort}\`** *(+${res.effortGain} · **+${res.attemptedTier.effortBonusPct}%** total boost)*`,
-          `🎟️ **Tickets Remaining:** **\`${res.ticketsRemaining.toLocaleString()}\`**`,
+          `${formatMention(clickingUserId)} · \`[${res.card.code}]\` **${res.awakenedTitle}**`,
+          `Effort: \`${res.previousEffort}\` → **\`${res.newEffort}\`** (+${res.attemptedTier.effortBonusPct}%) · Tickets left: **${res.ticketsRemaining.toLocaleString()}**`,
         ].join("\n")
       )
-      .setImage(`attachment://${filename}`)
-      .setFooter({ text: `Filter all Awakened cards anytime with kc awakened` });
+      .setImage(`attachment://${filename}`);
 
     const broadcast =
       res.newTier === 4
-        ? `👑🔥 **SERVER MYTHIC IV LEGEND!** ${formatMention(clickingUserId)} beat the raw **20%** roll and maxed **${res.characterName}** \`[${res.card.code}]\` to **✦ MYTHIC IV — ${res.awakenedTitle} ✦** (**${res.newEffort} Effort**)!`
+        ? `**MYTHIC IV** — ${formatMention(clickingUserId)} maxed **${res.characterName}** \`[${res.card.code}]\` (**${res.awakenedTitle}** · ${res.newEffort} Effort).`
         : res.newTier === 1
-          ? `✦🔥 **SERVER AWAKENING BROADCAST!** ${formatMention(clickingUserId)} awakened **${res.characterName}** \`[${res.card.code}]\` into **✦ ${res.awakenedTitle} ✦** (**${res.attemptedTier.sealLabel}** · **${res.newEffort} Effort**)!`
+          ? `**Awakened** — ${formatMention(clickingUserId)} awakened **${res.characterName}** \`[${res.card.code}]\` (**${res.awakenedTitle}**).`
           : undefined;
 
     return {
@@ -900,7 +811,7 @@ export async function handleAwakenConfirmButton(
     };
   } catch (err) {
     if (err instanceof EconomyError) {
-      return { ok: false, ephemeralMessage: `⚠️ ${err.message}` };
+      return { ok: false, ephemeralMessage: err.message };
     }
     throw err;
   }

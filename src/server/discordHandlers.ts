@@ -1943,7 +1943,7 @@ export async function handleDropCommand(
   const bannerPity = getUserBannerAndPity(db, userId);
   const modifiers = [
     useDropPass ? "Drop Pass" : null,
-    crownLuckActive ? "👑 Cursed Crown 2× 5★" : null,
+    crownLuckActive ? "Cursed Crown 2× 5★" : null,
     weekendBoostActive ? "Weekend 2×" : null,
     dropPartyActive ? "Drop Party" : null,
     charmActive ? "Wishlist Charm" : null,
@@ -1997,8 +1997,8 @@ export async function handleDropCommand(
 
   const surgeFooterPart = surgeProgress
     ? surgeProgress.triggered
-      ? ` · ⚡ SURGE TRIGGERED (100/100)!`
-      : ` · ⚡ Surge: ${surgeProgress.drops}/${surgeProgress.threshold}`
+      ? ` · Surge: 100/100`
+      : ` · Surge: ${surgeProgress.drops}/${surgeProgress.threshold}`
     : "";
 
   const embed = new EmbedBuilder()
@@ -3258,7 +3258,7 @@ export function handleDailyCommand(
       now
     );
     const goldReward = streakPayout.total.gold + crownBonusGold;
-    const crownTag = crownBonusGold > 0 ? ` · 👑 +${crownBonusGold.toLocaleString()}g Crown` : "";
+    const crownTag = crownBonusGold > 0 ? ` · +${crownBonusGold.toLocaleString()}g Crown` : "";
     const multLabel = formatStreakMultiplier(streakPayout.multiplier);
     const nextTier = getDailyStreakBonusTier(state.dailyStreak + 1);
     const monthLabel = formatMonthLabel(state.monthlyMonthKey);
@@ -4677,7 +4677,7 @@ export async function handleWorkCommand(
       ? ` · [${res.clanBonus.clanTag}] +${res.clanBonus.bonusGold.toLocaleString()}g`
       : "";
     const crownTagLine =
-      res.crownBonusGold > 0 ? ` · 👑 +${res.crownBonusGold.toLocaleString()}g Crown` : "";
+      res.crownBonusGold > 0 ? ` · +${res.crownBonusGold.toLocaleString()}g Crown` : "";
     const inkEarnedText =
       res.payout.inkEssence > 0 ? ` · **+${res.payout.inkEssence} Ink**` : "";
 
@@ -4883,7 +4883,7 @@ export function handleMinigameButton(
     const res = answerMinigameTx(db, actorUserId, parsed.choiceIndex, now);
     const rewardParts: string[] = [];
     if (res.granted.gold) {
-      const crownBit = res.crownBonusGold > 0 ? ` *(👑 +${res.crownBonusGold}g Crown)*` : "";
+      const crownBit = res.crownBonusGold > 0 ? ` *(+${res.crownBonusGold}g Crown)*` : "";
       rewardParts.push(`**+${res.granted.gold} Gold**${crownBit}`);
     }
     if (res.granted.ink_essence) rewardParts.push(`**+${res.granted.ink_essence} Ink Essence**`);

@@ -605,8 +605,7 @@ async function resolveAndAnnounceSurge(
               buildDiscordActionRow([
                 {
                   customId: `${SURGE_SNATCH_BUTTON_PREFIX}:snatch:${result.surge.id}`,
-                  label: `FUSE BLOWN (${result.surge.snatchCount} Snatches)`,
-                  emoji: "💥",
+                  label: `Fuse Blown (${result.surge.snatchCount})`,
                   disabled: true,
                   style: "secondary",
                 },
@@ -618,7 +617,7 @@ async function resolveAndAnnounceSurge(
     }
     await channel
       .send({
-        content: result.winnerId ? `💥 <@${result.winnerId}>` : undefined,
+        content: result.winnerId ? `<@${result.winnerId}>` : undefined,
         embeds: [buildSurgeResolvedEmbed(result)],
       })
       .catch(() => {});
@@ -658,8 +657,7 @@ async function launchLiveSurgeDropInChannel(
     });
     const reply = await buildSurgeMessageReply(db, surge);
     const sent = await channel.send({
-      content:
-        "🚨⚡ **100-DROP SERVER SURGE TRIGGERED!** A **5★ Natural Mint** Boss Card just exploded into chat — **SNATCH IT BEFORE THE SECRET FUSE BLOWS!**",
+      content: "**100-Drop Server Surge** — 5★ Natural Mint card dropped. Last holder keeps it.",
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
@@ -3273,7 +3271,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     });
     const basePayload = {
       content: reply.spawnedSurge
-        ? "🚨⚡ **SERVER SURGE UNLEASHED!** A **5★ Natural Mint** Boss Card just exploded into chat — **SNATCH IT BEFORE THE SECRET FUSE BLOWS!**"
+        ? "**Server Surge** — 5★ Natural Mint card dropped. Last holder keeps it."
         : undefined,
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
@@ -4178,7 +4176,7 @@ async function main(): Promise<void> {
               if (ch && ch.isTextBased() && "send" in ch) {
                 await ch
                   .send({
-                    content: `👑 <@${crownReport.winnerId}>`,
+                    content: `<@${crownReport.winnerId}>`,
                     embeds: [buildCrownSettledEmbed(crownReport)],
                   })
                   .catch(() => {});
@@ -4194,7 +4192,7 @@ async function main(): Promise<void> {
               if (ch && ch.isTextBased() && "send" in ch) {
                 await ch
                   .send({
-                    content: surgeRes.winnerId ? `💥 <@${surgeRes.winnerId}>` : undefined,
+                    content: surgeRes.winnerId ? `<@${surgeRes.winnerId}>` : undefined,
                     embeds: [buildSurgeResolvedEmbed(surgeRes)],
                   })
                   .catch(() => {});
