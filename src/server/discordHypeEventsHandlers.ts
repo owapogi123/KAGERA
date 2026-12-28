@@ -186,38 +186,23 @@ async function buildCrownViewReply(
   const lines: string[] = [];
   if (options.headlineBanner) {
     lines.push(options.headlineBanner);
-    lines.push("");
   }
   if (isHeld && crown.holderId) {
     lines.push(
-      `👑 **Current Sovereign:** ${formatMention(crown.holderId)} · Reign **#${crown.reignNumber}**`,
-      `⏳ **Jackpot Settlement:** <t:${endsUnix}:R> (<t:${endsUnix}:t>)`,
-      `⚔️ **Reign Ledger:** ${crown.stealsCount} steals · ${crown.defensesCount} defenses`,
-      `✨ **Active Buffs:** **${CROWN_FIVE_STAR_LUCK_MULT}× 5★ Drop Luck** (` +
-        "`kd`" +
-        `) · **+${CROWN_GOLD_BONUS_PCT}% Gold** (` +
-        "`kdaily`" +
-        ` / ` +
-        "`kwork`" +
-        ` / ` +
-        "`kmg`" +
-        `) · **+${CROWN_DEFENSE_BOUNTY_GOLD}g** per defense`
+      `👑 **Sovereign:** ${formatMention(crown.holderId)} · Settlement <t:${endsUnix}:R> · **${crown.stealsCount}** steals · **${crown.defensesCount}** defenses`
     );
   } else {
     lines.push(
-      `👑 **The Throne stands empty!** Reign **#${crown.reignNumber}** is ready to ignite.`,
-      `Click **[👑 Claim Throne]** below to wear the **Cursed Crown** for 24 hours — then defend it against every challenger in the server!`,
-      `🏆 **24h Survival Jackpot:** **${CROWN_JACKPOT_GOLD.toLocaleString()}g** · **${CROWN_JACKPOT_TICKETS} Tickets** · **${CROWN_JACKPOT_GLASS_STARS} Glass Stars** · Permanent **${CROWN_CHAMPION_TITLE}** title`
+      `👑 **The Throne stands empty!** Click **[👑 Claim Throne]** to ignite **Reign #${crown.reignNumber}** (24h).`
     );
   }
 
   const embed = new EmbedBuilder()
     .setColor(isHeld ? COLOR_CROWN : COLOR_GOLD)
-    .setTitle(`👑 THE CURSED CROWN · REIGN #${crown.reignNumber}`)
     .setDescription(lines.join("\n"))
     .setImage(`attachment://${filename}`)
     .setFooter({
-      text: "1-click Steal pits your best squad (kteam / top 3) against the Sovereign · 5m challenger CD",
+      text: "1-click Steal pits your squad (kteam / top 3) against the Sovereign · 5m challenger CD",
     });
 
   const buttons: DiscordButtonSpec[] = [
