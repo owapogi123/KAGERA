@@ -552,8 +552,8 @@ export const FRAMES: FrameOption[] = [
   },
   {
     id: "myth_scarlet_citadel",
-    name: "Mythic · Scarlet Obsidian Citadel",
-    tagline: "Forged pitch-black gothic obsidian spires, glowing scarlet stained-glass lancets, molten crimson veins & faceted blood-ruby crests",
+    name: "Mythic · Scarlet Obsidian Inferno",
+    tagline: "Razor-crisp architectural matte-black & scarlet frame slashed by asymmetric hand-inked sumi-e black and blood-crimson flames",
     overlayUrl: "/frames/myth_scarlet_citadel.png",
   },
 ];
