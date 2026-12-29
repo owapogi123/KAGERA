@@ -58,6 +58,11 @@ export type FrameId =
   | "myth_astral_chronosphere"
   | "myth_nocturne_starwhale"
   | "myth_scarlet_citadel"
+  | "myth_crimson_spiderlily"
+  | "myth_baroque_starlight"
+  | "myth_sovereign_ribbon"
+  | "myth_iridescent_leviathan"
+  | "myth_jade_goldleaf_dragon"
   | "leg_magenta_hellfire"
   | "leg_void_briar"
   | "leg_sakura_plume"
@@ -555,6 +560,36 @@ export const FRAMES: FrameOption[] = [
     name: "Mythic · Scarlet Obsidian Inferno",
     tagline: "Razor-crisp architectural matte-black & scarlet frame slashed by asymmetric hand-inked sumi-e black and blood-crimson flames",
     overlayUrl: "/frames/myth_scarlet_citadel.png",
+  },
+  {
+    id: "myth_crimson_spiderlily",
+    name: "Mythic · Crimson Lily & Spiderweb",
+    tagline: "Dark Tokyo editorial ink frame with angular scarlet spiderweb, crimson swallowtail butterflies, red spider lilies & halftone stars",
+    overlayUrl: "/frames/myth_crimson_spiderlily.png",
+  },
+  {
+    id: "myth_baroque_starlight",
+    name: "Mythic · Gilded Baroque Starlight",
+    tagline: "Museum Baroque oil-painted sunlit cumulus clouds & elongated hammered 24k gold celestial compass stars around a gilt oval",
+    overlayUrl: "/frames/myth_baroque_starlight.png",
+  },
+  {
+    id: "myth_sovereign_ribbon",
+    name: "Mythic · Fleur-de-Lis & Velvet Ribbon",
+    tagline: "Tarnished antique-gold fleur-de-lis royal crown with ruby cabochons & gold-stitched wine-crimson silk ribbon over matte noir",
+    overlayUrl: "/frames/myth_sovereign_ribbon.png",
+  },
+  {
+    id: "myth_iridescent_leviathan",
+    name: "Mythic · Iridescent Ink Leviathan",
+    tagline: "Contemporary Japanese ink & gouache obsidian koi-leviathan with translucent mint-jade fins, opal flecks & golden-vermilion ribbons",
+    overlayUrl: "/frames/myth_iridescent_leviathan.png",
+  },
+  {
+    id: "myth_jade_goldleaf_dragon",
+    name: "Mythic · Emerald Gold-Leaf Dragon",
+    tagline: "Traditional Japanese emerald sumi-e watercolor dragon surging through celadon ink mist splashed with hammered 24k gold leaf",
+    overlayUrl: "/frames/myth_jade_goldleaf_dragon.png",
   },
 ];
 

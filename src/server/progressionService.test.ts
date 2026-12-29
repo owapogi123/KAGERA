@@ -667,9 +667,9 @@ test("all 19 Legendary frames (Yuta Signature + 18 bespoke 2D/3D Legendary frame
   }
 });
 
-test("all 15 Mythic collection frames are registered in Crown Mythic tier, keyword-matchable, and loadable PNGs", async () => {
+test("all 20 Mythic collection frames are registered in Crown Mythic tier, keyword-matchable, and loadable PNGs", async () => {
   const mythFrames = FRAMES.filter((f) => f.id.startsWith("myth_"));
-  assert.equal(mythFrames.length, 15);
+  assert.equal(mythFrames.length, 20);
 
   const mythicPool = FRAME_RELICS_MAP.relic_mythic.pool;
   const legendaryPool = FRAME_RELICS_MAP.relic_legendary.pool;
@@ -701,6 +701,11 @@ test("all 15 Mythic collection frames are registered in Crown Mythic tier, keywo
   assert.equal(matchFrameOption("chronosphere")?.id, "myth_astral_chronosphere");
   assert.equal(matchFrameOption("starwhale")?.id, "myth_nocturne_starwhale");
   assert.equal(matchFrameOption("scarletinferno")?.id, "myth_scarlet_citadel");
+  assert.equal(matchFrameOption("spiderlily")?.id, "myth_crimson_spiderlily");
+  assert.equal(matchFrameOption("baroquestar")?.id, "myth_baroque_starlight");
+  assert.equal(matchFrameOption("velvetcrown")?.id, "myth_sovereign_ribbon");
+  assert.equal(matchFrameOption("opalkoi")?.id, "myth_iridescent_leviathan");
+  assert.equal(matchFrameOption("jadedragon")?.id, "myth_jade_goldleaf_dragon");
 });
 
 test("all 10 Classic 2D/3D Common & Refined frames are unique with zero higher-tier duplication in Astral Orrery", async () => {

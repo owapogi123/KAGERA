@@ -2137,6 +2137,16 @@ function getFrameShortKeyword(frameId: FrameId): string {
       return "starwhale";
     case "myth_scarlet_citadel":
       return "scarletinferno";
+    case "myth_crimson_spiderlily":
+      return "spiderlily";
+    case "myth_baroque_starlight":
+      return "baroquestar";
+    case "myth_sovereign_ribbon":
+      return "velvetcrown";
+    case "myth_iridescent_leviathan":
+      return "opalkoi";
+    case "myth_jade_goldleaf_dragon":
+      return "jadedragon";
     case "cls_sterling_filigree":
       return "sterling";
     case "cls_aged_bronze_rivet":
