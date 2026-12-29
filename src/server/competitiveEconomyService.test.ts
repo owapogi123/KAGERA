@@ -13,7 +13,7 @@ import {
 } from "./economyService";
 import {
   CLAN_CREATION_COST_GOLD,
-  CLAN_CREATION_COST_INK,
+  CLAN_CREATION_COST_TICKETS,
   CLAN_UPKEEP_PERIOD_MS,
   AUCTION_OVERTIME_WINDOW_MS,
   BLACK_MARKET_CYCLE_MS,
@@ -79,18 +79,19 @@ test("Collector Clans: founding sink, weekly drop pooling, work Gold/Ink perks, 
   ensureUserExists(db, "leader1", now);
   ensureUserExists(db, "member2", now);
 
-  addItemQty(db, "leader1", "gold", 3000);
+  addItemQty(db, "leader1", "gold", 8000);
+  addItemQty(db, "leader1", "tickets", 100);
   addItemQty(db, "leader1", "ink_essence", 50);
 
   const goldBefore = getItemQty(db, "leader1", "gold");
-  const inkBefore = getItemQty(db, "leader1", "ink_essence");
+  const ticketsBefore = getItemQty(db, "leader1", "tickets");
 
   const clan = createClanTx(db, "leader1", "KGR", "Crimson Pine", "kamon_eclipse", now);
   assert.equal(clan.tag, "KGR");
   assert.equal(clan.level, 1);
   assert.equal(clan.upkeepActive, true);
   assert.equal(getItemQty(db, "leader1", "gold"), goldBefore - CLAN_CREATION_COST_GOLD);
-  assert.equal(getItemQty(db, "leader1", "ink_essence"), inkBefore - CLAN_CREATION_COST_INK);
+  assert.equal(getItemQty(db, "leader1", "tickets"), ticketsBefore - CLAN_CREATION_COST_TICKETS);
 
   // Member joins, drops a card & assigns it to Job Board -> weekly drops increment & pooled Effort rises
   joinClanTx(db, "member2", "kgr", now + 1000);
@@ -282,7 +283,8 @@ test("Art-Book Renderers & Prefix Routing: Clan Dossier (960x440), Black Market 
   const db = openKageraDatabase(":memory:");
   const now = 1_760_300_000_000;
   ensureUserExists(db, "u1", now);
-  addItemQty(db, "u1", "gold", 4000);
+  addItemQty(db, "u1", "gold", 9000);
+  addItemQty(db, "u1", "tickets", 100);
   addItemQty(db, "u1", "ink_essence", 100);
   addItemQty(db, "u1", "gems", 500);
 

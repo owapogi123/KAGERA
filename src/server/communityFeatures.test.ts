@@ -1462,7 +1462,8 @@ test("Professional Economy Suite: Global kcrown (10T/1,000g + 24h anti-monopoly)
   assert.equal(reClaim.claimedTiers.length, 0);
 
   // 5. Effort-Driven Weekly Clan Wars (kclan war) — Auto-Settles with Treasury Gold, Ink, Glass Stars & 0 Tickets!
-  addItemQty(db, alice, "gold", 3_000);
+  addItemQty(db, alice, "gold", 6_000);
+  addItemQty(db, alice, "tickets", 90);
   addItemQty(db, alice, "ink_essence", 100);
   const clan = createClanTx(db, alice, "OBS", "Obsidian House", "kamon_pine", now);
   recordClanWarPointsTx(db, alice, "effort", 120, now);

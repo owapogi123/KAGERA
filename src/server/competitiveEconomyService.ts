@@ -29,8 +29,9 @@ import {
 // Constants & Specs
 // ---------------------------------------------------------------------------
 
-export const CLAN_CREATION_COST_GOLD = 500;
-export const CLAN_CREATION_COST_INK = 10;
+export const CLAN_CREATION_COST_GOLD = 5_000;
+export const CLAN_CREATION_COST_TICKETS = 90;
+export const CLAN_CREATION_COST_INK = 0;
 export const CLAN_UPKEEP_PERIOD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const CLAN_UPKEEP_MAX_PREPAY_MS = 28 * 24 * 60 * 60 * 1000; // max 4 weeks banked
 
@@ -628,9 +629,12 @@ export function createClanTx(
       throw new EconomyError(409, `A Clan with tag [${conflict.tag}] or name "${conflict.name}" already exists.`);
     }
 
-    // Anti-inflation sink: founding a Clan burns 500 Gold + 10 Ink Essence
+    // Anti-inflation sink: founding a Clan burns 5,000 Gold + 90 Drop Tickets
     consumeItemQty(db, leaderId, "gold", CLAN_CREATION_COST_GOLD, "Gold");
-    consumeItemQty(db, leaderId, "ink_essence", CLAN_CREATION_COST_INK, "Ink Essence");
+    consumeItemQty(db, leaderId, "tickets", CLAN_CREATION_COST_TICKETS, "Drop Tickets");
+    if (CLAN_CREATION_COST_INK > 0) {
+      consumeItemQty(db, leaderId, "ink_essence", CLAN_CREATION_COST_INK, "Ink Essence");
+    }
 
     const clanId = `cln_${crypto.randomBytes(4).toString("hex")}`;
     const weekKey = getIsoWeekKey(now);

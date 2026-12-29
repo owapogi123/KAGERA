@@ -3,7 +3,7 @@ import { getCharacterById } from "../web/data/characters";
 import {
   BLACK_MARKET_SLOTS,
   CLAN_CREATION_COST_GOLD,
-  CLAN_CREATION_COST_INK,
+  CLAN_CREATION_COST_TICKETS,
   CLAN_CREST_IDS,
   CLAN_LEVEL_SPECS,
   type BlackMarketSlotLetter,
@@ -182,7 +182,7 @@ export async function handleClanCommand(
             .setColor(COLOR_GOLD)
             .setTitle("Collector Clan Leaderboard")
             .setDescription(
-              `No Collector Clans have been founded yet.\nFound the first House with \`kclan create <TAG> <Name>\` (**${CLAN_CREATION_COST_GOLD} Gold + ${CLAN_CREATION_COST_INK} Ink**).`
+              `No Collector Clans have been founded yet.\nFound the first House with \`kclan create <TAG> <Name>\` (**${CLAN_CREATION_COST_GOLD.toLocaleString()} Gold + ${CLAN_CREATION_COST_TICKETS} Tickets**).`
             ),
         };
       }
@@ -210,14 +210,14 @@ export async function handleClanCommand(
       if (!tag || !name) {
         return errReply(
           "Clan Founding Usage",
-          `Use \`kclan create <TAG> <Name>\` (e.g. \`kclan create KGR Crimson Pine\`).\nFounding Fee (burned): **${CLAN_CREATION_COST_GOLD.toLocaleString()} Gold + ${CLAN_CREATION_COST_INK} Ink Essence**.`
+          `Use \`kclan create <TAG> <Name>\` (e.g. \`kclan create KGR Crimson Pine\`).\nFounding Fee (burned): **${CLAN_CREATION_COST_GOLD.toLocaleString()} Gold + ${CLAN_CREATION_COST_TICKETS} Drop Tickets**.`
         );
       }
       const clan = createClanTx(db, userId, tag, name, "kamon_pine", now);
       return buildClanDossierReply(db, clan, {
         ...options,
         now,
-        headlineNote: `Founded **[${clan.tag}] ${clan.name}**! (${CLAN_CREATION_COST_GOLD} Gold + ${CLAN_CREATION_COST_INK} Ink burned · 7d upkeep included)`,
+        headlineNote: `Founded **[${clan.tag}] ${clan.name}**! (${CLAN_CREATION_COST_GOLD.toLocaleString()} Gold + ${CLAN_CREATION_COST_TICKETS} Tickets burned · 7d upkeep included)`,
       });
     }
 
@@ -355,7 +355,7 @@ export async function handleClanCommand(
             "**Clan Tiers & Shared Perks**",
             ...tierLines,
             "",
-            `**Found a Clan:** \`kclan create <TAG> <Name>\` *(burns ${CLAN_CREATION_COST_GOLD} Gold + ${CLAN_CREATION_COST_INK} Ink)*`,
+            `**Found a Clan:** \`kclan create <TAG> <Name>\` *(burns ${CLAN_CREATION_COST_GOLD.toLocaleString()} Gold + ${CLAN_CREATION_COST_TICKETS} Tickets)*`,
             "**Join a Clan:** `kclan join <TAG>` · **Rankings:** `kclan top`",
           ].join("\n")
         ),
