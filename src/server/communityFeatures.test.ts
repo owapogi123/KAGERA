@@ -175,7 +175,10 @@ test("Series Completion Codex (kcodex): tracks progress, completes series, award
   assert.ok(claimReply);
   assert.match(claimReply.embed.toJSON().description ?? "", /Master/i);
   assert.ok(getItemQty(db, user, "gold") >= 200);
-  assert.ok(getItemQty(db, user, "tickets") >= 1);
+  // Strict Ticket Law: Codex pays Ink Essence & 4★ Dust (0 Tickets!)
+  assert.equal(getItemQty(db, user, "tickets"), 0);
+  assert.ok(getItemQty(db, user, "ink_essence") >= 20);
+  assert.ok(getItemQty(db, user, "dust_4") >= 10);
 
   // Double-claim is rejected cleanly
   const dupClaim = await handlePrefixMessage(db, user, "kcodex claim", { now: now + 1000 });
@@ -1265,4 +1268,226 @@ test("Hype Events Suite: The Cursed Crown (kcrown), 100-Drop Server Surge (ksurg
 
   db.close();
 });
+
+test("Professional Economy Suite: Global kcrown (10T/1,000g + 24h anti-monopoly), Unlocked kbm, Dual-Currency kmarket, kforge, 4-step kstart, 30-Tier kpass & kclan war", async () => {
+  const {
+    CROWN_JACKPOT_GOLD,
+    CROWN_JACKPOT_TICKETS,
+    CROWN_REIGN_DURATION_MS,
+    GLOBAL_CROWN_ID,
+    claimOrStealCursedCrownTx,
+    getGuildCursedCrown,
+    settleExpiredCursedCrownsTx,
+  } = await import("./hypeEventsService");
+  const { isBlackMarketLocked } = await import("./discordCompetitiveHandlers");
+  const {
+    awardSeasonPassXpTx,
+    claimSeasonPassRewardsTx,
+    getClanWarSnapshot,
+    getUserSeasonPassSnapshot,
+    recordClanWarPointsTx,
+    settleExpiredClanWarsTx,
+  } = await import("./economyProgressionService");
+  const {
+    handleForgeActionButton,
+    handleForgeCommand,
+    handleSeasonPassButton,
+    handleSeasonPassCommand,
+  } = await import("./discordEconomyProgressionHandlers");
+  const {
+    STARTER_REWARD_GOLD,
+    STARTER_REWARD_INK,
+    STARTER_REWARD_TICKETS,
+    handleMarketBuyButton,
+    handleMarketCommand,
+    handleMarketPickSelect,
+    handleSellCommand,
+    handleStarterClaimButton,
+  } = await import("./discordSocialHandlers");
+  const { createClanTx } = await import("./competitiveEconomyService");
+  const { addItemQty, ensureUserExists } = await import("./economyService");
+
+  const db = openKageraDatabase(":memory:");
+  const now = Date.UTC(2026, 11, 29, 12, 0, 0); // Tue Dec 29, 2026
+  const alice = "950000000000000001";
+  const bob = "950000000000000002";
+
+  ensureUserExists(db, alice, now);
+  ensureUserExists(db, bob, now);
+  seedCard(db, alice, "fg1", "gojo", 1, 4, now);
+  seedCard(db, alice, "mk1", "sukuna", 2, 5, now);
+  seedCard(db, alice, "mk2", "jinwoo", 3, 5, now);
+  seedCard(db, bob, "bb1", "luffy", 4, 5, now);
+
+  // 1. Unlocked Black Market (`kbm`) & Global Cursed Crown (`10 Tickets + 1,000g` + 24h anti-monopoly!)
+  assert.equal(isBlackMarketLocked(), false);
+  assert.equal(CROWN_JACKPOT_TICKETS, 10);
+  assert.equal(CROWN_JACKPOT_GOLD, 1_000);
+
+  const claimGlobal = claimOrStealCursedCrownTx(db, {
+    guildId: "server_alpha",
+    challengerId: alice,
+    now,
+  });
+  assert.equal(claimGlobal.crown.guildId, GLOBAL_CROWN_ID);
+  // A completely different Discord server sees the EXACT same Global Crown holder!
+  const otherServerView = getGuildCursedCrown(db, "server_beta", now + 1000);
+  assert.equal(otherServerView.holderId, alice);
+
+  // Settle after 24h -> Alice wins 10 Tickets + 1,000 Gold and hits 24h anti-monopoly cooldown!
+  const after24h = now + CROWN_REIGN_DURATION_MS + 1000;
+  const settled = settleExpiredCursedCrownsTx(db, after24h);
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].ticketsAwarded, 10);
+  assert.equal(settled[0].goldAwarded, 1_000);
+  assert.equal(getItemQty(db, alice, "tickets"), 10);
+  assert.equal(getItemQty(db, alice, "gold"), 1_000);
+
+  // Alice cannot immediately monopolize the next reign!
+  assert.throws(
+    () =>
+      claimOrStealCursedCrownTx(db, {
+        guildId: "server_alpha",
+        challengerId: alice,
+        now: after24h + 60_000,
+      }),
+    /cooldown/i
+  );
+  // Fresh challenger Bob CAN claim immediately!
+  const bobClaim = claimOrStealCursedCrownTx(db, {
+    guildId: "server_beta",
+    challengerId: bob,
+    now: after24h + 60_000,
+  });
+  assert.equal(bobClaim.crown.holderId, bob);
+
+  // 2. Dual-Currency Offline Card Market (klist / kmarket / 1-click buy / 0% small ticket & 1t whale tax)
+  addItemQty(db, bob, "tickets", 40);
+  const smallList = handleSellCommand(db, alice, "mk1", "15t", now);
+  assert.match(smallList.embed.toJSON().description ?? "", /15 Tickets/i);
+  const whaleList = handleSellCommand(db, alice, "mk2", "25t", now);
+  assert.match(whaleList.embed.toJSON().description ?? "", /1 Ticket burned/i);
+
+  const mktView = handleMarketCommand(db, bob, "tickets");
+  assert.ok(mktView.selectMenu, "Market browse must include Quick-Buy select menu");
+  assert.equal(mktView.selectMenu!.options.length, 2);
+
+  // Quick-buy small 15t listing -> 0% fee (Alice gets full 15t)
+  const smallListingId = mktView.selectMenu!.options.find((o) => o.label.includes("mk1"))!.value;
+  const pickSmall = handleMarketPickSelect(db, bob, mktView.selectMenu!.customId, smallListingId);
+  assert.equal(pickSmall.ok, true);
+  const confirmSmall = handleMarketBuyButton(db, bob, pickSmall.reply!.buttons![0].customId, now);
+  assert.equal(confirmSmall.ok, true);
+  assert.equal(getCardByCode(db, "mk1")?.ownerId, bob);
+  assert.equal(getItemQty(db, bob, "tickets"), 25);
+  assert.equal(getItemQty(db, alice, "tickets"), 25); // 10 from Crown + 15 net (0% fee)
+
+  // Quick-buy whale 25t listing -> 1 Ticket burned (Bob pays 25t, Alice nets 24t!)
+  const whaleListingId = mktView.selectMenu!.options.find((o) => o.label.includes("mk2"))!.value;
+  const pickWhale = handleMarketPickSelect(db, bob, mktView.selectMenu!.customId, whaleListingId);
+  const confirmWhale = handleMarketBuyButton(db, bob, pickWhale.reply!.buttons![0].customId, now);
+  assert.equal(confirmWhale.ok, true);
+  assert.equal(getCardByCode(db, "mk2")?.ownerId, bob);
+  assert.equal(getItemQty(db, bob, "tickets"), 0);
+  assert.equal(getItemQty(db, alice, "tickets"), 49); // 25 + 24 net (1 Ticket burned!)
+
+  // 3. All-in-One Card Forge (kforge) + 4-Step Ticket-Free Onboarding (kstart)
+  addItemQty(db, alice, "gold", 2_000);
+  addItemQty(db, alice, "dust_4", 20);
+  addItemQty(db, alice, "ink_essence", 100);
+
+  const forgePanel = await handleForgeCommand(db, alice, "fg1", {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.ok(forgePanel.attachment?.buffer);
+  assert.equal(forgePanel.attachment.buffer[0], 0x89); // valid 600x840 PNG
+  assert.ok((forgePanel.buttons?.length ?? 0) >= 4);
+
+  // 1-click Polish 4★ -> 5★ from inside Forge!
+  const polishBtn = forgePanel.buttons!.find((b) => b.label.includes("Polish"))!;
+  const polished = await handleForgeActionButton(db, alice, polishBtn.customId, {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(polished.ok, true);
+  assert.equal(getCardByCode(db, "fg1")?.card.stars, 5);
+
+  // 1-click Lock toggle from inside Forge!
+  const lockBtn = polished.reply!.buttons!.find((b) => b.label === "Lock Card")!;
+  const locked = await handleForgeActionButton(db, alice, lockBtn.customId, {
+    now,
+    allowRemoteAutoFetch: false,
+  });
+  assert.equal(locked.ok, true);
+  assert.equal(getCardByCode(db, "fg1")?.card.isLocked, true);
+
+  // Complete remaining kstart steps for Alice (wishlist + work) & verify ZERO Tickets in Starter Reward!
+  assert.equal(STARTER_REWARD_TICKETS, 0);
+  db.prepare(`INSERT OR IGNORE INTO user_wishlists (user_id, character_id) VALUES (?, 'gojo')`).run(alice);
+  db.prepare(`UPDATE users SET works_count = 1 WHERE user_id = ?`).run(alice);
+  const startReply = await handlePrefixMessage(db, alice, "kstart", { now });
+  assert.ok(startReply?.buttons?.[0]);
+  const aliceTicketsBeforeStart = getItemQty(db, alice, "tickets");
+  const aliceInkBeforeStart = getItemQty(db, alice, "ink_essence");
+  const aliceGoldBeforeStart = getItemQty(db, alice, "gold");
+  const claimedStart = handleStarterClaimButton(db, alice, startReply!.buttons![0].customId, now);
+  assert.equal(claimedStart.ok, true);
+  assert.equal(getItemQty(db, alice, "tickets"), aliceTicketsBeforeStart); // STRICT ZERO TICKETS!
+  assert.equal(getItemQty(db, alice, "gold"), aliceGoldBeforeStart + STARTER_REWARD_GOLD);
+  assert.equal(getItemQty(db, alice, "ink_essence"), aliceInkBeforeStart + STARTER_REWARD_INK);
+
+  // 4. 30-Tier Collector Season Pass (kpass) — Zero Tickets, Real Tier-30 Mythic Frame Drop!
+  awardSeasonPassXpTx(db, bob, 3_000, now); // Reaches Tier 30 MAX
+  const passSnap = getUserSeasonPassSnapshot(db, bob, now);
+  assert.equal(passSnap.currentTier, 30);
+  assert.equal(passSnap.claimableTiers.length, 30);
+
+  const passView = handleSeasonPassCommand(db, bob, { now });
+  assert.ok(passView.buttons?.[0]);
+  const bobTicketsBeforePass = getItemQty(db, bob, "tickets");
+  const passClaimBtn = handleSeasonPassButton(db, bob, passView.buttons![0].customId, now);
+  assert.equal(passClaimBtn.ok, true);
+  assert.equal(getItemQty(db, bob, "tickets"), bobTicketsBeforePass); // ZERO TICKETS!
+  assert.ok(getItemQty(db, bob, "ink_essence") > 500);
+  assert.ok(getItemQty(db, bob, "glass_star_entity") >= 5);
+  // Tier-30 Crown Mythic Frame minted directly into Bob's cosmetic_instances!
+  const bobFrames = db
+    .prepare(`SELECT preset_id FROM cosmetic_instances WHERE owner_id = ? AND type = 'frame'`)
+    .all(bob) as { preset_id: string }[];
+  assert.ok(bobFrames.some((f) => f.preset_id.startsWith("myth_")));
+
+  // Verify double-claim grants nothing
+  const reClaim = claimSeasonPassRewardsTx(db, bob, { now });
+  assert.equal(reClaim.claimedTiers.length, 0);
+
+  // 5. Effort-Driven Weekly Clan Wars (kclan war) — Auto-Settles with Treasury Gold, Ink, Glass Stars & 0 Tickets!
+  addItemQty(db, alice, "gold", 3_000);
+  addItemQty(db, alice, "ink_essence", 100);
+  const clan = createClanTx(db, alice, "OBS", "Obsidian House", "kamon_pine", now);
+  recordClanWarPointsTx(db, alice, "effort", 120, now);
+  recordClanWarPointsTx(db, alice, "craft", 60, now);
+
+  const warView = await handlePrefixMessage(db, alice, "kclan war", { now });
+  assert.ok(warView);
+  assert.match(warView.embed.toJSON().description ?? "", /OBS/);
+
+  // Roll forward +7 days to next ISO week -> auto-settlement pays #1 House (0 Tickets!)
+  const nextWeekNow = now + 7 * 24 * 60 * 60 * 1000;
+  const aliceTicketsBeforeWar = getItemQty(db, alice, "tickets");
+  const aliceInkBeforeWar = getItemQty(db, alice, "ink_essence");
+  const warReports = settleExpiredClanWarsTx(db, nextWeekNow);
+  assert.equal(warReports.length, 1);
+  assert.equal(warReports[0].clanId, clan.id);
+  assert.equal(warReports[0].rank, 1);
+  assert.equal(getItemQty(db, alice, "tickets"), aliceTicketsBeforeWar); // ZERO TICKETS!
+  assert.equal(getItemQty(db, alice, "ink_essence"), aliceInkBeforeWar + 80);
+
+  const settledSnap = getClanWarSnapshot(db, alice, nextWeekNow);
+  assert.equal(settledSnap.lastSettledPodium.length, 1);
+  assert.equal(settledSnap.lastSettledPodium[0].clanTag, "OBS");
+
+  db.close();
+});
+
 

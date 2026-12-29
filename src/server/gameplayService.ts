@@ -1897,6 +1897,7 @@ export interface ClaimRaidSpoilsResult {
   sharePct: number;
   gold: number;
   inkEssence: number;
+  dust: number;
   tickets: number;
   mythicFrameDrop: { instanceId: string; frameId: FrameId; frameName: string } | null;
 }
@@ -1932,9 +1933,11 @@ export function claimGuildRaidSpoilsTx(
     const isMvp = rank === 1;
     const isTop3 = rank <= 3;
 
+    // Strict Ticket Economy Law: 0 Tickets from World Raids -> boosted Ink Essence & Star Dust!
     const gold = Math.round(180 + entry.sharePct * 3.2 + (isMvp ? 120 : isTop3 ? 55 : 0));
-    const inkEssence = Math.round(6 + entry.sharePct * 0.14 + (isMvp ? 6 : isTop3 ? 3 : 0));
-    const tickets = isMvp || (isTop3 && entry.sharePct >= 15) ? 1 : 0;
+    const inkEssence = Math.round(10 + entry.sharePct * 0.18 + (isMvp ? 16 : isTop3 ? 8 : 0));
+    const dust = Math.round(6 + entry.sharePct * 0.1 + (isMvp ? 15 : isTop3 ? 8 : 0));
+    const tickets = 0;
 
     // Exclusive Mythic Frame Drop Roll: 12% MVP · 6% Top 3 · 3% Participant
     const mythicChance = isMvp ? 0.12 : isTop3 ? 0.06 : 0.03;
@@ -1943,7 +1946,7 @@ export function claimGuildRaidSpoilsTx(
 
     addItemQty(db, userId, "gold", gold);
     addItemQty(db, userId, "ink_essence", inkEssence);
-    if (tickets > 0) addItemQty(db, userId, "tickets", tickets);
+    if (dust > 0) addItemQty(db, userId, "dust_4", dust);
 
     const payload: ClaimRaidSpoilsResult = {
       raidId,
@@ -1952,6 +1955,7 @@ export function claimGuildRaidSpoilsTx(
       sharePct: entry.sharePct,
       gold,
       inkEssence,
+      dust,
       tickets,
       mythicFrameDrop,
     };

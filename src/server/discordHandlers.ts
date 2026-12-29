@@ -157,6 +157,9 @@ import {
   GIVE_BUTTON_PREFIX,
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
+  MARKET_BUY_BUTTON_PREFIX,
+  MARKET_PAGE_BUTTON_PREFIX,
+  MARKET_PICK_SELECT_PREFIX,
   type LiveTradeChatResult,
   MORPH_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
@@ -182,9 +185,12 @@ import {
   handleLeaderboardTabButton,
   handleLiveTradeChatMessage,
   handleLockCommand,
+  handleMarketBuyButton,
   handleMarketBuyCommand,
   handleMarketCancelCommand,
   handleMarketCommand,
+  handleMarketPageButton,
+  handleMarketPickSelect,
   handleMorphButton,
   handleMorphCommand,
   handleMultiBurnButton,
@@ -281,6 +287,20 @@ import {
   handleSurgeSnatchButton,
 } from "./discordHypeEventsHandlers";
 import type { ActiveSurgeEventRecord } from "./hypeEventsService";
+import {
+  FORGE_ACTION_BUTTON_PREFIX,
+  PASS_ACTION_BUTTON_PREFIX,
+  handleClanWarCommand,
+  handleForgeActionButton,
+  handleForgeCommand,
+  handleSeasonPassButton,
+  handleSeasonPassCommand,
+} from "./discordEconomyProgressionHandlers";
+import {
+  SEASON_XP_SOURCES,
+  awardSeasonPassXpTx,
+  recordClanWarPointsTx,
+} from "./economyProgressionService";
 
 export {
   ALBUM_AUTOFILL_BUTTON_PREFIX,
@@ -294,9 +314,14 @@ export {
   DUEL_ACTION_BUTTON_PREFIX,
   DUEL_CARD_SELECT_PREFIX,
   FRAME_DISMANTLE_BUTTON_PREFIX,
+  FORGE_ACTION_BUTTON_PREFIX,
   GIVE_BUTTON_PREFIX,
   CODEX_CLAIM_BUTTON_PREFIX,
   GIVEAWAY_BUTTON_PREFIX,
+  MARKET_BUY_BUTTON_PREFIX,
+  MARKET_PAGE_BUTTON_PREFIX,
+  MARKET_PICK_SELECT_PREFIX,
+  PASS_ACTION_BUTTON_PREFIX,
   PRIVACY_BUTTON_PREFIX,
   SURGE_SNATCH_BUTTON_PREFIX,
   SWAP_BUTTON_PREFIX,
@@ -313,9 +338,14 @@ export {
   handleBioCommand,
   handleBountyActionButton,
   handleBountyCommand,
+  handleClanWarCommand,
   handleCrownActionButton,
   handleCrownCommand,
+  handleForgeActionButton,
+  handleForgeCommand,
   handleLegacyCommand,
+  handleSeasonPassButton,
+  handleSeasonPassCommand,
   handlePrivacyButton,
   handlePrivacyCommand,
   handleSignCommand,
@@ -394,9 +424,12 @@ export {
   handleLeaderboardTabButton,
   handleLiveTradeChatMessage,
   handleLockCommand,
+  handleMarketBuyButton,
   handleMarketBuyCommand,
   handleMarketCancelCommand,
   handleMarketCommand,
+  handleMarketPageButton,
+  handleMarketPickSelect,
   handleMorphButton,
   handleMorphCommand,
   handleMultiBurnButton,
@@ -1100,17 +1133,16 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("sell")
-    .setDescription("List one of your unlocked cards for sale on the Player Marketplace")
+    .setDescription("List an unlocked card on the Exchange for Gold or Tickets (e.g. 2500g or 15t)")
     .addStringOption((opt) =>
       opt.setName("code").setDescription("Card code to list").setRequired(true).setMaxLength(16)
     )
-    .addIntegerOption((opt) =>
+    .addStringOption((opt) =>
       opt
         .setName("price")
-        .setDescription("Asking price in Gold (10–1,000,000)")
+        .setDescription("Price in Gold (e.g. 2500g) or Drop Tickets (e.g. 15t)")
         .setRequired(true)
-        .setMinValue(10)
-        .setMaxValue(1_000_000)
+        .setMaxLength(20)
     ),
   new SlashCommandBuilder()
     .setName("announce")
@@ -1568,7 +1600,7 @@ export const SLASH_COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName("crown")
-    .setDescription("The Cursed Crown — 1-click steal the server's 2× 5★ Luck & +25% Gold King-of-the-Hill throne"),
+    .setDescription("Global Cursed Crown — 1-click steal the 10-Ticket + 1,000g Global Throne"),
   new SlashCommandBuilder()
     .setName("surge")
     .setDescription("Check the 100-Drop Server Surge meter for the next 5★ Hot-Potato Snatch Boss Drop")
@@ -1588,6 +1620,19 @@ export const SLASH_COMMANDS = [
         .setRequired(false)
         .setMaxLength(16)
     ),
+  new SlashCommandBuilder()
+    .setName("forge")
+    .setDescription("All-in-one Card Forge — polish stars, roll morphs, awaken & lock from one live view")
+    .addStringOption((opt) =>
+      opt
+        .setName("code")
+        .setDescription("Card code to forge (leave blank for your most recent card)")
+        .setRequired(false)
+        .setMaxLength(16)
+    ),
+  new SlashCommandBuilder()
+    .setName("pass")
+    .setDescription("30-Tier Collector Season Pass — earn Gold, Ink, Dust, Glass Stars & Tier-30 Mythic Frame"),
 ].map((cmd) => cmd.toJSON());
 
 export function formatStars(stars: StarTier): string {
@@ -1890,6 +1935,13 @@ export async function handleDropCommand(
     dropPartyGoldBonus = result.dropPartyGoldBonus;
     crownLuckActive = result.crownLuckActive;
     surgeProgress = result.surgeProgress;
+    // Season Pass XP + Effort-Driven Clan War drop points (4★ = +20, 5★ = +80)
+    awardSeasonPassXpTx(db, userId, SEASON_XP_SOURCES.drop, now);
+    const warDropPts = slots.reduce(
+      (sum, s) => sum + (s.card.stars >= 5 ? 80 : s.card.stars === 4 ? 20 : 0),
+      0
+    );
+    if (warDropPts > 0) recordClanWarPointsTx(db, userId, "drop", warDropPts, now);
   } catch (err) {
     if (err instanceof EconomyError) {
       const state = getFullState(db, userId, now);
@@ -3257,6 +3309,7 @@ export function handleDailyCommand(
       userId,
       now
     );
+    awardSeasonPassXpTx(db, userId, SEASON_XP_SOURCES.daily, now);
     const goldReward = streakPayout.total.gold + crownBonusGold;
     const crownTag = crownBonusGold > 0 ? ` · +${crownBonusGold.toLocaleString()}g Crown` : "";
     const multLabel = formatStreakMultiplier(streakPayout.multiplier);
@@ -4673,6 +4726,14 @@ export async function handleWorkCommand(
 ): Promise<DiscordCommandReply> {
   try {
     const res = performWorkTx(db, userId, now, randomFn);
+    awardSeasonPassXpTx(db, userId, SEASON_XP_SOURCES.work, now);
+    recordClanWarPointsTx(
+      db,
+      userId,
+      "effort",
+      Math.max(10, Math.round(res.payout.workerEffortTotal / 15)),
+      now
+    );
     const clanTagLine = res.clanBonus
       ? ` · [${res.clanBonus.clanTag}] +${res.clanBonus.bonusGold.toLocaleString()}g`
       : "";
@@ -5019,6 +5080,8 @@ export type ParsedPrefixCommand =
   | { command: "crown" }
   | { command: "surge"; trigger: boolean }
   | { command: "awaken"; code: string }
+  | { command: "forge"; code: string }
+  | { command: "pass" }
   | { command: "start" }
   | { command: "help"; query: string };
 
@@ -5616,6 +5679,13 @@ export function parsePrefixCommand(
     case "awk":
     case "ascend":
       return { command: "awaken", code: firstArg.slice(0, 16) };
+    case "forge":
+    case "craft":
+      return { command: "forge", code: firstArg.slice(0, 16) };
+    case "pass":
+    case "seasonpass":
+    case "bp":
+      return { command: "pass" };
     case "h":
     case "help":
     case "commands":
@@ -6107,6 +6177,13 @@ export async function handlePrefixMessage(
       return handleAwakenCommand(db, userId, parsed.code, {
         allowRemoteAutoFetch: options.allowRemoteAutoFetch,
       });
+    case "forge":
+      return handleForgeCommand(db, userId, parsed.code, {
+        now: options.now,
+        allowRemoteAutoFetch: options.allowRemoteAutoFetch,
+      });
+    case "pass":
+      return handleSeasonPassCommand(db, userId, { now: options.now });
     case "help":
       return handleHelpCommand(db, userId, parsed.query);
   }

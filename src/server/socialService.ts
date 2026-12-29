@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { getCharacterById } from "../web/data/characters";
 import { computeCardStats } from "../web/engine/cardStats";
+import { SEASON_XP_SOURCES, awardSeasonPassXpTx } from "./economyProgressionService";
 import {
   ALL_ITEM_SLUGS,
   ITEM_CATALOG_MAP,
@@ -1086,14 +1087,73 @@ export function cancelTradeTx(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Player Marketplace (k!market, k!sell, k!mbuy, k!mcancel)
+// 4. Dual-Currency Player Marketplace (kmarket, klist/ksell, kmbuy, kmcancel)
 // ---------------------------------------------------------------------------
+
+export type MarketCurrency = "gold" | "tickets";
+
+export const MARKET_GOLD_TAX_RATE = 0.05; // 5% Gold burned on Gold sales
+export const MARKET_TICKET_WHALE_THRESHOLD = 20; // 0 fee on 1-19t; 1 Ticket burned on >= 20t
+export const MARKET_TICKET_WHALE_FEE = 1;
+export const MARKET_MAX_ACTIVE_LISTINGS_PER_SELLER = 12;
+
+export function computeMarketSaleFee(
+  currency: MarketCurrency,
+  price: number
+): { fee: number; sellerNet: number } {
+  const safe = Math.max(0, Math.floor(price));
+  if (currency === "tickets") {
+    const fee = safe >= MARKET_TICKET_WHALE_THRESHOLD ? MARKET_TICKET_WHALE_FEE : 0;
+    return { fee, sellerNet: Math.max(0, safe - fee) };
+  }
+  const fee = safe >= 20 ? Math.floor(safe * MARKET_GOLD_TAX_RATE) : safe >= 10 ? 1 : 0;
+  return { fee, sellerNet: Math.max(0, safe - fee) };
+}
+
+export function parseMarketPriceSpec(
+  raw: string | number
+): { currency: MarketCurrency; amount: number } | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return { currency: "gold", amount: Math.floor(raw) };
+  }
+  const clean = raw.trim().toLowerCase().replace(/,/g, "");
+  if (!clean) return null;
+
+  // Ticket formats: 15t, 15ticket, 15tickets
+  const ticketMatch = /^(\d+)\s*(t|ticket|tickets)$/i.exec(clean);
+  if (ticketMatch) {
+    const amount = Number.parseInt(ticketMatch[1], 10);
+    return Number.isFinite(amount) && amount > 0 ? { currency: "tickets", amount } : null;
+  }
+
+  // Shorthand k/m Gold: 2.5k, 10k, 1.2m (optional trailing g)
+  const kmMatch = /^(\d+(?:\.\d+)?)\s*([km])g?$/i.exec(clean);
+  if (kmMatch) {
+    const base = Number.parseFloat(kmMatch[1]);
+    const mult = kmMatch[2].toLowerCase() === "m" ? 1_000_000 : 1_000;
+    const amount = Math.floor(base * mult);
+    return Number.isFinite(amount) && amount > 0 ? { currency: "gold", amount } : null;
+  }
+
+  // Standard Gold: 2500, 2500g, 2500gold
+  const goldMatch = /^(\d+)\s*(?:g|gold)?$/i.exec(clean);
+  if (goldMatch) {
+    const amount = Number.parseInt(goldMatch[1], 10);
+    return Number.isFinite(amount) && amount > 0 ? { currency: "gold", amount } : null;
+  }
+
+  return null;
+}
 
 export interface MarketListingEntry {
   id: string;
   cardCode: string;
   sellerId: string;
+  currency: MarketCurrency;
   priceGold: number;
+  priceTickets: number;
+  feeBurned: number;
   status: "active" | "sold" | "cancelled";
   buyerId: string | null;
   createdAt: number;
@@ -1107,41 +1167,36 @@ export function getActiveMarketListings(
   options: { sellerId?: string; query?: string; limit?: number } = {}
 ): MarketListingEntry[] {
   const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+  type RawMarketRow = {
+    id: string;
+    card_code: string;
+    seller_id: string;
+    currency: MarketCurrency;
+    price_gold: number;
+    price_tickets: number;
+    fee_burned: number;
+    status: "active" | "sold" | "cancelled";
+    buyer_id: string | null;
+    created_at: number;
+    resolved_at: number | null;
+  };
   const rows = options.sellerId
     ? (db
         .prepare(
-          `SELECT id, card_code, seller_id, price_gold, status, buyer_id, created_at, resolved_at
+          `SELECT id, card_code, seller_id, currency, price_gold, price_tickets, fee_burned, status, buyer_id, created_at, resolved_at
            FROM market_listings
            WHERE status = 'active' AND seller_id = ?
            ORDER BY created_at DESC LIMIT ?`
         )
-        .all(options.sellerId, limit) as {
-        id: string;
-        card_code: string;
-        seller_id: string;
-        price_gold: number;
-        status: "active" | "sold" | "cancelled";
-        buyer_id: string | null;
-        created_at: number;
-        resolved_at: number | null;
-      }[])
+        .all(options.sellerId, limit) as RawMarketRow[])
     : (db
         .prepare(
-          `SELECT id, card_code, seller_id, price_gold, status, buyer_id, created_at, resolved_at
+          `SELECT id, card_code, seller_id, currency, price_gold, price_tickets, fee_burned, status, buyer_id, created_at, resolved_at
            FROM market_listings
            WHERE status = 'active'
            ORDER BY created_at DESC LIMIT ?`
         )
-        .all(limit) as {
-        id: string;
-        card_code: string;
-        seller_id: string;
-        price_gold: number;
-        status: "active" | "sold" | "cancelled";
-        buyer_id: string | null;
-        created_at: number;
-        resolved_at: number | null;
-      }[]);
+        .all(limit) as RawMarketRow[]);
 
   const entries: MarketListingEntry[] = [];
   for (const row of rows) {
@@ -1152,7 +1207,10 @@ export function getActiveMarketListings(
       id: row.id,
       cardCode: row.card_code,
       sellerId: row.seller_id,
+      currency: row.currency === "tickets" ? "tickets" : "gold",
       priceGold: row.price_gold,
+      priceTickets: row.price_tickets ?? 0,
+      feeBurned: row.fee_burned ?? 0,
       status: row.status,
       buyerId: row.buyer_id,
       createdAt: row.created_at,
@@ -1169,20 +1227,39 @@ export function listCardOnMarketTx(
   db: KageraDatabase,
   sellerId: string = DEFAULT_PLAYER_ID,
   rawCardCode: string,
-  priceGold: number,
+  priceOrSpec: number | { currency: MarketCurrency; amount: number },
   now: number = Date.now()
 ): { state: GachaState; listing: MarketListingEntry } {
   const cleaned = rawCardCode.trim();
-  const safePrice = Math.floor(priceGold);
+  const currency: MarketCurrency =
+    typeof priceOrSpec === "number" ? "gold" : priceOrSpec.currency;
+  const safePrice = Math.floor(typeof priceOrSpec === "number" ? priceOrSpec : priceOrSpec.amount);
+
   if (!cleaned) {
     throw new EconomyError(400, "Specify a card code to list on the Marketplace.");
   }
-  if (!Number.isFinite(safePrice) || safePrice < 10 || safePrice > 1_000_000) {
-    throw new EconomyError(400, "Listing price must be between 10 and 1,000,000 Gold.");
+  if (currency === "gold") {
+    if (!Number.isFinite(safePrice) || safePrice < 10 || safePrice > 1_000_000) {
+      throw new EconomyError(400, "Gold listing price must be between 10 and 1,000,000 Gold.");
+    }
+  } else {
+    if (!Number.isFinite(safePrice) || safePrice < 1 || safePrice > 5_000) {
+      throw new EconomyError(400, "Ticket listing price must be between 1 and 5,000 Tickets.");
+    }
   }
 
   const tx = db.transaction(() => {
     ensureUserExists(db, sellerId, now);
+    const activeCountRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM market_listings WHERE seller_id = ? AND status = 'active'`)
+      .get(sellerId) as { cnt?: number } | undefined;
+    if ((activeCountRow?.cnt ?? 0) >= MARKET_MAX_ACTIVE_LISTINGS_PER_SELLER) {
+      throw new EconomyError(
+        400,
+        `You already have ${MARKET_MAX_ACTIVE_LISTINGS_PER_SELLER} active Marketplace listings. Cancel or sell one before listing another.`
+      );
+    }
+
     const lookup = getCardByCode(db, cleaned);
     if (!lookup || lookup.ownerId !== sellerId) {
       throw new EconomyError(404, `Card [${cleaned}] was not found in your collection.`);
@@ -1216,16 +1293,18 @@ export function listCardOnMarketTx(
     db.prepare(`DELETE FROM job_board_slots WHERE card_code = ?`).run(lookup.card.code);
 
     const id = `mk_${crypto.randomBytes(4).toString("hex")}`;
+    const priceGold = currency === "gold" ? safePrice : 0;
+    const priceTickets = currency === "tickets" ? safePrice : 0;
     db.prepare(
-      `INSERT INTO market_listings (id, card_code, seller_id, price_gold, status, created_at)
-       VALUES (?, ?, ?, ?, 'active', ?)`
-    ).run(id, lookup.card.code, sellerId, safePrice, now);
+      `INSERT INTO market_listings (id, card_code, seller_id, currency, price_gold, price_tickets, fee_burned, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 'active', ?)`
+    ).run(id, lookup.card.code, sellerId, currency, priceGold, priceTickets, now);
 
     return id;
   });
 
   const listingId = tx();
-  const listing = getActiveMarketListings(db).find((l) => l.id === listingId)!;
+  const listing = getActiveMarketListings(db, { sellerId, limit: 50 }).find((l) => l.id === listingId)!;
   return { state: getFullState(db, sellerId, now), listing };
 }
 
@@ -1234,7 +1313,7 @@ export function buyMarketListingTx(
   buyerId: string = DEFAULT_PLAYER_ID,
   listingIdOrCode: string,
   now: number = Date.now()
-): { state: GachaState; listing: MarketListingEntry } {
+): { state: GachaState; listing: MarketListingEntry; feeBurned: number; sellerNet: number } {
   const key = listingIdOrCode.trim();
   if (!key) {
     throw new EconomyError(400, "Specify a listing ID or card code to buy.");
@@ -1244,7 +1323,7 @@ export function buyMarketListingTx(
     ensureUserExists(db, buyerId, now);
     const row = db
       .prepare(
-        `SELECT id, card_code, seller_id, price_gold, status, created_at
+        `SELECT id, card_code, seller_id, currency, price_gold, price_tickets, status, created_at
          FROM market_listings
          WHERE status = 'active' AND (LOWER(id) = LOWER(?) OR LOWER(card_code) = LOWER(?))
          LIMIT 1`
@@ -1254,7 +1333,9 @@ export function buyMarketListingTx(
           id: string;
           card_code: string;
           seller_id: string;
+          currency: MarketCurrency;
           price_gold: number;
+          price_tickets: number;
           status: "active";
           created_at: number;
         }
@@ -1268,8 +1349,17 @@ export function buyMarketListingTx(
     }
 
     ensureUserExists(db, row.seller_id, now);
-    consumeItemQty(db, buyerId, "gold", row.price_gold, "Gold");
-    addItemQty(db, row.seller_id, "gold", row.price_gold);
+    const currency: MarketCurrency = row.currency === "tickets" ? "tickets" : "gold";
+    const price = currency === "tickets" ? row.price_tickets : row.price_gold;
+    const { fee, sellerNet } = computeMarketSaleFee(currency, price);
+
+    if (currency === "tickets") {
+      consumeItemQty(db, buyerId, "tickets", price, "Drop Tickets");
+      if (sellerNet > 0) addItemQty(db, row.seller_id, "tickets", sellerNet);
+    } else {
+      consumeItemQty(db, buyerId, "gold", price, "Gold");
+      if (sellerNet > 0) addItemQty(db, row.seller_id, "gold", sellerNet);
+    }
 
     transferCardOwnershipInternal(db, row.card_code, row.seller_id, buyerId, {
       allowListedMarketTransfer: true,
@@ -1277,57 +1367,73 @@ export function buyMarketListingTx(
 
     db.prepare(
       `UPDATE market_listings
-       SET status = 'sold', buyer_id = ?, resolved_at = ?
+       SET status = 'sold', buyer_id = ?, fee_burned = ?, resolved_at = ?
        WHERE id = ? AND status = 'active'`
-    ).run(buyerId, now, row.id);
+    ).run(buyerId, fee, now, row.id);
 
     const lookup = getCardByCode(db, row.card_code)!;
     const ch = getCharacterById(lookup.card.characterId);
-    recordCardSaleHistory(db, {
-      id: `mkt_${row.id}`,
-      source: "market",
-      cardCode: lookup.card.code,
-      characterId: lookup.card.characterId,
-      printNumber: lookup.card.printNumber,
-      stars: lookup.card.stars,
-      priceGold: row.price_gold,
-      sellerId: row.seller_id,
-      buyerId,
-      soldAt: now,
-    });
+    const priceText =
+      currency === "tickets"
+        ? `${price.toLocaleString()} Ticket${price === 1 ? "" : "s"}`
+        : `${price.toLocaleString()} Gold`;
+
+    if (currency === "gold" && price >= 1) {
+      recordCardSaleHistory(db, {
+        id: `mkt_${row.id}`,
+        source: "market",
+        cardCode: lookup.card.code,
+        characterId: lookup.card.characterId,
+        printNumber: lookup.card.printNumber,
+        stars: lookup.card.stars,
+        priceGold: price,
+        sellerId: row.seller_id,
+        buyerId,
+        soldAt: now,
+      });
+    }
     recordTransferHistory(db, {
       id: `tx_mkt_${row.id}`,
       kind: "market",
       fromUserId: row.seller_id,
       toUserId: buyerId,
-      summary: `Market: ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}] for ${row.price_gold.toLocaleString()} Gold`,
+      summary: `Market: ${ch.name} #${lookup.card.printNumber} [${lookup.card.code}] for ${priceText}`,
       createdAt: now,
     });
     recordCardTransferLegacy(db, lookup.card.code, {
       eventType: "market",
       fromUserId: row.seller_id,
       toUserId: buyerId,
-      goldAmount: row.price_gold,
-      note: `Sold on Marketplace for ${row.price_gold.toLocaleString()}g`,
+      goldAmount: currency === "gold" ? price : 0,
+      note: `Sold on Marketplace for ${priceText}`,
       now,
     });
     const stats = computeCardStats(lookup.card);
+    awardSeasonPassXpTx(db, buyerId, SEASON_XP_SOURCES.market, now);
+    awardSeasonPassXpTx(db, row.seller_id, SEASON_XP_SOURCES.market, now);
     return {
-      id: row.id,
-      cardCode: row.card_code,
-      sellerId: row.seller_id,
-      priceGold: row.price_gold,
-      status: "sold" as const,
-      buyerId,
-      createdAt: row.created_at,
-      resolvedAt: now,
-      card: lookup.card,
-      effort: stats.effort,
+      listing: {
+        id: row.id,
+        cardCode: row.card_code,
+        sellerId: row.seller_id,
+        currency,
+        priceGold: row.price_gold,
+        priceTickets: row.price_tickets,
+        feeBurned: fee,
+        status: "sold" as const,
+        buyerId,
+        createdAt: row.created_at,
+        resolvedAt: now,
+        card: lookup.card,
+        effort: stats.effort,
+      },
+      feeBurned: fee,
+      sellerNet,
     };
   });
 
-  const listing = tx();
-  return { state: getFullState(db, buyerId, now), listing };
+  const result = tx();
+  return { state: getFullState(db, buyerId, now), ...result };
 }
 
 export function cancelMarketListingTx(

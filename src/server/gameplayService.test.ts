@@ -264,14 +264,15 @@ test("Server World Boss Raid (kraid) tracks co-op damage, enforces 15m strike co
   // Lurker who dealt 0 damage cannot claim spoils
   assert.throws(() => claimGuildRaidSpoilsTx(db, finish.raid.id, lurker, { now: t0 + 2_000_000 }));
 
-  // Alice claims spoils with lucky roll (0.01 < 0.12 MVP chance) -> receives Gold, Ink, Ticket AND real Mythic frame!
+  // Alice claims spoils with lucky roll (0.01 < 0.12 MVP chance) -> receives Gold, Ink, 4★ Dust & Mythic frame (0 Tickets!)
   const spoils = claimGuildRaidSpoilsTx(db, finish.raid.id, alice, {
     now: t0 + 2_000_000,
     randomFn: () => 0.01,
   });
   assert.ok(spoils.gold >= 180);
-  assert.ok(spoils.inkEssence >= 6);
-  assert.equal(spoils.tickets, 1);
+  assert.ok(spoils.inkEssence >= 10);
+  assert.ok(spoils.dust >= 6);
+  assert.equal(spoils.tickets, 0);
   assert.ok(spoils.mythicFrameDrop && spoils.mythicFrameDrop.frameId.startsWith("myth_"));
 
   // Double-claim is strictly blocked!

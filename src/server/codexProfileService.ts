@@ -609,6 +609,8 @@ export function claimTesterChristmasGiftTx(
 
 export interface SeriesCodexReward {
   gold: number;
+  inkEssence: number;
+  dust: number;
   tickets: number;
   glassStars: number;
   title: string;
@@ -672,19 +674,20 @@ function getSeriesGroups(): Map<string, CharacterDef[]> {
   return groups;
 }
 
+// Strict Ticket Economy Law: 0 Tickets in Codex (pays Cosmetic Ink Essence, Star Dust & Glass Stars!)
 export function computeSeriesCodexReward(seriesName: string, totalCount: number): SeriesCodexReward {
   const shortSeries = seriesName.length > 26 ? `${seriesName.slice(0, 25).trim()}…` : seriesName;
   const title = `${shortSeries} Master`;
   if (totalCount >= 10) {
-    return { gold: 1500, tickets: 3, glassStars: 2, title };
+    return { gold: 1500, inkEssence: 90, dust: 60, tickets: 0, glassStars: 2, title };
   }
   if (totalCount >= 6) {
-    return { gold: 900, tickets: 2, glassStars: 1, title };
+    return { gold: 900, inkEssence: 55, dust: 35, tickets: 0, glassStars: 1, title };
   }
   if (totalCount >= 3) {
-    return { gold: 500, tickets: 2, glassStars: 0, title };
+    return { gold: 500, inkEssence: 35, dust: 20, tickets: 0, glassStars: 0, title };
   }
-  return { gold: 200, tickets: 1, glassStars: 0, title };
+  return { gold: 200, inkEssence: 20, dust: 10, tickets: 0, glassStars: 0, title };
 }
 
 function getOwnedCharacterIdSet(db: KageraDatabase, userId: string): Set<string> {
@@ -806,11 +809,15 @@ export interface CodexClaimResult {
   claimedSeries: Array<{
     series: string;
     gold: number;
+    inkEssence: number;
+    dust: number;
     tickets: number;
     glassStars: number;
     title: string;
   }>;
   totalGold: number;
+  totalInkEssence: number;
+  totalDust: number;
   totalTickets: number;
   totalGlassStars: number;
 }
@@ -825,6 +832,8 @@ export function claimCompletedCodexSeriesTx(
     const overview = getUserCodexOverview(db, userId);
     const claimedSeries: CodexClaimResult["claimedSeries"] = [];
     let totalGold = 0;
+    let totalInkEssence = 0;
+    let totalDust = 0;
     let totalTickets = 0;
     let totalGlassStars = 0;
 
@@ -840,15 +849,21 @@ export function claimCompletedCodexSeriesTx(
 
       if (inserted.changes > 0) {
         if (r.gold > 0) addItemQty(db, userId, "gold", r.gold);
+        if (r.inkEssence > 0) addItemQty(db, userId, "ink_essence", r.inkEssence);
+        if (r.dust > 0) addItemQty(db, userId, "dust_4", r.dust);
         if (r.tickets > 0) addItemQty(db, userId, "tickets", r.tickets);
         if (r.glassStars > 0) addItemQty(db, userId, "glass_star_entity", r.glassStars);
         grantUserTitleInternal(db, userId, r.title, "codex", now);
         totalGold += r.gold;
+        totalInkEssence += r.inkEssence;
+        totalDust += r.dust;
         totalTickets += r.tickets;
         totalGlassStars += r.glassStars;
         claimedSeries.push({
           series: entry.series,
           gold: r.gold,
+          inkEssence: r.inkEssence,
+          dust: r.dust,
           tickets: r.tickets,
           glassStars: r.glassStars,
           title: r.title,
@@ -856,7 +871,7 @@ export function claimCompletedCodexSeriesTx(
       }
     }
 
-    return { claimedSeries, totalGold, totalTickets, totalGlassStars };
+    return { claimedSeries, totalGold, totalInkEssence, totalDust, totalTickets, totalGlassStars };
   });
 
   return tx();

@@ -40,6 +40,7 @@ import type {
   DiscordCommandReply,
   DiscordInteractiveButtonResult,
 } from "./discordHandlers";
+import { handleClanWarCommand } from "./discordEconomyProgressionHandlers";
 import {
   DEFAULT_PLAYER_ID,
   EconomyError,
@@ -126,10 +127,16 @@ async function buildClanDossierReply(
     .setDescription(descLines.join("\n"))
     .setImage("attachment://kagera-clan-dossier.png")
     .setFooter({
-      text: "kclan donate <gold> [ink] · kclan upkeep · kclan upgrade · kclan crest <id> · kclan top",
+      text: "kclan war · kclan donate <gold> [ink] · kclan upkeep · kclan upgrade · kclan crest <id> · kclan top",
     });
 
   const buttons: DiscordButtonSpec[] = [
+    {
+      customId: `${CLAN_ACTION_BUTTON_PREFIX}:war:${clan.id}`,
+      label: "Clan War",
+      disabled: false,
+      style: "primary",
+    },
     {
       customId: `${CLAN_ACTION_BUTTON_PREFIX}:upkeep:${clan.id}`,
       label: `Pay Upkeep (${clan.weeklyUpkeepGold.toLocaleString()}g)`,
@@ -161,6 +168,11 @@ export async function handleClanCommand(
   const sub = (args[0] ?? "").trim().toLowerCase();
 
   try {
+    // kclan war / wars
+    if (sub === "war" || sub === "wars") {
+      return handleClanWarCommand(db, userId, now);
+    }
+
     // kclan top / lb / leaderboard
     if (sub === "top" || sub === "lb" || sub === "leaderboard") {
       const top = getClanLeaderboard(db, 10, now);
@@ -366,6 +378,10 @@ export async function handleClanActionButton(
   const now = options.now ?? Date.now();
 
   try {
+    if (action === "war") {
+      return { ok: true, reply: handleClanWarCommand(db, userId, now) };
+    }
+
     if (action === "upkeep") {
       const res = payClanUpkeepTx(db, userId, now);
       const reply = await buildClanDossierReply(db, res.clan, {
@@ -600,7 +616,7 @@ export interface BlackMarketCommandOptions {
   randomFn?: () => number;
 }
 
-export const BLACK_MARKET_LOCKED = true;
+export const BLACK_MARKET_LOCKED = false;
 
 export function isBlackMarketLocked(): boolean {
   return BLACK_MARKET_LOCKED && process.env.KAGERA_UNLOCK_BLACK_MARKET?.trim().toLowerCase() !== "true";

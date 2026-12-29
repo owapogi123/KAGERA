@@ -263,7 +263,8 @@ export function handleCodexCommand(
     }
     const rewardParts = [
       `**+${res.totalGold.toLocaleString()} Gold**`,
-      `**+${res.totalTickets} Ticket${res.totalTickets === 1 ? "" : "s"}**`,
+      res.totalInkEssence > 0 ? `**+${res.totalInkEssence} Ink Essence**` : "",
+      res.totalDust > 0 ? `**+${res.totalDust} Star Dust**` : "",
       res.totalGlassStars > 0 ? `**+${res.totalGlassStars} Glass Star${res.totalGlassStars === 1 ? "" : "s"}**` : "",
     ].filter(Boolean);
     const titleLines = res.claimedSeries.map((c) => `• **${c.series}** — *${c.title}*`);
@@ -291,7 +292,8 @@ export function handleCodexCommand(
     }
     const rewardSummary = [
       `${detail.reward.gold.toLocaleString()}g`,
-      `${detail.reward.tickets}t`,
+      `${detail.reward.inkEssence} Ink`,
+      `${detail.reward.dust} Dust`,
       detail.reward.glassStars > 0 ? `${detail.reward.glassStars} Glass Star${detail.reward.glassStars === 1 ? "" : "s"}` : "",
       `*${detail.reward.title}*`,
     ]
@@ -338,7 +340,7 @@ export function handleCodexCommand(
       `**Ready to Claim (${overview.unclaimedCompleted.length})**`,
       ...overview.unclaimedCompleted
         .slice(0, 5)
-        .map((s) => `• **${s.series}** (${s.ownedCount}/${s.totalCount}) → ${s.reward.gold}g · ${s.reward.tickets}t`)
+        .map((s) => `• **${s.series}** (${s.ownedCount}/${s.totalCount}) → ${s.reward.gold}g · ${s.reward.inkEssence} Ink · ${s.reward.dust} Dust`)
     );
   }
 

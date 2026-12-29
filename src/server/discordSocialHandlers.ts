@@ -78,6 +78,7 @@ import {
   upgradeCardToMaxTx,
 } from "./economyService";
 import { resolveAndLoadServerCardArtwork } from "./serverArtResolver";
+import { markUserForgeVisited } from "./economyProgressionService";
 import { renderJobBoardPng } from "./jobBoardRenderer";
 import {
   FRAME_RARITY_LABELS,
@@ -96,6 +97,7 @@ import {
 } from "./progressionService";
 import {
   type LeaderboardCategory,
+  type MarketListingEntry,
   type TradeOfferedItems,
   type TradeRecord,
   assertCardTransferable,
@@ -105,6 +107,7 @@ import {
   cancelMarketListingTx,
   cancelTradeTx,
   clearJobBoardSlotTx,
+  computeMarketSaleFee,
   confirmTradeTx,
   createPendingBurnTx,
   createTradeTx,
@@ -118,6 +121,7 @@ import {
   getTradeById,
   giveGiftTx,
   listCardOnMarketTx,
+  parseMarketPriceSpec,
   setCardLockTx,
   setCardTagTx,
   updateTradeOfferTx,
@@ -135,6 +139,9 @@ export const SHOP_TAB_PREFIX = "kagera_shop";
 export const RELIC_INVOKE_BUTTON_PREFIX = "kagera_relic";
 export const JOBBOARD_AUTOFILL_BUTTON_PREFIX = "kagera_jbauto";
 export const LEADERBOARD_TAB_PREFIX = "kagera_lb";
+export const MARKET_PAGE_BUTTON_PREFIX = "kagera_mktp";
+export const MARKET_BUY_BUTTON_PREFIX = "kagera_mktb";
+export const MARKET_PICK_SELECT_PREFIX = "kagera_mkts";
 
 export type ShopSectionTab = "gems" | "gem_shop" | "frames" | "glows" | "consumables" | "boosters";
 
@@ -2480,6 +2487,7 @@ export async function handleFrameCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
+  markUserForgeVisited(db, userId, now);
   if (!rawCode.trim()) {
     return {
       ephemeral: true,
@@ -2604,6 +2612,7 @@ export async function handleUseFrameCommand(
 ): Promise<DiscordCommandReply> {
   const now = options.now ?? Date.now();
   const prefix = options.prefix ?? "k!";
+  markUserForgeVisited(db, userId, now);
   let code = rawCode.trim();
   if (!code) {
     const latest = getLatestCardForUser(db, userId);
@@ -4137,52 +4146,343 @@ export function handleLeaderboardTabButton(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Player Marketplace (k!market, k!sell, k!mbuy, k!mcancel)
+// 7. Dual-Currency Offline Player Card Market (kmarket, klist/ksell, kmbuy, kmcancel)
 // ---------------------------------------------------------------------------
+
+function formatMarketPrice(entry: Pick<MarketListingEntry, "currency" | "priceGold" | "priceTickets">): string {
+  if (entry.currency === "tickets") {
+    return `${entry.priceTickets.toLocaleString()} Ticket${entry.priceTickets === 1 ? "" : "s"}`;
+  }
+  return `${entry.priceGold.toLocaleString()} Gold`;
+}
+
+function formatMarketCosmeticBadges(entry: MarketListingEntry): string {
+  const tags: string[] = [];
+  if (entry.card.cosmetics.frame && entry.card.cosmetics.frame !== "common_silver") {
+    tags.push("FRAMED");
+  }
+  if (entry.card.cosmetics.morph && entry.card.cosmetics.morph !== "default_silver") {
+    tags.push(
+      entry.card.cosmetics.morph === "pure_black"
+        ? "PURE BLACK"
+        : entry.card.cosmetics.morph === "pure_white"
+          ? "PURE WHITE"
+          : "MORPHED"
+    );
+  }
+  if ((entry.card.awakenedTier ?? 0) > 0) tags.push(`AWK ${entry.card.awakenedTier}`);
+  return tags.length > 0 ? ` · [${tags.join(" · ")}]` : "";
+}
+
+function filterAndSortMarketListings(
+  listings: MarketListingEntry[],
+  rawQuery: string
+): { filtered: MarketListingEntry[]; sortLabel: string } {
+  const tokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  let sortMode: "newest" | "price" | "effort" | "print" = "newest";
+  const textTerms: string[] = [];
+  let currencyFilter: "gold" | "tickets" | null = null;
+  let minStars: number | null = null;
+  let exactStars: number | null = null;
+  let maxPrint: number | null = null;
+  let onlyFramed = false;
+  let onlyMorphed = false;
+  let onlyAwakened = false;
+
+  for (const tok of tokens) {
+    if (tok === "mine" || tok === "my" || tok === "selling") continue;
+    if (tok === "gold" || tok === "g") {
+      currencyFilter = "gold";
+      continue;
+    }
+    if (tok === "tickets" || tok === "ticket" || tok === "t") {
+      currencyFilter = "tickets";
+      continue;
+    }
+    if (tok === "framed" || tok === "frame") {
+      onlyFramed = true;
+      continue;
+    }
+    if (tok === "morphed" || tok === "morph") {
+      onlyMorphed = true;
+      continue;
+    }
+    if (tok === "awakened" || tok === "awk") {
+      onlyAwakened = true;
+      continue;
+    }
+    const sortMatch = /^sort:(price|effort|print|newest)$/.exec(tok);
+    if (sortMatch) {
+      sortMode = sortMatch[1] as "newest" | "price" | "effort" | "print";
+      continue;
+    }
+    const sEq = /^s:([1-5])$/.exec(tok);
+    if (sEq) {
+      exactStars = Number.parseInt(sEq[1], 10);
+      continue;
+    }
+    const sMin = /^s>=([1-5])$/.exec(tok);
+    if (sMin) {
+      minStars = Number.parseInt(sMin[1], 10);
+      continue;
+    }
+    const pLt = /^p<(=)?(\d+)$/.exec(tok);
+    if (pLt) {
+      const n = Number.parseInt(pLt[2], 10);
+      maxPrint = pLt[1] ? n : n - 1;
+      continue;
+    }
+    textTerms.push(tok);
+  }
+
+  let out = listings.filter((entry) => {
+    if (currencyFilter && entry.currency !== currencyFilter) return false;
+    if (exactStars !== null && entry.card.stars !== exactStars) return false;
+    if (minStars !== null && entry.card.stars < minStars) return false;
+    if (maxPrint !== null && entry.card.printNumber > maxPrint) return false;
+    if (onlyFramed && (!entry.card.cosmetics.frame || entry.card.cosmetics.frame === "common_silver")) {
+      return false;
+    }
+    if (
+      onlyMorphed &&
+      (!entry.card.cosmetics.morph || entry.card.cosmetics.morph === "default_silver")
+    ) {
+      return false;
+    }
+    if (onlyAwakened && (entry.card.awakenedTier ?? 0) <= 0) return false;
+    if (textTerms.length > 0) {
+      const ch = getCharacterById(entry.card.characterId);
+      const hay = `${ch.name} ${ch.series} ${entry.cardCode} ${entry.id}`.toLowerCase();
+      if (!textTerms.every((term) => hay.includes(term))) return false;
+    }
+    return true;
+  });
+
+  const finalSort: "newest" | "price" | "effort" | "print" = sortMode;
+  if (finalSort === "price") {
+    out = [...out].sort((a, b) => {
+      const aVal = a.currency === "tickets" ? a.priceTickets * 1_000 : a.priceGold;
+      const bVal = b.currency === "tickets" ? b.priceTickets * 1_000 : b.priceGold;
+      return aVal - bVal;
+    });
+  } else if (finalSort === "effort") {
+    out = [...out].sort((a, b) => b.effort - a.effort);
+  } else if (finalSort === "print") {
+    out = [...out].sort((a, b) => a.card.printNumber - b.card.printNumber);
+  }
+
+  return { filtered: out, sortLabel: finalSort };
+}
 
 export function handleMarketCommand(
   db: KageraDatabase,
   userId: string,
-  rawQuery: string = ""
+  rawQuery: string = "",
+  options: { page?: number } = {}
 ): DiscordCommandReply {
-  const q = rawQuery.trim().toLowerCase();
-  const mineOnly = q === "mine" || q === "my" || q === "selling";
-  let listings = getActiveMarketListings(db, {
+  const trimmed = rawQuery.trim();
+  const qLower = trimmed.toLowerCase();
+  const mineOnly = qLower === "mine" || qLower === "my" || qLower === "selling" || qLower.startsWith("mine ");
+  const allListings = getActiveMarketListings(db, {
     sellerId: mineOnly ? userId : undefined,
-    limit: 50,
+    limit: 100,
   });
+  const { filtered } = filterAndSortMarketListings(allListings, trimmed);
 
-  if (q && !mineOnly) {
-    listings = listings.filter((entry) => {
-      const ch = getCharacterById(entry.card.characterId);
-      return (
-        ch.name.toLowerCase().includes(q) ||
-        ch.series.toLowerCase().includes(q) ||
-        entry.cardCode.toLowerCase().includes(q) ||
-        entry.id.toLowerCase().includes(q)
-      );
-    });
-  }
+  const pageSize = 8;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = Math.min(totalPages, Math.max(1, options.page ?? 1));
+  const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
 
-  const shown = listings.slice(0, 12);
   const lines =
-    shown.length === 0
-      ? [mineOnly ? "*No active listings.*" : "*No active market listings.*"]
-      : shown.map((entry) => {
+    slice.length === 0
+      ? [
+          mineOnly
+            ? "*No active listings. List a card with `klist <code> <price>g` or `klist <code> <price>t`.*"
+            : "*No matching active listings.*",
+        ]
+      : slice.map((entry) => {
           const ch = getCharacterById(entry.card.characterId);
-          return `• \`${entry.id}\` · **${ch.name}** \`[${entry.cardCode}]\` · #${entry.card.printNumber} · ${formatStars(entry.card.stars)} · ${entry.effort} Effort — **${entry.priceGold.toLocaleString()} Gold** (${formatOwner(entry.sellerId)})`;
+          const badges = formatMarketCosmeticBadges(entry);
+          return `\`[${entry.cardCode}]\` **${ch.name}** · #${entry.card.printNumber} · ${formatStars(entry.card.stars)} · ${entry.effort} Effort${badges}\n↳ **${formatMarketPrice(entry)}** · Seller ${formatOwner(entry.sellerId)} (\`${entry.id}\`)`;
         });
 
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR_PRIMARY)
     .setTitle(
       mineOnly
-        ? `Your Market Listings (${listings.length})`
-        : `Marketplace (${listings.length})`
+        ? `Your Card Market Listings (${filtered.length})`
+        : `KAGERA Card Exchange (${filtered.length} Active)`
     )
-    .setDescription(lines.join("\n"));
+    .setDescription(lines.join("\n\n"))
+    .setFooter({
+      text: `Page ${page}/${totalPages} · List: klist <code> 2500g or 15t · Fees: 5% Gold · 0% (1–19t) / 1t (20t+) · Filters: s:5 p<25 framed morphed tickets`,
+    });
 
-  return { embed };
+  const encodedQuery = encodeURIComponent(trimmed.slice(0, 32));
+  const buttons: DiscordButtonSpec[] = [];
+  if (totalPages > 1) {
+    buttons.push(
+      {
+        customId: `${MARKET_PAGE_BUTTON_PREFIX}:${userId}:${Math.max(1, page - 1)}:${encodedQuery}`,
+        label: "Prev",
+        disabled: page <= 1,
+        style: "secondary",
+      },
+      {
+        customId: `${MARKET_PAGE_BUTTON_PREFIX}:${userId}:${Math.min(totalPages, page + 1)}:${encodedQuery}`,
+        label: "Next",
+        disabled: page >= totalPages,
+        style: "secondary",
+      }
+    );
+  }
+  buttons.push(
+    {
+      customId: `${MARKET_PAGE_BUTTON_PREFIX}:${userId}:1:${encodeURIComponent(qLower === "gold" ? "" : "gold")}`,
+      label: qLower === "gold" ? "All Listings" : "Gold Only",
+      disabled: false,
+      style: qLower === "gold" ? "primary" : "secondary",
+    },
+    {
+      customId: `${MARKET_PAGE_BUTTON_PREFIX}:${userId}:1:${encodeURIComponent(qLower === "tickets" ? "" : "tickets")}`,
+      label: qLower === "tickets" ? "All Listings" : "Tickets Only",
+      disabled: false,
+      style: qLower === "tickets" ? "primary" : "secondary",
+    }
+  );
+
+  const buyable = slice.filter((entry) => entry.sellerId !== userId);
+  const selectMenu: DiscordSelectMenuSpec | undefined =
+    buyable.length > 0
+      ? {
+          customId: `${MARKET_PICK_SELECT_PREFIX}:${userId}:${page}`,
+          placeholder: "Select a card on this page to inspect & buy...",
+          options: buyable.slice(0, 8).map((entry) => {
+            const ch = getCharacterById(entry.card.characterId);
+            return {
+              label: `${ch.name.slice(0, 42)} [${entry.cardCode}] — ${formatMarketPrice(entry)}`,
+              value: entry.id,
+              description: `#${entry.card.printNumber} · ${entry.card.stars}★ · ${entry.effort} Effort`,
+            };
+          }),
+        }
+      : undefined;
+
+  return { embed, buttons, selectMenu };
+}
+
+export function handleMarketPageButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length < 4 || parts[0] !== MARKET_PAGE_BUTTON_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid market navigation button." };
+  }
+  const ownerId = parts[1];
+  const page = Number.parseInt(parts[2], 10) || 1;
+  const query = decodeURIComponent(parts.slice(3).join(":"));
+  if (ownerId !== clickerUserId) {
+    return { ok: false, ephemeralMessage: "Run `kmarket` to browse with your own controls." };
+  }
+  return { ok: true, reply: handleMarketCommand(db, ownerId, query, { page }) };
+}
+
+export function handleMarketPickSelect(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  selectedListingId: string
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length < 2 || parts[0] !== MARKET_PICK_SELECT_PREFIX) {
+    return { ok: false, ephemeralMessage: "Invalid market selection." };
+  }
+  const ownerId = parts[1];
+  if (ownerId !== clickerUserId) {
+    return { ok: false, ephemeralMessage: "Run `kmarket` to purchase from your own menu." };
+  }
+  const listing = getActiveMarketListings(db, { limit: 100 }).find(
+    (l) => l.id === selectedListingId
+  );
+  if (!listing) {
+    return { ok: false, ephemeralMessage: "That listing was already sold or cancelled." };
+  }
+  if (listing.sellerId === clickerUserId) {
+    return { ok: false, ephemeralMessage: "You cannot buy your own listing." };
+  }
+  const ch = getCharacterById(listing.card.characterId);
+  const price = listing.currency === "tickets" ? listing.priceTickets : listing.priceGold;
+  const { fee, sellerNet } = computeMarketSaleFee(listing.currency, price);
+  const feeLine =
+    fee > 0
+      ? listing.currency === "tickets"
+        ? `Market Fee: **${fee} Ticket burned** (seller nets ${sellerNet}t)`
+        : `Market Fee: **5% (${fee.toLocaleString()}g burned)** (seller nets ${sellerNet.toLocaleString()}g)`
+      : "Market Fee: **0% (exempt)**";
+
+  return {
+    ok: true,
+    reply: {
+      embed: new EmbedBuilder()
+        .setColor(EMBED_COLOR_GOLD)
+        .setTitle(`Confirm Market Purchase · ${ch.name}`)
+        .setDescription(
+          [
+            `Card: **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)}`,
+            `Series: **${ch.series}** · Effort: **${listing.effort}**${formatMarketCosmeticBadges(listing)}`,
+            `Seller: ${formatOwner(listing.sellerId)}`,
+            `Price: **${formatMarketPrice(listing)}**`,
+            feeLine,
+          ].join("\n")
+        ),
+      buttons: [
+        {
+          customId: `${MARKET_BUY_BUTTON_PREFIX}:confirm:${clickerUserId}:${listing.id}`,
+          label: `Confirm Buy (${formatMarketPrice(listing)})`,
+          disabled: false,
+          style: "success",
+        },
+        {
+          customId: `${MARKET_PAGE_BUTTON_PREFIX}:${clickerUserId}:1:`,
+          label: "Back to Market",
+          disabled: false,
+          style: "secondary",
+        },
+      ],
+    },
+  };
+}
+
+export function handleMarketBuyButton(
+  db: KageraDatabase,
+  clickerUserId: string,
+  customId: string,
+  now: number = Date.now()
+): DiscordInteractiveButtonResult {
+  const parts = customId.split(":");
+  if (parts.length !== 4 || parts[0] !== MARKET_BUY_BUTTON_PREFIX || parts[1] !== "confirm") {
+    return { ok: false, ephemeralMessage: "Invalid market purchase confirmation." };
+  }
+  const buyerId = parts[2];
+  const listingId = parts[3];
+  if (buyerId !== clickerUserId) {
+    return { ok: false, ephemeralMessage: "Run `kmarket` to buy cards under your own account." };
+  }
+  const reply = handleMarketBuyCommand(db, clickerUserId, listingId, now);
+  if (reply.ephemeral) {
+    return {
+      ok: false,
+      ephemeralMessage: reply.embed.toJSON().description ?? "Cannot complete purchase.",
+    };
+  }
+  return { ok: true, reply };
 }
 
 export function handleSellCommand(
@@ -4192,19 +4492,35 @@ export function handleSellCommand(
   rawPrice: string | number,
   now: number = Date.now()
 ): DiscordCommandReply {
-  const price = Number(rawPrice);
-  if (!rawCode.trim() || !Number.isFinite(price)) {
-    return errReply("Sell Usage", "Use `k!sell <code> <price_gold>`.");
+  const spec = parseMarketPriceSpec(rawPrice);
+  if (!rawCode.trim() || !spec) {
+    return errReply(
+      "List Card Usage",
+      "Use `klist <code> <price>g` (Gold) or `klist <code> <price>t` (Tickets).\nExamples: `klist abc 2500g` · `klist abc 15t`"
+    );
   }
   try {
-    const { listing } = listCardOnMarketTx(db, sellerId, rawCode, price, now);
+    const { listing } = listCardOnMarketTx(db, sellerId, rawCode, spec, now);
     const ch = getCharacterById(listing.card.characterId);
+    const price = listing.currency === "tickets" ? listing.priceTickets : listing.priceGold;
+    const { fee, sellerNet } = computeMarketSaleFee(listing.currency, price);
+    const feeNote =
+      fee > 0
+        ? listing.currency === "tickets"
+          ? `Whale Tax: **1 Ticket burned** · You net **${sellerNet.toLocaleString()}t** when sold.`
+          : `Market Tax: **5% (${fee.toLocaleString()}g burned)** · You net **${sellerNet.toLocaleString()}g** when sold.`
+        : `Market Tax: **0%** · You net **${sellerNet.toLocaleString()}t** when sold.`;
+
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_GOLD)
-        .setTitle("Card Listed")
+        .setTitle("Card Listed on Exchange")
         .setDescription(
-          `Listed **${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} for **${listing.priceGold.toLocaleString()} Gold** (\`${listing.id}\`).`
+          [
+            `**${ch.name}** \`[${listing.cardCode}]\` · #${listing.card.printNumber} · ${formatStars(listing.card.stars)} · **${listing.effort} Effort**`,
+            `Price: **${formatMarketPrice(listing)}** (\`${listing.id}\`)`,
+            feeNote,
+          ].join("\n")
         ),
     };
   } catch (err) {
@@ -4220,17 +4536,37 @@ export function handleMarketBuyCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   if (!listingIdOrCode.trim()) {
-    return errReply("Buy Usage", "Use `k!mbuy <listing_id | card_code>`.");
+    return errReply("Buy Usage", "Use `kmbuy <card_code | listing_id>` or select directly inside `kmarket`.");
   }
   try {
-    const { listing, state } = buyMarketListingTx(db, buyerId, listingIdOrCode, now);
+    const { listing, state, feeBurned, sellerNet } = buyMarketListingTx(
+      db,
+      buyerId,
+      listingIdOrCode,
+      now
+    );
     const ch = getCharacterById(listing.card.characterId);
+    const balLine =
+      listing.currency === "tickets"
+        ? `Remaining Tickets: **${state.inventory.tickets.toLocaleString()}**`
+        : `Remaining Gold: **${state.inventory.gold.toLocaleString()}**`;
+    const feeLine =
+      feeBurned > 0
+        ? listing.currency === "tickets"
+          ? `Fee Burned: **${feeBurned} Ticket** · Seller received **${sellerNet.toLocaleString()}t**`
+          : `Fee Burned: **${feeBurned.toLocaleString()} Gold (5%)** · Seller received **${sellerNet.toLocaleString()}g**`
+        : `Seller received **${sellerNet.toLocaleString()}t** (0% fee)`;
+
     return {
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_SUCCESS)
-        .setTitle("Market Purchase Complete")
+        .setTitle("Exchange Purchase Complete")
         .setDescription(
-          `${formatOwner(buyerId)} bought **${ch.name}** \`[${listing.cardCode}]\` from ${formatOwner(listing.sellerId)} for **${listing.priceGold.toLocaleString()} Gold**.\nGold: **${state.inventory.gold.toLocaleString()}**`
+          [
+            `${formatOwner(buyerId)} bought **${ch.name}** \`[${listing.cardCode}]\` from ${formatOwner(listing.sellerId)} for **${formatMarketPrice(listing)}**.`,
+            feeLine,
+            balLine,
+          ].join("\n")
         ),
     };
   } catch (err) {
@@ -4246,7 +4582,7 @@ export function handleMarketCancelCommand(
   now: number = Date.now()
 ): DiscordCommandReply {
   if (!listingIdOrCode.trim()) {
-    return errReply("Cancel Usage", "Use `k!mcancel <listing_id | card_code>`.");
+    return errReply("Cancel Usage", "Use `kmcancel <card_code | listing_id>`.");
   }
   try {
     const { cardCode, cancelledId } = cancelMarketListingTx(db, sellerId, listingIdOrCode, now);
@@ -4255,7 +4591,7 @@ export function handleMarketCancelCommand(
         .setColor(EMBED_COLOR_PRIMARY)
         .setTitle("Listing Cancelled")
         .setDescription(
-          `Cancelled Marketplace listing \`${cancelledId}\`. Card \`[${cardCode}]\` has been returned to your vault.`
+          `Cancelled Exchange listing \`${cancelledId}\`. Card \`[${cardCode}]\` has been returned to your vault.`
         ),
     };
   } catch (err) {
@@ -4265,28 +4601,55 @@ export function handleMarketCancelCommand(
 }
 
 // ---------------------------------------------------------------------------
-// 8. Starter Onboarding Checklist (kstart / /start)
+// 8. Collector Onboarding Checklist (kstart / /start) — Zero Ticket Inflation
 // ---------------------------------------------------------------------------
 
-export const STARTER_REWARD_GOLD = 150;
-export const STARTER_REWARD_TICKETS = 1;
+export const STARTER_REWARD_GOLD = 250;
+export const STARTER_REWARD_INK = 40;
+export const STARTER_REWARD_TICKETS = 0; // Strict Ticket Law: Tickets ONLY from Global kcrown & kvote!
 export const STARTER_REWARD_GLASS_STARS = 1;
 
 function getStarterProgress(db: KageraDatabase, userId: string, now: number) {
   const state = getFullState(db, userId, now);
   const jb = getJobBoardSummary(db, userId, now);
   const row = db
-    .prepare(`SELECT starter_claimed, grabs_count, works_count FROM users WHERE user_id = ?`)
-    .get(userId) as { starter_claimed?: number; grabs_count?: number; works_count?: number } | undefined;
+    .prepare(
+      `SELECT starter_claimed, grabs_count, works_count, forge_visited FROM users WHERE user_id = ?`
+    )
+    .get(userId) as
+    | { starter_claimed?: number; grabs_count?: number; works_count?: number; forge_visited?: number }
+    | undefined;
+  const wishRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM user_wishlists WHERE user_id = ?`)
+    .get(userId) as { cnt?: number } | undefined;
 
   const grabsCount = row?.grabs_count ?? 0;
   const worksCount = row?.works_count ?? 0;
   const hasCard = state.cards.length > 0 || grabsCount > 0;
-  const hasJobBoardWorker = jb.assignedCount > 0 || worksCount > 0;
-  const hasWorked = worksCount > 0;
+  const hasWishlist = (wishRow?.cnt ?? 0) > 0;
+  const hasWorked = (jb.assignedCount > 0 && worksCount > 0) || worksCount > 0;
+  const hasCraftedOrInspected =
+    (row?.forge_visited ?? 0) === 1 ||
+    state.cards.some(
+      (c) =>
+        (c.cosmetics.frame && c.cosmetics.frame !== "common_silver") ||
+        (c.cosmetics.morph && c.cosmetics.morph !== "default_silver")
+    );
   const claimed = (row?.starter_claimed ?? 0) === 1;
-  const completedCount = (hasCard ? 1 : 0) + (hasJobBoardWorker ? 1 : 0) + (hasWorked ? 1 : 0);
-  return { hasCard, hasJobBoardWorker, hasWorked, claimed, completedCount, readyToClaim: completedCount === 3 && !claimed };
+  const completedCount =
+    (hasCard ? 1 : 0) +
+    (hasWishlist ? 1 : 0) +
+    (hasWorked ? 1 : 0) +
+    (hasCraftedOrInspected ? 1 : 0);
+  return {
+    hasCard,
+    hasWishlist,
+    hasWorked,
+    hasCraftedOrInspected,
+    claimed,
+    completedCount,
+    readyToClaim: completedCount === 4 && !claimed,
+  };
 }
 
 export function handleStartCommand(
@@ -4298,20 +4661,21 @@ export function handleStartCommand(
   const prefix = options.prefix ?? "k";
   const prog = getStarterProgress(db, userId, now);
 
-  const check = (done: boolean) => (done ? "✅" : "⬜");
+  const check = (done: boolean) => (done ? "`[✓]`" : "`[ ]`");
   const lines = [
-    `${check(prog.hasCard)} **1. Claim your first card** — \`${prefix}d\` then click \`1\`, \`2\`, or \`3\``,
-    `${check(prog.hasJobBoardWorker)} **2. Fill your Job Board** — \`${prefix}jb auto\``,
-    `${check(prog.hasWorked)} **3. Run your first shift** — \`${prefix}work\``,
+    `${check(prog.hasCard)} **1. Drop & Claim a Card** — \`${prefix}d\` then click \`1\`, \`2\`, or \`3\``,
+    `${check(prog.hasWishlist)} **2. Wishlist a Favorite Character** — \`${prefix}wa gojo\``,
+    `${check(prog.hasWorked)} **3. Assign Job Board & Run a Shift** — \`${prefix}jb auto\` then \`${prefix}work\``,
+    `${check(prog.hasCraftedOrInspected)} **4. Open Card Forge or Preview a Frame** — \`${prefix}forge\` or \`${prefix}frame\``,
     "",
     prog.claimed
-      ? "Starter Reward: **Claimed** ✓"
-      : `Reward: **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_TICKETS} Ticket** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**`,
+      ? "Starter Craft Kit: **Claimed**"
+      : `Reward: **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_INK} Ink Essence** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**`,
   ];
 
   const embed = new EmbedBuilder()
     .setColor(prog.claimed ? EMBED_COLOR_SUCCESS : prog.readyToClaim ? EMBED_COLOR_GOLD : EMBED_COLOR_PRIMARY)
-    .setTitle(`Starter Guide (${prog.completedCount}/3)`)
+    .setTitle(`Collector Starter Guide (${prog.completedCount}/4)`)
     .setDescription(lines.join("\n"));
 
   const buttons: DiscordButtonSpec[] | undefined = prog.claimed
@@ -4319,7 +4683,9 @@ export function handleStartCommand(
     : [
         {
           customId: `${STARTER_CLAIM_BUTTON_PREFIX}:claim:${userId}`,
-          label: prog.readyToClaim ? "Claim Starter Reward" : `Complete All 3 Steps (${prog.completedCount}/3)`,
+          label: prog.readyToClaim
+            ? "Claim Starter Craft Kit"
+            : `Complete All 4 Steps (${prog.completedCount}/4)`,
           disabled: !prog.readyToClaim,
           style: prog.readyToClaim ? "success" : "secondary",
         },
@@ -4340,26 +4706,26 @@ export function handleStarterClaimButton(
   }
   const ownerId = parts[2];
   if (ownerId !== clickerUserId) {
-    return { ok: false, ephemeralMessage: "Run `kstart` to claim your own Starter Reward." };
+    return { ok: false, ephemeralMessage: "Run `kstart` to claim your own Starter Craft Kit." };
   }
 
   const tx = db.transaction(() => {
     ensureUserExists(db, ownerId, now);
     const prog = getStarterProgress(db, ownerId, now);
     if (prog.claimed) {
-      throw new EconomyError(400, "You have already claimed your Starter Reward.");
+      throw new EconomyError(400, "You have already claimed your Starter Craft Kit.");
     }
     if (!prog.readyToClaim) {
-      throw new EconomyError(400, `Complete all 3 starter steps first (${prog.completedCount}/3 done).`);
+      throw new EconomyError(400, `Complete all 4 collector steps first (${prog.completedCount}/4 done).`);
     }
     const upd = db
       .prepare(`UPDATE users SET starter_claimed = 1 WHERE user_id = ? AND starter_claimed = 0`)
       .run(ownerId);
     if (upd.changes !== 1) {
-      throw new EconomyError(400, "You have already claimed your Starter Reward.");
+      throw new EconomyError(400, "You have already claimed your Starter Craft Kit.");
     }
     addItemQty(db, ownerId, "gold", STARTER_REWARD_GOLD);
-    addItemQty(db, ownerId, "tickets", STARTER_REWARD_TICKETS);
+    addItemQty(db, ownerId, "ink_essence", STARTER_REWARD_INK);
     addItemQty(db, ownerId, "glass_star_entity", STARTER_REWARD_GLASS_STARS);
   });
 
@@ -4370,9 +4736,9 @@ export function handleStarterClaimButton(
       reply: {
         embed: new EmbedBuilder()
           .setColor(EMBED_COLOR_SUCCESS)
-          .setTitle("Starter Reward Claimed")
+          .setTitle("Starter Craft Kit Claimed")
           .setDescription(
-            `${formatOwner(ownerId)} received **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_TICKETS} Ticket** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**.\nNext: try \`kmorph <code>\` or \`kdaily\`!`
+            `${formatOwner(ownerId)} received **+${STARTER_REWARD_GOLD} Gold** · **+${STARTER_REWARD_INK} Ink Essence** · **+${STARTER_REWARD_GLASS_STARS} Glass Star Entity**.\nNext: craft your favorite card in \`kforge\` or browse \`kmarket\`.`
           ),
       },
     };

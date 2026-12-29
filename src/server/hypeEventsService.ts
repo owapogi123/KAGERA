@@ -9,6 +9,11 @@ import { OG_CODE_THRESHOLD, generateUniqueCardCode } from "../web/engine/codes";
 import type { OwnedCard } from "../web/engine/gacha";
 import { DEFAULT_ART_FINISH } from "../web/engine/painterlyPost";
 import { grantUserTitleInternal } from "./codexProfileService";
+import {
+  SEASON_XP_SOURCES,
+  awardSeasonPassXpTx,
+  recordClanWarPointsTx,
+} from "./economyProgressionService";
 import type { KageraDatabase } from "./db";
 import {
   EconomyError,
@@ -26,18 +31,20 @@ import {
 } from "./gameplayService";
 
 // ===========================================================================
-// 1. THE CURSED CROWN (kcrown / /crown) — SERVER-WIDE KING-OF-THE-HILL
+// 1. THE CURSED CROWN (kcrown / /crown) — GLOBAL KING-OF-THE-HILL ARTIFACT
 // ===========================================================================
 
+export const GLOBAL_CROWN_ID = "global";
 export const CROWN_REIGN_DURATION_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const CROWN_WINNER_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24h anti-monopoly cooldown after winning jackpot
 export const CROWN_OVERTIME_MIN_MS = 30 * 60 * 1000; // 30-min revenge window if stolen near the end
 export const CROWN_ATTACKER_COOLDOWN_MS = 5 * 60 * 1000; // 5-min per challenger
 export const CROWN_DEFENDER_BREATHER_MS = 90 * 1000; // 90s immunity right after a defense/steal
 export const CROWN_DEFENSE_BOUNTY_GOLD = 150;
 export const CROWN_GOLD_BONUS_PCT = 25; // +25% bonus Gold on Daily, Work, Minigame!
 export const CROWN_FIVE_STAR_LUCK_MULT = 2; // 2× 5★ Natural Mint Drop Luck!
-export const CROWN_JACKPOT_GOLD = 5_000;
-export const CROWN_JACKPOT_TICKETS = 5;
+export const CROWN_JACKPOT_GOLD = 1_000;
+export const CROWN_JACKPOT_TICKETS = 10;
 export const CROWN_JACKPOT_GLASS_STARS = 3;
 export const CROWN_CHAMPION_TITLE = "Cursed Sovereign";
 
@@ -106,21 +113,22 @@ export function isActiveCursedCrownHolder(
 
 export function getGuildCursedCrown(
   db: KageraDatabase,
-  guildId: string,
+  _guildId: string = GLOBAL_CROWN_ID,
   now: number = Date.now()
 ): CursedCrownState {
-  // Auto-settle if this guild's reign already expired
+  // Global 1-Crown-Total architecture across all servers (prevents private-server farming!)
+  const scopeId = GLOBAL_CROWN_ID;
   const existing = db
     .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-    .get(guildId) as RawCrownRow | undefined;
+    .get(scopeId) as RawCrownRow | undefined;
   if (existing?.holder_id && existing.ends_at > 0 && existing.ends_at <= now) {
     settleExpiredCursedCrownsTx(db, now);
     const refreshed = db
       .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-      .get(guildId) as RawCrownRow | undefined;
-    return mapCrownRow(guildId, refreshed);
+      .get(scopeId) as RawCrownRow | undefined;
+    return mapCrownRow(scopeId, refreshed);
   }
-  return mapCrownRow(guildId, existing);
+  return mapCrownRow(scopeId, existing);
 }
 
 export interface SettledCrownReport {
@@ -229,6 +237,7 @@ export function claimOrStealCursedCrownTx(
 ): CrownChallengeOutcome {
   const now = options.now ?? Date.now();
   const randomFn = options.randomFn ?? Math.random;
+  const scopeId = GLOBAL_CROWN_ID;
 
   // Settle if previous 24h reign just finished
   settleExpiredCursedCrownsTx(db, now);
@@ -246,11 +255,27 @@ export function claimOrStealCursedCrownTx(
 
     const row = db
       .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-      .get(options.guildId) as RawCrownRow | undefined;
+      .get(scopeId) as RawCrownRow | undefined;
 
-    const current = mapCrownRow(options.guildId, row);
+    const current = mapCrownRow(scopeId, row);
 
-    // Case 1: Crown is unclaimed -> claim immediately and ignite the 24-hour reign!
+    // 24h Anti-Monopoly Winner Cooldown: recent 10-Ticket Sovereign sits out 1 reign cycle!
+    if (
+      current.lastWinnerId === options.challengerId &&
+      current.lastWonAt &&
+      now - current.lastWonAt < CROWN_WINNER_COOLDOWN_MS
+    ) {
+      const remMs = CROWN_WINNER_COOLDOWN_MS - (now - current.lastWonAt);
+      const hrs = Math.floor(remMs / 3_600_000);
+      const mins = Math.ceil((remMs % 3_600_000) / 60_000);
+      const waitFmt = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+      throw new EconomyError(
+        429,
+        `You recently cashed out the Global Crown jackpot! Winner cooldown active for **${waitFmt}** so fresh challengers can contest the throne.`
+      );
+    }
+
+    // Case 1: Crown is unclaimed -> claim immediately and ignite the 24-hour global reign!
     if (!current.holderId) {
       const endsAt = now + CROWN_REIGN_DURATION_MS;
       db.prepare(
@@ -266,14 +291,16 @@ export function claimOrStealCursedCrownTx(
           steals_count = 0,
           defenses_count = 0,
           updated_at = excluded.updated_at`
-      ).run(options.guildId, options.challengerId, options.channelId ?? null, now, endsAt, now);
+      ).run(scopeId, options.challengerId, options.channelId ?? null, now, endsAt, now);
 
       const updated = db
         .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-        .get(options.guildId) as RawCrownRow;
+        .get(scopeId) as RawCrownRow;
+      awardSeasonPassXpTx(db, options.challengerId, SEASON_XP_SOURCES.crown, now);
+      recordClanWarPointsTx(db, options.challengerId, "crown", 100, now);
       return {
         kind: "claimed_empty" as const,
-        crown: mapCrownRow(options.guildId, updated),
+        crown: mapCrownRow(scopeId, updated),
         challengerId: options.challengerId,
         previousHolderId: null,
       };
@@ -282,7 +309,7 @@ export function claimOrStealCursedCrownTx(
     if (current.holderId === options.challengerId) {
       throw new EconomyError(
         409,
-        "You already wear the **Cursed Crown**! Defend your throne until the timer hits zero to claim the jackpot."
+        "You already wear the **Global Cursed Crown**! Defend your throne until the timer hits zero to claim the jackpot."
       );
     }
 
@@ -306,7 +333,7 @@ export function claimOrStealCursedCrownTx(
         `SELECT last_attempt_at FROM crown_challenge_cooldowns
          WHERE guild_id = ? AND challenger_id = ?`
       )
-      .get(options.guildId, options.challengerId) as { last_attempt_at: number } | undefined;
+      .get(scopeId, options.challengerId) as { last_attempt_at: number } | undefined;
 
     if (cdRow && now - cdRow.last_attempt_at < CROWN_ATTACKER_COOLDOWN_MS) {
       const remSec = Math.ceil((CROWN_ATTACKER_COOLDOWN_MS - (now - cdRow.last_attempt_at)) / 1000);
@@ -323,7 +350,7 @@ export function claimOrStealCursedCrownTx(
       `INSERT INTO crown_challenge_cooldowns (guild_id, challenger_id, last_attempt_at)
        VALUES (?, ?, ?)
        ON CONFLICT(guild_id, challenger_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at`
-    ).run(options.guildId, options.challengerId, now);
+    ).run(scopeId, options.challengerId, now);
 
     const holderId = current.holderId;
     const holderCards = draftCrownSquadSafe(db, holderId, now);
@@ -365,15 +392,17 @@ export function claimOrStealCursedCrownTx(
         nextEndsAt,
         now,
         now,
-        options.guildId
+        scopeId
       );
 
       const updated = db
         .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-        .get(options.guildId) as RawCrownRow;
+        .get(scopeId) as RawCrownRow;
+      awardSeasonPassXpTx(db, options.challengerId, SEASON_XP_SOURCES.crown, now);
+      recordClanWarPointsTx(db, options.challengerId, "crown", 100, now);
       return {
         kind: "stolen" as const,
-        crown: mapCrownRow(options.guildId, updated),
+        crown: mapCrownRow(scopeId, updated),
         challengerId: options.challengerId,
         previousHolderId: holderId,
         recap,
@@ -390,14 +419,16 @@ export function claimOrStealCursedCrownTx(
            defenses_count = defenses_count + 1,
            updated_at = ?
        WHERE guild_id = ?`
-    ).run(now, now, options.guildId);
+    ).run(now, now, scopeId);
 
     const updated = db
       .prepare(`SELECT * FROM guild_cursed_crown WHERE guild_id = ?`)
-      .get(options.guildId) as RawCrownRow;
+      .get(scopeId) as RawCrownRow;
+    awardSeasonPassXpTx(db, holderId, SEASON_XP_SOURCES.crown, now);
+    recordClanWarPointsTx(db, holderId, "crown", 100, now);
     return {
       kind: "defended" as const,
-      crown: mapCrownRow(options.guildId, updated),
+      crown: mapCrownRow(scopeId, updated),
       challengerId: options.challengerId,
       previousHolderId: holderId,
       recap,
@@ -1128,6 +1159,8 @@ export function awakenCardTx(
          SET is_awakened = 1, awakened_tier = ?, awakened_title = ?, awakened_at = ?
          WHERE code = ? AND owner_id = ?`
       ).run(targetSpec.tier, title, now, check.card.code, userId);
+      awardSeasonPassXpTx(db, userId, SEASON_XP_SOURCES.craft, now);
+      recordClanWarPointsTx(db, userId, "craft", 60, now);
     }
 
     const updatedLookup = getCardByCode(db, check.card.code)!;

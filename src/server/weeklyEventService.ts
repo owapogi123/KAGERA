@@ -35,17 +35,20 @@ export type WeeklyEventCategory = "drops" | "duels";
 export interface WeeklyPrizeTier {
   rank: 1 | 2 | 3;
   gold: number;
+  inkEssence: number;
   tickets: number;
   glassStars: number;
   titleDrops: string | null;
   titleDuels: string | null;
 }
 
+// Strict Ticket Economy Law: 0 Tickets in Weekly Leaderboards (Cosmetics & Effort Materials instead!)
 export const WEEKLY_PRIZE_TIERS: readonly WeeklyPrizeTier[] = [
   {
     rank: 1,
     gold: 1500,
-    tickets: 3,
+    inkEssence: 120,
+    tickets: 0,
     glassStars: 3,
     titleDrops: "Drop Sovereign",
     titleDuels: "Duel Champion",
@@ -53,16 +56,18 @@ export const WEEKLY_PRIZE_TIERS: readonly WeeklyPrizeTier[] = [
   {
     rank: 2,
     gold: 750,
-    tickets: 2,
-    glassStars: 1,
+    inkEssence: 65,
+    tickets: 0,
+    glassStars: 2,
     titleDrops: null,
     titleDuels: null,
   },
   {
     rank: 3,
     gold: 400,
-    tickets: 1,
-    glassStars: 0,
+    inkEssence: 35,
+    tickets: 0,
+    glassStars: 1,
     titleDrops: null,
     titleDuels: null,
   },
@@ -266,6 +271,7 @@ export function settleCompletedWeeksTx(
 
           ensureEventUserExists(db, row.user_id, now);
           if (tier.gold > 0) addEventItemQty(db, row.user_id, "gold", tier.gold);
+          if (tier.inkEssence > 0) addEventItemQty(db, row.user_id, "ink_essence", tier.inkEssence);
           if (tier.tickets > 0) addEventItemQty(db, row.user_id, "tickets", tier.tickets);
           if (tier.glassStars > 0) {
             addEventItemQty(db, row.user_id, "glass_star_entity", tier.glassStars);

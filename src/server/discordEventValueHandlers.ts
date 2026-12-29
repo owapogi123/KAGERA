@@ -445,9 +445,9 @@ function buildWeeklyEventReply(
     lines.push(
       "",
       "**Prizes**",
-      `🥇 **1st** — ${p1.gold.toLocaleString()} Gold · ${p1.tickets} Tickets · ${p1.glassStars} Glass Stars · *${p1.titleDrops}*`,
-      `🥈 **2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.tickets} Tickets · ${p2.glassStars} Glass Star`,
-      `🥉 **3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.tickets} Ticket`
+      `**1st** — ${p1.gold.toLocaleString()} Gold · ${p1.inkEssence} Ink · ${p1.glassStars} Glass Stars · *${p1.titleDrops}*`,
+      `**2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.inkEssence} Ink · ${p2.glassStars} Glass Stars`,
+      `**3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.inkEssence} Ink · ${p3.glassStars} Glass Star`
     );
     const dropUnit = snap.userDrops === 1 ? "drop" : "drops";
     footerRank =
@@ -467,9 +467,9 @@ function buildWeeklyEventReply(
     lines.push(
       "",
       "**Prizes**",
-      `🥇 **1st** — ${p1.gold.toLocaleString()} Gold · ${p1.tickets} Tickets · ${p1.glassStars} Glass Stars · *${p1.titleDuels}*`,
-      `🥈 **2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.tickets} Tickets · ${p2.glassStars} Glass Star`,
-      `🥉 **3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.tickets} Ticket`
+      `**1st** — ${p1.gold.toLocaleString()} Gold · ${p1.inkEssence} Ink · ${p1.glassStars} Glass Stars · *${p1.titleDuels}*`,
+      `**2nd** — ${p2.gold.toLocaleString()} Gold · ${p2.inkEssence} Ink · ${p2.glassStars} Glass Stars`,
+      `**3rd** — ${p3.gold.toLocaleString()} Gold · ${p3.inkEssence} Ink · ${p3.glassStars} Glass Star`
     );
     const winUnit = snap.userDuelWins === 1 ? "win" : "wins";
     footerRank =

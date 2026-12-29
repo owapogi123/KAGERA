@@ -986,7 +986,7 @@ async function buildRaidBoardReply(
     .setDescription(desc)
     .setImage(`attachment://${filename}`)
     .setFooter({
-      text: "15m strike cooldown · Uses your 5-card Job Board squad · Defeat to share Gold, Ink, Tickets & Mythic Frames!",
+      text: "15m strike cooldown · Uses your 5-card Job Board squad · Defeat to share Gold, Ink, Dust & Mythic Frames",
     });
 
   const safeGuild = guildId || "global";
@@ -1078,7 +1078,7 @@ export async function handleRaidCommand(
           .setDescription(
             [
               `${formatMention(userId)} claimed spoils from defeating **${spoils.bossName}** (**${Math.round(spoils.sharePct)}%** server damage share):`,
-              `• **+${spoils.gold} Gold** · **+${spoils.inkEssence} Ink Essence**${spoils.tickets > 0 ? ` · **+${spoils.tickets} Drop Ticket**` : ""}${frameLine}`,
+              `• **+${spoils.gold} Gold** · **+${spoils.inkEssence} Ink Essence** · **+${spoils.dust} Star Dust**${frameLine}`,
             ].join("\n")
           ),
       };
@@ -1147,7 +1147,7 @@ export async function handleRaidActionButton(
         : "";
       return {
         ok: false, // Send crisp celebratory ephemeral confirmation so the main Raid Poster stays visible for all other raiders to claim too!
-        ephemeralMessage: `✦ **Raid Spoils Claimed (Rank #${spoils.rank} · ${Math.round(spoils.sharePct)}% DMG):** +${spoils.gold} Gold · +${spoils.inkEssence} Ink Essence${spoils.tickets > 0 ? ` · +${spoils.tickets} Drop Ticket` : ""}${frameNote}`,
+        ephemeralMessage: `**Raid Spoils Claimed (Rank #${spoils.rank} · ${Math.round(spoils.sharePct)}% DMG):** +${spoils.gold} Gold · +${spoils.inkEssence} Ink Essence · +${spoils.dust} Star Dust${frameNote}`,
       };
     }
 

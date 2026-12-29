@@ -190,7 +190,10 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       id TEXT PRIMARY KEY,
       card_code TEXT NOT NULL,
       seller_id TEXT NOT NULL,
-      price_gold INTEGER NOT NULL CHECK (price_gold >= 1),
+      currency TEXT NOT NULL DEFAULT 'gold' CHECK (currency IN ('gold', 'tickets')),
+      price_gold INTEGER NOT NULL DEFAULT 0 CHECK (price_gold >= 0),
+      price_tickets INTEGER NOT NULL DEFAULT 0 CHECK (price_tickets >= 0),
+      fee_burned INTEGER NOT NULL DEFAULT 0 CHECK (fee_burned >= 0),
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sold', 'cancelled')),
       buyer_id TEXT,
       created_at INTEGER NOT NULL,
@@ -723,6 +726,44 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
     db.exec(`ALTER TABLE guild_settings ADD COLUMN backup_channel_id TEXT`);
   }
 
+  if (!userCols.has("forge_visited")) {
+    db.exec(`ALTER TABLE users ADD COLUMN forge_visited INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  // Safe migration for existing market_listings tables created before dual-currency Gold/Tickets support
+  const marketCols = new Set(
+    (db.prepare(`PRAGMA table_info(market_listings)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!marketCols.has("currency")) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE market_listings_v2 (
+        id TEXT PRIMARY KEY,
+        card_code TEXT NOT NULL,
+        seller_id TEXT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'gold' CHECK (currency IN ('gold', 'tickets')),
+        price_gold INTEGER NOT NULL DEFAULT 0 CHECK (price_gold >= 0),
+        price_tickets INTEGER NOT NULL DEFAULT 0 CHECK (price_tickets >= 0),
+        fee_burned INTEGER NOT NULL DEFAULT 0 CHECK (fee_burned >= 0),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sold', 'cancelled')),
+        buyer_id TEXT,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        FOREIGN KEY (card_code) REFERENCES cards(code) ON DELETE CASCADE,
+        FOREIGN KEY (seller_id) REFERENCES users(user_id) ON DELETE CASCADE
+      );
+      INSERT INTO market_listings_v2 (id, card_code, seller_id, currency, price_gold, price_tickets, fee_burned, status, buyer_id, created_at, resolved_at)
+      SELECT id, card_code, seller_id, 'gold', price_gold, 0, 0, status, buyer_id, created_at, resolved_at FROM market_listings;
+      DROP TABLE market_listings;
+      ALTER TABLE market_listings_v2 RENAME TO market_listings;
+      CREATE INDEX IF NOT EXISTS idx_market_status ON market_listings(status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_market_card ON market_listings(card_code, status);
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+
   const telemetryCols = new Set(
     (db.prepare(`PRAGMA table_info(member_telemetry)`).all() as { name: string }[]).map((c) => c.name)
   );
@@ -1008,6 +1049,68 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       PRIMARY KEY (guild_id, joined_user_id)
     );
     CREATE INDEX IF NOT EXISTS idx_guild_invite_joins_inviter ON guild_invite_joins(guild_id, inviter_user_id, joined_at DESC);
+
+    -- 30-Tier Collector Season Pass (kpass / /pass) — Zero Ticket Inflation (Cosmetics & Effort Fuel)
+    CREATE TABLE IF NOT EXISTS season_pass_progress (
+      season_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (season_key, user_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_season_pass_rank ON season_pass_progress(season_key, xp DESC, updated_at ASC);
+
+    CREATE TABLE IF NOT EXISTS season_pass_claims (
+      season_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      tier INTEGER NOT NULL CHECK (tier >= 1 AND tier <= 30),
+      claimed_at INTEGER NOT NULL,
+      PRIMARY KEY (season_key, user_id, tier),
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    -- Effort-Driven Weekly Clan Wars (kclan war) — Zero Ticket Inflation
+    CREATE TABLE IF NOT EXISTS clan_war_scores (
+      week_key TEXT NOT NULL,
+      clan_id TEXT NOT NULL,
+      effort_pts INTEGER NOT NULL DEFAULT 0 CHECK (effort_pts >= 0),
+      drop_pts INTEGER NOT NULL DEFAULT 0 CHECK (drop_pts >= 0),
+      craft_pts INTEGER NOT NULL DEFAULT 0 CHECK (craft_pts >= 0),
+      battle_pts INTEGER NOT NULL DEFAULT 0 CHECK (battle_pts >= 0),
+      crown_pts INTEGER NOT NULL DEFAULT 0 CHECK (crown_pts >= 0),
+      total_pts INTEGER NOT NULL DEFAULT 0 CHECK (total_pts >= 0),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (week_key, clan_id),
+      FOREIGN KEY (clan_id) REFERENCES clans(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_clan_war_rank ON clan_war_scores(week_key, total_pts DESC, updated_at ASC);
+
+    CREATE TABLE IF NOT EXISTS clan_war_member_contrib (
+      week_key TEXT NOT NULL,
+      clan_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      pts INTEGER NOT NULL DEFAULT 0 CHECK (pts >= 0),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (week_key, clan_id, user_id),
+      FOREIGN KEY (clan_id) REFERENCES clans(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS clan_war_settlements (
+      week_key TEXT NOT NULL,
+      rank INTEGER NOT NULL CHECK (rank >= 1 AND rank <= 3),
+      clan_id TEXT NOT NULL,
+      clan_tag TEXT NOT NULL,
+      clan_name TEXT NOT NULL,
+      total_pts INTEGER NOT NULL DEFAULT 0,
+      gold_treasury INTEGER NOT NULL DEFAULT 0,
+      ink_per_member INTEGER NOT NULL DEFAULT 0,
+      glass_stars_per_member INTEGER NOT NULL DEFAULT 0,
+      members_awarded INTEGER NOT NULL DEFAULT 0,
+      settled_at INTEGER NOT NULL,
+      PRIMARY KEY (week_key, rank)
+    );
   `);
 
   // Backfill any historical completed Marketplace & Auction sales into card_sale_history (idempotent)

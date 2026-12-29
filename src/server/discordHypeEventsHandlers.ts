@@ -29,6 +29,7 @@ import {
   CROWN_JACKPOT_GLASS_STARS,
   CROWN_JACKPOT_GOLD,
   CROWN_JACKPOT_TICKETS,
+  GLOBAL_CROWN_ID,
   type ResolvedSurgeResult,
   SURGE_DROP_THRESHOLD,
   type SettledCrownReport,
@@ -127,15 +128,8 @@ async function buildCrownViewReply(
   db: KageraDatabase,
   options: CrownHandlerOptions & { headlineBanner?: string | null }
 ): Promise<DiscordCommandReply> {
-  if (!options.guildId) {
-    return errReply(
-      "Server-Only Artifact",
-      "The **Cursed Crown** can only be contested inside a Discord server!"
-    );
-  }
-
   const now = options.now ?? Date.now();
-  const crown = getGuildCursedCrown(db, options.guildId, now);
+  const crown = getGuildCursedCrown(db, GLOBAL_CROWN_ID, now);
   const isHeld = Boolean(crown.holderId && crown.endsAt > now);
 
   let holderDisplayName: string | null = null;
@@ -172,7 +166,7 @@ async function buildCrownViewReply(
 
   const pngBuffer = await renderCursedCrownCardPng({
     crown,
-    guildName: options.guildName ?? "KAGERA SERVER",
+    guildName: "GLOBAL THRONE",
     holderDisplayName,
     holderAvatarUrl,
     lastWinnerDisplayName,
@@ -188,9 +182,9 @@ async function buildCrownViewReply(
     lines.push(options.headlineBanner);
   }
   if (isHeld && crown.holderId) {
-    lines.push(`Sovereign: ${formatMention(crown.holderId)} · Ends <t:${endsUnix}:R>`);
+    lines.push(`Global Sovereign: ${formatMention(crown.holderId)} · Ends <t:${endsUnix}:R>`);
   } else {
-    lines.push(`Throne vacant · Reign #${crown.reignNumber}`);
+    lines.push(`Global Throne vacant · Reign #${crown.reignNumber} · Jackpot: ${CROWN_JACKPOT_TICKETS} Tickets + ${CROWN_JACKPOT_GOLD.toLocaleString()}g`);
   }
 
   const embed = new EmbedBuilder()
@@ -200,13 +194,13 @@ async function buildCrownViewReply(
 
   const buttons: DiscordButtonSpec[] = [
     {
-      customId: `${CROWN_BUTTON_PREFIX}:steal:${options.guildId}`,
+      customId: `${CROWN_BUTTON_PREFIX}:steal:${GLOBAL_CROWN_ID}`,
       label: isHeld ? "Steal Crown" : "Claim Throne",
       disabled: false,
       style: isHeld ? "danger" : "success",
     },
     {
-      customId: `${CROWN_BUTTON_PREFIX}:refresh:${options.guildId}`,
+      customId: `${CROWN_BUTTON_PREFIX}:refresh:${GLOBAL_CROWN_ID}`,
       label: "Refresh",
       disabled: false,
       style: "secondary",

@@ -140,10 +140,15 @@ import {
   JOBBOARD_AUTOFILL_BUTTON_PREFIX,
   LEADERBOARD_TAB_PREFIX,
   LOOKUP_SELECT_PREFIX,
+  MARKET_BUY_BUTTON_PREFIX,
+  MARKET_PAGE_BUTTON_PREFIX,
+  MARKET_PICK_SELECT_PREFIX,
   MINIGAME_BUTTON_PREFIX,
   MULTIBURN_BUTTON_PREFIX,
   MYSTIC_DYE_BUTTON_PREFIX,
+  PASS_ACTION_BUTTON_PREFIX,
   PRIVACY_BUTTON_PREFIX,
+  FORGE_ACTION_BUTTON_PREFIX,
   RAID_ACTION_BUTTON_PREFIX,
   RELIC_INVOKE_BUTTON_PREFIX,
   REMINDER_BUTTON_PREFIX,
@@ -189,7 +194,14 @@ import {
   handleBountyCommand,
   handleCrownActionButton,
   handleCrownCommand,
+  handleForgeActionButton,
+  handleForgeCommand,
   handleLegacyCommand,
+  handleMarketBuyButton,
+  handleMarketPageButton,
+  handleMarketPickSelect,
+  handleSeasonPassButton,
+  handleSeasonPassCommand,
   handleSignCommand,
   handleWantedCommand,
   handleBlackMarketButton,
@@ -843,6 +855,28 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       return;
     }
 
+    if (interaction.customId.startsWith(`${MARKET_PICK_SELECT_PREFIX}:`)) {
+      const selectedListingId = interaction.values[0] ?? "";
+      const result = handleMarketPickSelect(
+        db,
+        interaction.user.id,
+        interaction.customId,
+        selectedListingId
+      );
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to inspect that listing.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(`${USEFRAME_SELECT_PREFIX}:`)) {
       const selectedInstanceId = interaction.values[0] ?? "";
       await interaction.deferUpdate();
@@ -1000,6 +1034,73 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       await interaction.reply({
         content: "You're clicking too fast. Wait a few seconds and try again.",
         flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${FORGE_ACTION_BUTTON_PREFIX}:`)) {
+      await interaction.deferUpdate();
+      const result = await handleForgeActionButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.followUp({
+          content: result.ephemeralMessage ?? "Unable to update Card Forge.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.editReply({
+        embeds: [result.reply.embed],
+        files: result.reply.attachment ? [toDiscordAttachment(result.reply.attachment)] : [],
+        attachments: [],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${PASS_ACTION_BUTTON_PREFIX}:`)) {
+      const result = handleSeasonPassButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to update Season Pass.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${MARKET_PAGE_BUTTON_PREFIX}:`)) {
+      const result = handleMarketPageButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to paginate market.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
+      });
+      return;
+    }
+
+    if (interaction.customId.startsWith(`${MARKET_BUY_BUTTON_PREFIX}:`)) {
+      const result = handleMarketBuyButton(db, interaction.user.id, interaction.customId);
+      if (!result.ok || !result.reply) {
+        await interaction.reply({
+          content: result.ephemeralMessage ?? "Unable to complete purchase.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        embeds: [result.reply.embed],
+        components: buildReplyComponents(result.reply),
       });
       return;
     }
@@ -2720,6 +2821,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
     }
     await interaction.reply({
       embeds: [reply.embed],
+      components: buildReplyComponents(reply),
       flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
@@ -2727,7 +2829,7 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
 
   if (cmd === "sell") {
     const code = interaction.options.getString("code", true);
-    const price = interaction.options.getInteger("price", true);
+    const price = interaction.options.getString("price", true);
     const reply = handleSellCommand(db, userId, code, price);
     await interaction.reply({
       embeds: [reply.embed],
@@ -3305,6 +3407,28 @@ async function handleInteraction(interaction: Interaction): Promise<void> {
       embeds: [reply.embed],
       files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
       components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "forge") {
+    const code = interaction.options.getString("code") ?? "";
+    await interaction.deferReply();
+    const reply = await handleForgeCommand(db, userId, code);
+    await interaction.editReply({
+      embeds: [reply.embed],
+      files: reply.attachment ? [toDiscordAttachment(reply.attachment)] : [],
+      components: buildReplyComponents(reply),
+    });
+    return;
+  }
+
+  if (cmd === "pass") {
+    const reply = handleSeasonPassCommand(db, userId);
+    await interaction.reply({
+      embeds: [reply.embed],
+      components: buildReplyComponents(reply),
+      flags: reply.ephemeral ? MessageFlags.Ephemeral : undefined,
     });
     return;
   }

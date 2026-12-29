@@ -315,12 +315,14 @@ test("Player Marketplace lists, blocks self-buy, transfers atomically on buy, an
   assert.throws(() => burnCardsTx(db, seller, [card1], now), /Marketplace/i);
   assert.throws(() => buyMarketListingTx(db, seller, listing.id, now), /own/i);
 
-  // Buyer purchases listing atomically
+  // Buyer purchases listing atomically (5% Gold tax burned: floor(350 * 0.05) = 17g -> seller nets 333g!)
   const sellerGoldBefore = getFullState(db, seller, now).inventory.gold;
   const buyRes = buyMarketListingTx(db, buyer, listing.id, now);
   assert.equal(buyRes.listing.status, "sold");
+  assert.equal(buyRes.feeBurned, 17);
+  assert.equal(buyRes.sellerNet, 333);
   assert.equal(getCardByCode(db, card1)?.ownerId, buyer);
-  assert.equal(getFullState(db, seller, now).inventory.gold, sellerGoldBefore + 350);
+  assert.equal(getFullState(db, seller, now).inventory.gold, sellerGoldBefore + 333);
   assert.equal(getFullState(db, buyer, now).inventory.gold, 250);
 
   // List second card and cancel
@@ -634,7 +636,7 @@ test("kgive requires Confirm Give / Cancel button before transferring cards and 
   db.close();
 });
 
-test("kstart tracks 3-step onboarding checklist, awards Starter Reward once, and db backup produces valid gzipped SQLite snapshot", async () => {
+test("kstart tracks 4-step collector onboarding checklist, awards Starter Craft Kit once (0 Tickets), and db backup produces valid gzipped SQLite snapshot", async () => {
   const db = openKageraDatabase(":memory:");
   const now = 1_766_000_000_000;
   const newbie = "333444555666777888";
@@ -645,34 +647,37 @@ test("kstart tracks 3-step onboarding checklist, awards Starter Reward once, and
   assert.notEqual(unknown.id, "gojo");
   assert.equal(unknown.name, "Unknown Character");
 
-  // 0/3 steps done -> button disabled & direct click blocked
+  // 0/4 steps done -> button disabled & direct click blocked
   const step0 = await handlePrefixMessage(db, newbie, "kstart", { now });
   assert.ok(step0);
-  assert.match(step0.embed.toJSON().title ?? "", /Starter Guide \(0\/3\)/);
+  assert.match(step0.embed.toJSON().title ?? "", /Collector Starter Guide \(0\/4\)/);
   assert.equal(step0.buttons?.[0].disabled, true);
   const earlyClaim = handleStarterClaimButton(db, newbie, step0.buttons![0].customId, now);
   assert.equal(earlyClaim.ok, false);
 
-  // Complete all 3 steps: own card -> fill Job Board -> run kwork
+  // Complete all 4 steps: own card -> wishlist -> Job Board & work -> open kforge/kframe
   seedPlayerWithCards(db, newbie, 1, now);
+  db.prepare(`INSERT OR IGNORE INTO user_wishlists (user_id, character_id) VALUES (?, 'gojo')`).run(newbie);
   autoFillJobBoardTx(db, newbie, now + 10);
   performWorkTx(db, newbie, now + 20);
+  await handlePrefixMessage(db, newbie, "kforge", { now: now + 25, allowRemoteAutoFetch: false });
 
-  const step3 = await handlePrefixMessage(db, newbie, "kstart", { now: now + 30 });
-  assert.ok(step3);
-  assert.match(step3.embed.toJSON().title ?? "", /Starter Guide \(3\/3\)/);
-  assert.equal(step3.buttons?.[0].disabled, false);
+  const step4 = await handlePrefixMessage(db, newbie, "kstart", { now: now + 30 });
+  assert.ok(step4);
+  assert.match(step4.embed.toJSON().title ?? "", /Collector Starter Guide \(4\/4\)/);
+  assert.equal(step4.buttons?.[0].disabled, false);
 
   const before = getFullState(db, newbie, now + 30).inventory;
-  const claimed = handleStarterClaimButton(db, newbie, step3.buttons![0].customId, now + 40);
+  const claimed = handleStarterClaimButton(db, newbie, step4.buttons![0].customId, now + 40);
   assert.equal(claimed.ok, true);
   const after = getFullState(db, newbie, now + 40).inventory;
-  assert.equal(after.gold, before.gold + 150);
-  assert.equal(after.tickets, before.tickets + 1);
+  assert.equal(after.gold, before.gold + 250);
+  assert.equal(after.ink_essence, before.ink_essence + 40);
+  assert.equal(after.tickets, before.tickets); // Strict Ticket Law: 0 Tickets in starter kit!
   assert.equal(after.glass_star_entity, before.glass_star_entity + 1);
 
   // Double-claim strictly rejected
-  const dup = handleStarterClaimButton(db, newbie, step3.buttons![0].customId, now + 50);
+  const dup = handleStarterClaimButton(db, newbie, step4.buttons![0].customId, now + 50);
   assert.equal(dup.ok, false);
 
   // Automated SQLite online backup produces a valid gzip-compressed SQLite file & records last_backup_at
