@@ -936,6 +936,7 @@ export const AWAKENED_CHARACTER_TITLES: Readonly<Record<string, string>> = {
   taro_sakamoto: "LEGENDARY HITMAN",
   yoichi_nagumo: "MASTER OF DISGUISE",
   rion_akao: "KILLING PATHS",
+  osaragi: "BLACK VEIL REAPER",
   rias_gremory: "CRIMSON RUIN PRINCESS",
   marin_kitagawa: "COSPLAY MUSE",
   manjirou_sano: "INVINCIBLE MIKEY",

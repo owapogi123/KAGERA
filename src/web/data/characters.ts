@@ -272,6 +272,16 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
     bgColors: ["#081F26", "#114654", "#2DD4BF"],
     releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
   },
+  {
+    id: "osaragi",
+    name: "Osaragi",
+    shortName: "OSARAGI",
+    series: "Sakamoto Days",
+    portraitUrl: "/portraits/osaragi.jpg",
+    bgScene: "blood_moon",
+    bgColors: ["#120B0F", "#2C1620", "#E11D48"],
+    releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
+  },
   // Chainsaw Man
   { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "/portraits/power.png", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
   { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
@@ -444,6 +454,7 @@ const CORE_ULTRA_IDS = new Set([
   "taro_sakamoto",
   "yoichi_nagumo",
   "rion_akao",
+  "osaragi",
 ]);
 
 const MEDIA_PALETTES: Readonly<Record<MediaOrigin, Array<{ scene: BgScene; colors: [string, string, string] }>>> = {
