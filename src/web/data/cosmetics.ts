@@ -57,6 +57,7 @@ export type FrameId =
   | "myth_kitsune_ghostfire"
   | "myth_astral_chronosphere"
   | "myth_nocturne_starwhale"
+  | "myth_scarlet_citadel"
   | "leg_magenta_hellfire"
   | "leg_void_briar"
   | "leg_sakura_plume"
@@ -548,6 +549,12 @@ export const FRAMES: FrameOption[] = [
     name: "Mythic · Nocturne Starwhale Astrolabe",
     tagline: "Midnight violet watercolor & hand-etched silver filigree rings, eclipse moon & celestial starwhale",
     overlayUrl: "/frames/myth_nocturne_starwhale.png",
+  },
+  {
+    id: "myth_scarlet_citadel",
+    name: "Mythic · Scarlet Obsidian Citadel",
+    tagline: "Forged pitch-black gothic obsidian spires, glowing scarlet stained-glass lancets, molten crimson veins & faceted blood-ruby crests",
+    overlayUrl: "/frames/myth_scarlet_citadel.png",
   },
 ];
 

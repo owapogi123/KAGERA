@@ -2135,6 +2135,8 @@ function getFrameShortKeyword(frameId: FrameId): string {
       return "chronosphere";
     case "myth_nocturne_starwhale":
       return "starwhale";
+    case "myth_scarlet_citadel":
+      return "scarletcitadel";
     case "cls_sterling_filigree":
       return "sterling";
     case "cls_aged_bronze_rivet":

@@ -602,6 +602,15 @@ const FRAME_THEMES: Readonly<Record<FrameId, FrameEffectTheme>> = {
     particleKind: "sparkle",
     outerGlowColor: "rgba(168, 139, 255, 0.62)",
   },
+  myth_scarlet_citadel: {
+    frameId: "myth_scarlet_citadel",
+    primaryHex: "#E6081E",
+    secondaryHex: "#FF4254",
+    glowRgb: [230, 8, 30],
+    shimmerRgb: [255, 112, 128],
+    particleKind: "ember",
+    outerGlowColor: "rgba(230, 8, 30, 0.68)",
+  },
   cls_sterling_filigree: {
     frameId: "cls_sterling_filigree",
     primaryHex: "#D1D8E4",
