@@ -231,6 +231,47 @@ const CORE_CHARACTERS_BASE: CharacterDef[] = [
     bgColors: ["#1E0D0D", "#4A1C16", "#F59E0B"],
     releaseAt: Date.UTC(2027, 1, 3, 10, 15, 0),
   },
+  // Upcoming 45-Day Scheduled Releases (Feb 12, 2027 16:20 +08:00)
+  {
+    id: "secre_swallowtail",
+    name: "Secre Swallowtail",
+    shortName: "SECRE SWALLOWTAIL",
+    series: "Black Clover",
+    portraitUrl: "/portraits/secre_swallowtail.jpg",
+    bgScene: "moon_shrine",
+    bgColors: ["#0E1722", "#1F354A", "#E11D48"],
+    releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
+  },
+  {
+    id: "taro_sakamoto",
+    name: "Taro Sakamoto",
+    shortName: "TARO SAKAMOTO",
+    series: "Sakamoto Days",
+    portraitUrl: "/portraits/taro_sakamoto.jpg",
+    bgScene: "crimson_domain",
+    bgColors: ["#210B1E", "#4A183D", "#F43F5E"],
+    releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
+  },
+  {
+    id: "yoichi_nagumo",
+    name: "Yoichi Nagumo",
+    shortName: "YOICHI NAGUMO",
+    series: "Sakamoto Days",
+    portraitUrl: "/portraits/yoichi_nagumo.jpg",
+    bgScene: "sunset_city",
+    bgColors: ["#24121C", "#4E2438", "#F59E0B"],
+    releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
+  },
+  {
+    id: "rion_akao",
+    name: "Rion Akao",
+    shortName: "RION AKAO",
+    series: "Sakamoto Days",
+    portraitUrl: "/portraits/rion_akao.jpg",
+    bgScene: "storm_grid",
+    bgColors: ["#081F26", "#114654", "#2DD4BF"],
+    releaseAt: Date.UTC(2027, 1, 12, 8, 20, 0),
+  },
   // Chainsaw Man
   { id: "power", name: "Power", shortName: "POWER", series: "Chainsaw Man", portraitUrl: "/portraits/power.png", bgScene: "blood_moon", bgColors: ["#290E16", "#5E1C2D", "#FF5C77"] },
   { id: "aki", name: "Aki Hayakawa", shortName: "AKI HAYAKAWA", series: "Chainsaw Man", portraitUrl: "", bgScene: "indigo_mist", bgColors: ["#111726", "#23304F", "#7FB2F0"] },
@@ -399,6 +440,10 @@ const CORE_ULTRA_IDS = new Set([
   "michael_kaiser",
   "esdeath",
   "pain_nagato",
+  "secre_swallowtail",
+  "taro_sakamoto",
+  "yoichi_nagumo",
+  "rion_akao",
 ]);
 
 const MEDIA_PALETTES: Readonly<Record<MediaOrigin, Array<{ scene: BgScene; colors: [string, string, string] }>>> = {

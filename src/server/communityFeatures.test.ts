@@ -909,6 +909,10 @@ test("Unreleased #upcoming-cards (rias_gremory, senju_kawarasagi, hakari, etc.) 
     "michael_kaiser",
     "esdeath",
     "pain_nagato",
+    "secre_swallowtail",
+    "taro_sakamoto",
+    "yoichi_nagumo",
+    "rion_akao",
   ];
   for (const id of lockedUpcoming) {
     assert.equal(isCharacterReleased(id, beforeRelease), false, `${id} must be locked on Dec 26, 2026`);
