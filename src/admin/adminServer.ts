@@ -4397,9 +4397,15 @@ function logStartupBanner(): void {
         );
       });
   } else if (DIRECT_PUBLIC_PORT) {
+    const publicBase =
+      ADMIN_PUBLIC_URL ||
+      (process.env.SERVER_IP && process.env.SERVER_IP !== "0.0.0.0"
+        ? `${proto}://${process.env.SERVER_IP}:${ADMIN_PORT}`
+        : `${proto}://<your-wispbyte-domain-or-ip>:${ADMIN_PORT}`);
     console.log(`\n✦ KAGERA Founder Admin Console LIVE on port ${ADMIN_PORT} (${proto.toUpperCase()} direct)`);
+    console.log(`  Direct URL : ${publicBase}${stealthSuffix}`);
     console.log(
-      `  Defense: Nonce-CSP · UA-Bound Revocable Sessions · Auto-Ban WAF · ${
+      `  Defense    : Nonce-CSP · UA-Bound Revocable Sessions · Auto-Ban WAF · ${
         ADMIN_STEALTH_PATH ? `Stealth Path ACTIVE (${ADMIN_STEALTH_PATH})` : "Stealth Path optional (set ADMIN_STEALTH_PATH in .env)"
       }${ADMIN_TOTP_SECRET ? " · 2FA TOTP ACTIVE" : ""}${ALLOWED_IPS.size > 0 ? ` · IP Allowlist (${ALLOWED_IPS.size})` : ""}\n`
     );

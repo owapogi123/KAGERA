@@ -195,22 +195,18 @@ export async function startCloudflareHttpsTunnel(options: {
     });
   }
 
-  // Quick HTTPS Tunnel: parse live https://<random>.trycloudflare.com URL AND wait for tunnel registration!
+  // Quick HTTPS Tunnel: wait for BOTH the trycloudflare URL AND genuine edge registration ("Registered tunnel connection").
+  // Never emit an unregistered URL (if host firewall blocks port 7844, fail cleanly so user can use direct mode).
   return new Promise<ActiveCloudflareTunnel>((resolve, reject) => {
     let settled = false;
     let foundUrl: string | null = null;
     let registered = false;
     let lastErrorLine = "";
-    let fallbackResolveTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finalizeReady = () => {
-      if (settled || !foundUrl) return;
+      if (settled || !foundUrl || !registered) return;
       settled = true;
       clearTimeout(timer);
-      if (fallbackResolveTimer) {
-        clearTimeout(fallbackResolveTimer);
-        fallbackResolveTimer = null;
-      }
       if (options.onReadyUrl) options.onReadyUrl(foundUrl);
       resolve({ url: foundUrl, mode, stop });
     };
@@ -218,38 +214,28 @@ export async function startCloudflareHttpsTunnel(options: {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        if (fallbackResolveTimer) clearTimeout(fallbackResolveTimer);
         stop();
         reject(
           new Error(
-            `Timed out waiting for Cloudflare HTTPS tunnel registration.${lastErrorLine ? ` (${lastErrorLine})` : ""}`
+            `Cloudflare edge registration timed out (host likely blocks outbound port 7844).${lastErrorLine ? ` (${lastErrorLine})` : ""}`
           )
         );
       }
-    }, 30_000);
+    }, 20_000);
 
     const handleChunk = (buf: Buffer) => {
       const text = buf.toString("utf8");
-      if (/ERR|failed|error/i.test(text)) {
+      if (/ERR|failed|error|timeout|refused/i.test(text)) {
         lastErrorLine = text.trim().slice(0, 180);
       }
       const extracted = extractTryCloudflareUrl(text);
       if (extracted && !foundUrl) {
         foundUrl = extracted;
-        // Wait briefly for actual edge registration (fallback after 6s if registered log already passed)
-        if (registered) {
-          finalizeReady();
-        } else if (!fallbackResolveTimer) {
-          fallbackResolveTimer = setTimeout(() => {
-            finalizeReady();
-          }, 6_000);
-        }
+        if (registered) finalizeReady();
       }
       if (/Registered tunnel connection/i.test(text)) {
         registered = true;
-        if (foundUrl) {
-          finalizeReady();
-        }
+        if (foundUrl) finalizeReady();
       }
     };
 
@@ -259,7 +245,6 @@ export async function startCloudflareHttpsTunnel(options: {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        if (fallbackResolveTimer) clearTimeout(fallbackResolveTimer);
         reject(err);
       } else if (!stopped) {
         console.error(`[KAGERA Tunnel] cloudflared error: ${err.message}`);
@@ -269,7 +254,6 @@ export async function startCloudflareHttpsTunnel(options: {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        if (fallbackResolveTimer) clearTimeout(fallbackResolveTimer);
         reject(
           new Error(
             `cloudflared exited before connecting (code=${code}, signal=${signal}). ${lastErrorLine}`
@@ -277,7 +261,7 @@ export async function startCloudflareHttpsTunnel(options: {
         );
       } else if (!stopped) {
         console.error(
-          `[KAGERA Tunnel] Cloudflare Tunnel closed unexpectedly (code=${code}, signal=${signal}).${lastErrorLine ? ` ${lastErrorLine}` : ""}\n  Run "admin web stop" then "admin web start" (or "admin web start direct").`
+          `[KAGERA Tunnel] Cloudflare Tunnel closed unexpectedly (code=${code}, signal=${signal}).${lastErrorLine ? ` ${lastErrorLine}` : ""}\n  Run "admin web stop" then "admin web start direct".`
         );
       }
     });
