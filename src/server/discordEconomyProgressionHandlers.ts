@@ -187,7 +187,7 @@ export async function handleForgeCommand(
     .setDescription(lines.join("\n"))
     .setImage(`attachment://${filename}`)
     .setFooter({
-      text: `Craft faster: kuseframe ${card.code} · kdye ${card.code} · kaura ${card.code} · klist ${card.code} <price>`,
+      text: `kuseframe ${card.code} · kdye ${card.code} · kaura ${card.code}`,
     });
 
   const buttons: DiscordButtonSpec[] = [
@@ -355,7 +355,7 @@ export function handleSeasonPassCommand(
     .setTitle(`Collector Season Pass · ${snap.meta.title}`)
     .setDescription(header.join("\n"))
     .setFooter({
-      text: "Earn XP via kd, kwork, kforge, kmorph, kmarket, kdaily & kcrown · Cosmetic & Effort Rewards Only (0 Tickets)",
+      text: "Cosmetic & Effort rewards only · 0 Tickets",
     });
 
   const buttons: DiscordButtonSpec[] = [
@@ -506,7 +506,7 @@ export function handleClanWarCommand(
       .setTitle(`Weekly Collector Clan Wars · ${snap.weekKey}`)
       .setDescription(lines.join("\n"))
       .setFooter({
-        text: "Score via Card Effort shifts (kwork), 4★–5★ Drops, Crafting/Awakening (kforge), Duels/Raids & Global Crown",
+        text: "Weekly Effort, Drops, Craft, Battles & Crown",
       }),
   };
 }

@@ -4320,7 +4320,7 @@ export function handleMarketCommand(
     )
     .setDescription(lines.join("\n\n"))
     .setFooter({
-      text: `Page ${page}/${totalPages} · List: klist <code> 2500g or 15t · Fees: 5% Gold · 0% (1–19t) / 1t (20t+) · Filters: s:5 p<25 framed morphed tickets`,
+      text: `Page ${page}/${totalPages} · klist <code> <price>g/t · 5% Gold fee`,
     });
 
   const encodedQuery = encodeURIComponent(trimmed.slice(0, 32));

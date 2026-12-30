@@ -2548,11 +2548,11 @@ export function handleCollectionCommand(
       ephemeral: isSelf && privacy.hideCollection,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle("KAGERA Collection · 0 Cards")
+        .setTitle("Collection · 0 Cards")
         .setDescription(
           isSelf
-            ? `${formatOwnerDisplay(userId)}, your vault is currently empty.\nRun \`/drop\` to pull 3 full-art cards or \`/daily\` to claim your daily Gold & Drop Tickets.`
-            : `${formatOwnerDisplay(userId)}'s vault is currently empty.`
+            ? "Your collection is empty. Run `kd` to drop cards."
+            : `${formatOwnerDisplay(userId)}'s collection is empty.`
         ),
     };
   }
@@ -2706,10 +2706,8 @@ export function handleCollectionCommand(
       ephemeral: isSelf && privacy.hideCollection,
       embed: new EmbedBuilder()
         .setColor(EMBED_COLOR_PRIMARY)
-        .setTitle(`KAGERA Collection${filterBadge} · 0 Matches`)
-        .setDescription(
-          `No cards matched \`${rawFilterInput}\`. Try \`kc s:5\`, \`kc p<20\`, \`kc dupes\`, \`kc framed\`, \`kc sort:effort\`, or \`kc gojo\`.`
-        ),
+        .setTitle("Collection")
+        .setDescription(`No cards matched \`${rawFilterInput}\`.`),
     };
   }
 
@@ -2782,10 +2780,8 @@ export function handleCollectionCommand(
         : sort === "effort"
           ? "Highest Effort"
           : "Most Recent";
-  const privSuffix = isSelf && privacy.hideCollection ? " · 🔒 Private" : "";
-  const footerNote = dupesFiltered
-    ? `Page ${safePage}/${totalPages} · ${filteredCards.length} cards (${sortLabel}) · Tip: kmb dupes safely melts extra dupes${privSuffix}`
-    : `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} (${sortLabel}) · Try kc s:5, kc p<20, kc dupes, kc framed${privSuffix}`;
+  const privSuffix = isSelf && privacy.hideCollection ? " · Private" : "";
+  const footerNote = `Page ${safePage}/${totalPages} · ${filteredCards.length} card${filteredCards.length === 1 ? "" : "s"} · ${sortLabel}${privSuffix}`;
 
   const sortRow: DiscordButtonSpec[] = (["print", "stars", "effort", "recent"] as const).map((mode) => ({
     customId: buildCollectionNavCustomId(viewerUserId, 1, mode, canonicalFilter, "sort", userId),
