@@ -365,12 +365,12 @@ export async function renderClanDossierPng(options: RenderClanDossierOptions): P
 
   drawStarHairlineRule(ctx, padX, W - padX, 722);
 
-  // Top 3 Vanguard Contributors
+  // Top 3 Clan Contributors (ongoing live contribution points over time)
   ctx.save();
   ctx.textAlign = "center";
   ctx.font = `600 13px ${EDITORIAL_FONTS.display}`;
   ctx.fillStyle = EDITORIAL_COLORS.gold;
-  ctx.fillText("TOP VANGUARD MEMBERS", W / 2, 758);
+  ctx.fillText("TOP CLAN CONTRIBUTORS", W / 2, 758);
 
   const topMembers = clan.members.slice(0, 3);
   topMembers.forEach((m, idx) => {
@@ -381,12 +381,16 @@ export async function renderClanDossierPng(options: RenderClanDossierOptions): P
     ctx.textAlign = "left";
     ctx.font = `600 18px ${EDITORIAL_FONTS.display}`;
     ctx.fillStyle = m.role === "leader" ? EDITORIAL_COLORS.gold : EDITORIAL_COLORS.ivory;
-    ctx.fillText(truncateLabel(ctx, `${prefix}  ${rawName}`, contentW - 180), padX, rowY);
+    ctx.fillText(truncateLabel(ctx, `${prefix}  ${rawName}`, contentW - 210), padX, rowY);
 
     ctx.textAlign = "right";
     ctx.font = `600 16px ${EDITORIAL_FONTS.mono}`;
     ctx.fillStyle = EDITORIAL_COLORS.parchment;
-    ctx.fillText(`${m.topEffort} Eff · ${m.weeklyDrops}d`, W - padX, rowY);
+    const secondary =
+      m.contributedGold > 0
+        ? `${m.contributedGold.toLocaleString()}g`
+        : `${m.weeklyDrops}d`;
+    ctx.fillText(`${m.totalContribPts.toLocaleString()} pts · ${secondary}`, W - padX, rowY);
 
     if (idx < topMembers.length - 1) {
       ctx.strokeStyle = "rgba(221, 208, 184, 0.14)";

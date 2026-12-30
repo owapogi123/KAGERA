@@ -285,6 +285,7 @@ interface ClanMemberRow {
   role: "leader" | "officer" | "member";
   contributed_gold: number;
   contributed_ink: number;
+  total_contrib_pts: number;
   weekly_drops: number;
   week_key: string;
   joined_at: number;
@@ -295,6 +296,7 @@ export interface ClanMemberSummary {
   role: "leader" | "officer" | "member";
   contributedGold: number;
   contributedInk: number;
+  totalContribPts: number;
   weeklyDrops: number;
   topEffort: number;
   joinedAt: number;
@@ -390,6 +392,8 @@ function computeMemberTopEffort(db: KageraDatabase, userId: string): number {
          ca.preset_id AS aura_preset_id,
          c.art_finish,
          c.dropped_at,
+         COALESCE(c.is_awakened, 0) AS is_awakened,
+         COALESCE(c.awakened_tier, 0) AS awakened_tier,
          COALESCE(cb.bond_level, 0) AS bond_level
        FROM cards c
        LEFT JOIN cosmetic_instances cf ON cf.id = c.frame_instance_id
@@ -408,6 +412,8 @@ function computeMemberTopEffort(db: KageraDatabase, userId: string): number {
     aura_preset_id: string | null;
     art_finish: string;
     dropped_at: number;
+    is_awakened: number;
+    awakened_tier: number;
     bond_level: number;
   }[];
 
@@ -430,6 +436,8 @@ function computeMemberTopEffort(db: KageraDatabase, userId: string): number {
       },
       droppedAt: r.dropped_at,
       bondLevel: r.bond_level,
+      isAwakened: r.is_awakened === 1,
+      awakenedTier: r.awakened_tier,
     };
     return computeCardStats(hydratedCard).effort;
   });
@@ -446,11 +454,12 @@ function buildClanSummary(db: KageraDatabase, row: ClanRow, now: number): ClanSu
 
   const memberRows = db
     .prepare(
-      `SELECT clan_id, user_id, role, contributed_gold, contributed_ink, weekly_drops, week_key, joined_at
+      `SELECT clan_id, user_id, role, contributed_gold, contributed_ink,
+              COALESCE(total_contrib_pts, 0) AS total_contrib_pts,
+              weekly_drops, week_key, joined_at
        FROM clan_members
        WHERE clan_id = ?
-       ORDER BY CASE role WHEN 'leader' THEN 0 WHEN 'officer' THEN 1 ELSE 2 END,
-                contributed_gold DESC, joined_at ASC`
+       ORDER BY total_contrib_pts DESC, contributed_gold DESC, joined_at ASC`
     )
     .all(row.id) as ClanMemberRow[];
 
@@ -463,16 +472,19 @@ function buildClanSummary(db: KageraDatabase, row: ClanRow, now: number): ClanSu
       role: m.role,
       contributedGold: m.contributed_gold,
       contributedInk: m.contributed_ink,
+      totalContribPts: m.total_contrib_pts ?? 0,
       weeklyDrops: m.week_key === currentWeek ? m.weekly_drops : 0,
       topEffort,
       joinedAt: m.joined_at,
     };
   });
 
+  // Rank Clan Contributors by real ongoing Clan Contributions over time (donations, drops, shifts, crafts & war points)
   members.sort((a, b) => {
-    const scoreA = a.topEffort + a.weeklyDrops * 25 + Math.floor(a.contributedGold / 20);
-    const scoreB = b.topEffort + b.weeklyDrops * 25 + Math.floor(b.contributedGold / 20);
-    return scoreB - scoreA;
+    if (b.totalContribPts !== a.totalContribPts) return b.totalContribPts - a.totalContribPts;
+    if (b.contributedGold !== a.contributedGold) return b.contributedGold - a.contributedGold;
+    if (b.weeklyDrops !== a.weeklyDrops) return b.weeklyDrops - a.weeklyDrops;
+    return a.joinedAt - b.joinedAt;
   });
 
   const clanScore = pooledEffort + effectiveWeeklyDrops * 35 + row.level * 250;
@@ -648,11 +660,12 @@ export function createClanTx(
        ) VALUES (?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?, ?, ?)`
     ).run(clanId, name, tag, safeCrest, leaderId, weekKey, upkeepUntil, now, now);
 
+    const founderPts = Math.floor(CLAN_CREATION_COST_GOLD / 10);
     db.prepare(
       `INSERT INTO clan_members (
-         clan_id, user_id, role, contributed_gold, contributed_ink, weekly_drops, week_key, joined_at
-       ) VALUES (?, ?, 'leader', ?, ?, 0, ?, ?)`
-    ).run(clanId, leaderId, CLAN_CREATION_COST_GOLD, CLAN_CREATION_COST_INK, weekKey, now);
+         clan_id, user_id, role, contributed_gold, contributed_ink, total_contrib_pts, weekly_drops, week_key, joined_at
+       ) VALUES (?, ?, 'leader', ?, ?, ?, 0, ?, ?)`
+    ).run(clanId, leaderId, CLAN_CREATION_COST_GOLD, CLAN_CREATION_COST_INK, founderPts, weekKey, now);
 
     return clanId;
   });
@@ -800,11 +813,14 @@ export function donateToClanTx(
        WHERE id = ?`
     ).run(safeGold, safeInk, now, membership.clan_id);
 
+    const donatePts = (safeGold > 0 ? Math.max(1, Math.floor(safeGold / 10)) : 0) + safeInk * 5;
     db.prepare(
       `UPDATE clan_members
-       SET contributed_gold = contributed_gold + ?, contributed_ink = contributed_ink + ?
+       SET contributed_gold = contributed_gold + ?,
+           contributed_ink = contributed_ink + ?,
+           total_contrib_pts = total_contrib_pts + ?
        WHERE clan_id = ? AND user_id = ?`
-    ).run(safeGold, safeInk, membership.clan_id, userId);
+    ).run(safeGold, safeInk, donatePts, membership.clan_id, userId);
 
     return membership.clan_id;
   });
@@ -852,6 +868,12 @@ export function payClanUpkeepTx(
        WHERE id = ?`
     ).run(spec.weeklyUpkeepGold, nextUntil, now, clan.id);
 
+    db.prepare(
+      `UPDATE clan_members
+       SET total_contrib_pts = total_contrib_pts + 25
+       WHERE clan_id = ? AND user_id = ?`
+    ).run(clan.id, actorId);
+
     return { clanId: clan.id, goldBurned: spec.weeklyUpkeepGold };
   });
 
@@ -896,6 +918,12 @@ export function upgradeClanTx(
        SET level = ?, treasury_gold = treasury_gold - ?, treasury_ink = treasury_ink - ?, updated_at = ?
        WHERE id = ?`
     ).run(nextLevel, spec.upgradeCostGold, spec.upgradeCostInk, now, clan.id);
+
+    db.prepare(
+      `UPDATE clan_members
+       SET total_contrib_pts = total_contrib_pts + 50
+       WHERE clan_id = ? AND user_id = ?`
+    ).run(clan.id, actorId);
 
     return {
       clanId: clan.id,
@@ -956,11 +984,18 @@ export function recordClanDropActivity(
   const currentWeek = getIsoWeekKey(now);
   if (membership.week_key === currentWeek) {
     db.prepare(
-      `UPDATE clan_members SET weekly_drops = weekly_drops + 1 WHERE clan_id = ? AND user_id = ?`
+      `UPDATE clan_members
+       SET weekly_drops = weekly_drops + 1,
+           total_contrib_pts = total_contrib_pts + 10
+       WHERE clan_id = ? AND user_id = ?`
     ).run(membership.clan_id, userId);
   } else {
     db.prepare(
-      `UPDATE clan_members SET weekly_drops = 1, week_key = ? WHERE clan_id = ? AND user_id = ?`
+      `UPDATE clan_members
+       SET weekly_drops = 1,
+           week_key = ?,
+           total_contrib_pts = total_contrib_pts + 10
+       WHERE clan_id = ? AND user_id = ?`
     ).run(currentWeek, membership.clan_id, userId);
   }
 

@@ -398,6 +398,7 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
       role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('leader', 'officer', 'member')),
       contributed_gold INTEGER NOT NULL DEFAULT 0 CHECK (contributed_gold >= 0),
       contributed_ink INTEGER NOT NULL DEFAULT 0 CHECK (contributed_ink >= 0),
+      total_contrib_pts INTEGER NOT NULL DEFAULT 0 CHECK (total_contrib_pts >= 0),
       weekly_drops INTEGER NOT NULL DEFAULT 0 CHECK (weekly_drops >= 0),
       week_key TEXT NOT NULL,
       joined_at INTEGER NOT NULL,
@@ -728,6 +729,18 @@ export function openKageraDatabase(dbPath: string = DEFAULT_DB_PATH): KageraData
 
   if (!userCols.has("forge_visited")) {
     db.exec(`ALTER TABLE users ADD COLUMN forge_visited INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  // Safe migration for cumulative Clan Member Contribution Points (time-to-time activity & donations)
+  const clanMemberCols = new Set(
+    (db.prepare(`PRAGMA table_info(clan_members)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!clanMemberCols.has("total_contrib_pts")) {
+    db.exec(`
+      ALTER TABLE clan_members ADD COLUMN total_contrib_pts INTEGER NOT NULL DEFAULT 0;
+      UPDATE clan_members
+      SET total_contrib_pts = MAX(0, CAST(contributed_gold / 10 AS INTEGER) + contributed_ink * 5 + weekly_drops * 10);
+    `);
   }
 
   // Safe migration for existing market_listings tables created before dual-currency Gold/Tickets support

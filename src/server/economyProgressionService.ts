@@ -438,6 +438,13 @@ export function recordClanWarPointsTx(
          pts = pts + excluded.pts,
          updated_at = excluded.updated_at`
     ).run(weekKey, membership.clan_id, userId, safePts, now);
+
+    // Accumulate into lifetime ongoing Clan Member Contribution Points (displayed on Clan Dossier!)
+    db.prepare(
+      `UPDATE clan_members
+       SET total_contrib_pts = total_contrib_pts + ?
+       WHERE clan_id = ? AND user_id = ?`
+    ).run(safePts, membership.clan_id, userId);
   });
   tx();
   return true;

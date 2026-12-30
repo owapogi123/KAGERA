@@ -94,6 +94,23 @@ async function buildClanDossierReply(
   const rank = rankIdx >= 0 ? rankIdx + 1 : null;
 
   const memberNames: Record<string, string> = { ...(options.memberNames ?? {}) };
+  const missingIds = clan.members.map((m) => m.userId).filter((id) => !memberNames[id]);
+  if (missingIds.length > 0) {
+    try {
+      const placeholders = missingIds.map(() => "?").join(", ");
+      const teleRows = db
+        .prepare(
+          `SELECT user_id, display_name, username FROM member_telemetry WHERE user_id IN (${placeholders})`
+        )
+        .all(...missingIds) as { user_id: string; display_name: string; username: string }[];
+      for (const r of teleRows) {
+        const label = (r.display_name || r.username || "").trim();
+        if (label) memberNames[r.user_id] = label;
+      }
+    } catch {
+      // Fallback safely if telemetry unavailable
+    }
+  }
   for (const m of clan.members) {
     if (!memberNames[m.userId]) {
       memberNames[m.userId] = formatShortName(m.userId);
